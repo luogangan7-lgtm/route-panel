@@ -64,7 +64,7 @@ test("unknown exit reasons are optional, counted exactly and stripped of raw inp
   assert.throws(read, /采样格式不匹配/);
 });
 
-test("dashboard refreshes open details on loss, preserves good data on file errors and explains page time", async () => {
+test("dashboard refreshes open details on loss, preserves good data on file errors and explains page time", async t => {
   const {readFileSync} = require("node:fs");
   const {runInNewContext} = require("node:vm");
   function element() {
@@ -73,7 +73,7 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
       append(...nodes) { this.children.push(...nodes); },
       replaceChildren(...nodes) { this.children = nodes; },
       showModal() { this.open = true; document.activeElement = byID("close"); }, close() { this.open = false; },
-      querySelector:element, setAttribute() {}, addEventListener() {}
+      querySelector:element, setAttribute(key, value) { this[key] = value; }, addEventListener() {}
     };
   }
   const elements = new Map();
@@ -91,10 +91,11 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
   byID("panel").addEventListener = (type, listener) => {
     if (type === "close") notifyClosed = listener;
   };
-  let fileText = "", scheduled;
-  const handle = {getFile:() => new Blob([fileText])};
+  let fileText = "", scheduled, visibilityChanged, reads = 0;
+  const handle = {getFile() { reads++; return new Blob([fileText]); }};
   const document = {getElementById:byID, createElement:element, createElementNS:element,
-    querySelectorAll:() => [details, open, series, byID("explore").parentElement], addEventListener() {}};
+    querySelectorAll:() => [details, open, series, byID("explore").parentElement],
+    addEventListener(type, fn) { if (type === "visibilitychange") visibilityChanged = fn; }};
   runInNewContext(["readings.js", "dashboard.js"].map(name => readFileSync(__dirname+"/"+name,"utf8")).join("\n"), {
     document, window:{showOpenFilePicker:async () => [handle], addEventListener() {}},
     ResizeObserver:class { observe() {} }, setTimeout(fn) { scheduled = fn; }, clearTimeout() { scheduled = undefined; }
@@ -105,9 +106,37 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
   await new Promise(setImmediate);
   assert.equal(byID("choose").hidden, true);
   assert.equal(byID("explore").textContent, "打开本地采样");
+  document.hidden = true;
+  await scheduled();
+  await t.test("a hidden poll pauses the badge even without a visibility event", () => {
+    assert.equal(reads, 1);
+    assert.equal(byID("badge").textContent, "已暂停");
+  });
+  document.hidden = false;
+  visibilityChanged();
+  await new Promise(setImmediate);
+  assert.equal(reads, 2);
+  assert.equal(byID("badge").textContent, "等待采样");
+  byID("explore").parentElement.onclick();
+  const load = file => byID("file").onchange({target:{files:[file]}});
+  const cancelledFollow = load(new Blob([lines(partialInventory())]));
+  byID("panel").close();
+  await cancelledFollow;
+  await t.test("cancelling a replacement of an empty follow leaves a usable toolbar", () => {
+    assert.equal(scheduled, undefined);
+    assert.equal(byID("choose").hidden, false);
+    assert.equal(byID("stop").hidden, true);
+    assert.equal(byID("badge").textContent, "本地只读");
+    assert.equal(byID("down").textContent, "—");
+  });
+  open.onclick();
+  await byID("follow").onclick();
+  await new Promise(setImmediate);
   byID("explore").parentElement.onclick();
   assert.equal(byID("panelTitle").textContent, "打开本地采样");
   document.activeElement = byID("follow");
+  const dialogStatus = () => byID("panelBody").children.find(e => e.role === "status");
+  const region = dialogStatus();
   fileText = lines(partialInventory()) + "\n";
   await scheduled();
   assert.equal(byID("down").textContent, "1");
@@ -120,11 +149,17 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
   assert.match(contents(byID("panelBody")), /跟随已停止.*修复.*重新选择/);
   assert.equal(byID("fileButtons").hidden, false);
   assert.equal(document.activeElement, byID("follow"));
+  await t.test("the same dialog status announces a stopped follow and recovery action", () => {
+    assert.ok(region);
+    assert.equal(dialogStatus(), region);
+    assert.match(contents(region), /跟随已停止.*修复.*重新选择/);
+  });
   fileText = lines(partialInventory()) + "\n";
   await byID("follow").onclick();
   await new Promise(setImmediate);
   assert.equal(byID("panel").open, false);
   assert.equal(byID("notice").hidden, true);
+  assert.equal(contents(region), "");
   assert.equal(byID("down").textContent, "1");
   assert.equal(byID("up").textContent, "0");
   details.onclick();
@@ -169,7 +204,6 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
   const map = {source:"asus-map", model:"RT-AX82U", firmware:"3004.388.10_2", at:5000,
     rx:null, tx:0, used:256, total:512, free:256, cpu:[1,2,3]};
   // A close notification from the previous details view may arrive during this read.
-  const load = file => byID("file").onchange({target:{files:[file]}});
   const reading = load(new Blob([lines(map)]));
   assert.equal(byID("once").disabled, true);
   notifyClosed();

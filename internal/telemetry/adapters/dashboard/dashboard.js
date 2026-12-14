@@ -269,7 +269,9 @@ function draw() {
   if (document.activeElement===cursor) update();
 }
 
-const panel=el("panel"), body=el("panelBody");
+const panel=el("panel"), panelNotice=node("div"), body=node("div");
+panelNotice.setAttribute("role","status");
+el("panelBody").append(panelNotice,body);
 function detail(rows) {
   const list=node("dl");
   pairs(list,rows);
@@ -320,7 +322,6 @@ function showPanel(name,refresh=false) {
   panel.dataset.view=name;
   el("fileButtons").hidden = name!=="open";
   body.replaceChildren();
-  if (!el("notice").hidden) note(el("notice").textContent);
   if (name==="open") {
     set("panelTitle","打开本地采样");
     note("选择华硕网络地图或 RoutePanel snapshot 生成的 JSONL 文件。每轮采样请新建文件，每个文件最多 30 行、8 MiB。文件只在此页读取。");
@@ -386,8 +387,10 @@ panel.onclick=e=>{
 };
 
 function notice(text = "") {
+  if (text === el("notice").textContent) return;
   set("notice",text);
   el("notice").hidden = !text;
+  panelNotice.replaceChildren(...(text ? [node("p",text)] : []));
 }
 function stopFollowing() {
   generation++;
@@ -402,16 +405,21 @@ function fail(error) {
   render();
 }
 
+function canPoll(id) {
+  if (!handle || id!==generation) return false;
+  if (document.hidden) refreshBadge();
+  return !document.hidden;
+}
 async function poll(id) {
-  if (!handle || id!==generation || document.hidden) return;
+  if (!canPoll(id)) return;
   try {
     const next=await readLocal(await handle.getFile(),true);
-    if (id!==generation || document.hidden) return;
+    if (!canPoll(id)) return;
     current=next;
     render();
     timer=setTimeout(()=>poll(id),2000);
   } catch (error) {
-    if (id===generation) fail(error);
+    if (canPoll(id)) fail(error);
   }
 }
 
@@ -420,7 +428,9 @@ el("file").onchange=async e=>{
   const file=e.target.files[0];
   e.target.value="";
   if (!file) return;
+  const wasFollowing=!!handle;
   stopFollowing();
+  if (wasFollowing) render();
   const id=generation;
   el("once").disabled=el("follow").disabled=true;
   try {
