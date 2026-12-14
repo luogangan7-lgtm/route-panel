@@ -309,6 +309,8 @@ function inspectKernel(v) {
 }
 
 function showPanel(name,refresh=false) {
+  // A queued close event can arrive after the next dialog has started reading.
+  if (!refresh && el("once").disabled) generation++;
   const v=current ?? empty, d=v.device;
   const before=panel.scrollTop;
   panel.dataset.view=name;
@@ -410,9 +412,6 @@ async function poll(id) {
 }
 
 el("once").onclick=()=>el("file").click();
-panel.addEventListener("close",()=>{
-  if (el("once").disabled) generation++;
-});
 el("file").onchange=async e=>{
   const file=e.target.files[0];
   e.target.value="";
