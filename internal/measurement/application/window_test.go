@@ -146,6 +146,9 @@ func TestWindowEvidence(t *testing.T) {
 			if r.Status != tc.want || r.BitsPerSecond != nil {
 				t.Fatalf("result %+v", r)
 			}
+			if tc.name == "point receipt alone" && (r.BudgetUsed != 10 || !amount(r.ReceivedBytes, 10) || r.Streams != 1 || r.PeakConcurrentStreams != 0) {
+				t.Fatalf("point receipt lost counts: %+v", r)
+			}
 			if tc.name == "upload without receipt" && (r.ReceivedBytes != nil || r.BudgetUsed != 60) {
 				t.Fatalf("missing receipt became a count: %+v", r)
 			}
