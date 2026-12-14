@@ -33,6 +33,14 @@
 
 模板由 8 个规则集和 15 个原有位置构成。规则源条数与配置位置数口径不同。真实订阅、真实节点名称和 IP 均不作为公开测试数据。
 
+## 内核与软件中心
+
+2026-12-14 UTC，核对上列 MC2 ARM32 原件中的 `install.sh` 和 `scripts/clash_config.sh`。后者第 19、33、522–533、595–617 行确定运行配置、控制器绑定与启动方式。运行期密钥留在路由器内。
+
+- [Mihomo v1.19.35 连接接口](https://github.com/MetaCubeX/mihomo/blob/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0/hub/route/connections.go)、[链顺序](https://github.com/MetaCubeX/mihomo/blob/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0/constant/adapters.go#L90-L96)、[连接追踪](https://github.com/MetaCubeX/mihomo/blob/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0/tunnel/statistic/tracker.go) 与 [统计快照](https://github.com/MetaCubeX/mihomo/blob/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0/tunnel/statistic/manager.go) 确定单次 GET、出口与来源链的对应关系。空连接列表可编码为 null。
+- KoolCenter HND [构建](https://github.com/koolshare/rogsoft/blob/d16cfe1c25a38476d1ec05d655dc1b8eaad6e36e/koolcenter/build.sh)、[公共脚本](https://github.com/koolshare/rogsoft/blob/d16cfe1c25a38476d1ec05d655dc1b8eaad6e36e/softcenter/softcenter/scripts/base.sh)、[离线安装](https://github.com/koolshare/rogsoft/blob/d16cfe1c25a38476d1ec05d655dc1b8eaad6e36e/softcenter/softcenter/scripts/ks_tar_install.sh) 与 [卸载](https://github.com/koolshare/rogsoft/blob/d16cfe1c25a38476d1ec05d655dc1b8eaad6e36e/softcenter/softcenter/scripts/ks_app_install.sh) 用于适配 1.9.67 的目录、方法回执与注册条件。隔离核对的 [ARM32 httpdb](https://github.com/koolshare/rogsoft/blob/d16cfe1c25a38476d1ec05d655dc1b8eaad6e36e/softcenter/softcenter/bin-hnd/httpdb) SHA-256 为 `91857cdcddd20d152555529af006aee914528d023422d58654a0f599a86e772c`。组件测试不证明实机管理会话和远程代理的行为。
+- 2026-12-14 UTC，对照 [Merlin 自定义页面](https://github.com/Asuswrt-Merlin/asuswrt-merlin.ng/wiki/Addons-API)、3004.388.10_2 的[内存目录](https://github.com/Asuswrt-Merlin/asuswrt-merlin.ng/blob/28de3aab6aed34ffd160d10e0d70308ddbccbb4d/release/src/router/rc/init.c#L20123)和 [ASP 页面处理](https://github.com/Asuswrt-Merlin/asuswrt-merlin.ng/blob/28de3aab6aed34ffd160d10e0d70308ddbccbb4d/release/src/router/httpd/web.c#L25872)。只读核对[目标固件](https://fw.koolcenter.com/KoolCenter_Merlin_New_Gen_388/RT-AX82U_V2/RT-AX82U_V2_3004_388.10_2_nand_squashfs-20251119-0bd1040.pkgtb)的 SquashFS，确认 `/www/user` 指向 `/tmp/var/wwwext`。镜像 SHA-256 为 `c07455b69a9e3a3ba60a631e69e1cf7b96f9d2e25d90d9296541317e59caa3e3`。上游处理函数与镜像路径只说明设计依据，改版固件和远程入口对两个页面的登录要求须在目标设备另验。
+
 ## 多订阅与规则来源
 
 以下为 2026-12-14 UTC 对照结果。官方站点描述功能语义，目标版源码用于判断需要验证什么。两者都不能代替这台设备上的持久化及回读测试。

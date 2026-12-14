@@ -31,7 +31,8 @@ function status(id, text, tone = "") {
   el(id).className = "tag " + tone;
 }
 const raw = JSON.parse(el("data").textContent);
-const original = raw?.samples ? deviceView(raw) : raw ? kernelView(raw, raw.window.map(p => point(p.at, p.traffic))) : null;
+const onRouter = raw?.live === true;
+const original = onRouter ? null : raw?.samples ? deviceView(raw) : raw ? kernelView(raw, raw.window.map(p => point(p.at, p.traffic))) : null;
 let current = original, handle = null, timer, generation = 0;
 const empty = {points: [], last: {down:null, up:null}};
 
@@ -76,11 +77,39 @@ function showDevice(r) {
   el("resourceBody").replaceChildren(row,bar,cpu);
 }
 
+function exitTitle(a) {
+  if (!a) return "未取得连接";
+  if (!a.total) return "当前无活动连接";
+  if (!a.nodes.length) return a.unresolved ? "出口未确认" : "仅直连";
+  return a.nodes.length === 1 ? a.nodes[0].name : a.nodes.length + " 个节点在用";
+}
+
+function showActivity(v) {
+  const a=v.active, nodes=a?.nodes ?? [], one=nodes.length===1;
+  set("heroTitle","实际代理出口");
+  status("health",v.mode ?? (v.version ? "已读取" : "等待读数"),a ? "good" : "");
+  set("headline",exitTitle(a));
+  const source=one ? nodes[0].source + " · " + nodes[0].code : "按活动连接统计";
+  set("summary",!a ? "未取得活动连接，不能据此判断转发状态。" :
+    source + (a.unresolved ? "　/　" + a.unresolved + " 条归属未知" : "　/　仅内核可见流量"));
+  pairs(el("metrics"),[["活动连接",a?.total ?? "—"],["代理连接",a?.proxy ?? "—"],["直连",a?.direct ?? "—"]]);
+  set("navDetails","连接与来源");
+  set("explore",nodes.length>3 ? "查看全部 "+nodes.length+" 个节点" : "查看连接与来源");
+  set("eventTitle","正在使用的节点");
+  if (!nodes.length) {
+    eventRow(v.at, exitTitle(a), a?.unresolved ? "节点与来源无法核对，归属保持未知。" :
+      "只统计当前连接，不使用策略组的预选结果。","内核");
+  }
+  for (const n of nodes.slice(0,3)) {
+    eventRow(v.at,n.source+"　/　"+n.name,n.count+" 条连接　·　编号 "+n.code,"已观测");
+  }
+}
+
 function showKernel(v) {
   const ready = !!v.version;
   set("sourceTitle","采样来源");
   set("device",v.at ? "Mihomo" : "未选择");
-  set("source",v.at ? "本地采样文件" : "等待读取");
+  set("source",onRouter ? "路由器内核" : v.at ? "本地采样文件" : "等待读取");
   set("versionTitle","RoutePanel 只读");
   set("version", v.version || "版本未知");
   set("firmware","");
@@ -93,7 +122,10 @@ function showKernel(v) {
   set("explore", !v.at ? "打开本地采样" : "查看策略与来源");
   el("explore").parentElement.dataset.open = v.at ? "details" : "open";
   set("eventTitle","观测记录");
-  if (ready) {
+  if (onRouter || v.active !== undefined) {
+    el("explore").parentElement.dataset.open = "details";
+    showActivity(v);
+  } else if (ready) {
     eventRow(v.at, "读取内核状态", "只显示内核报告的选择，实际连接出口未知。","内核");
     eventRow(v.at, v.last.down == null ? "本轮流量未知" : "采样窗口",
       v.points.length + " 个时间点，缺失值留空。","流量");
@@ -119,10 +151,10 @@ function render() {
   if (device) showDevice(device);
   else showKernel(v);
   el("resource").querySelector("button").dataset.open = device ? "details" : "series";
-  set("byline",device ? device.model + (device.plugin ? "　/　华硕网络地图与插件读数" : "　/　仅网络地图读数") :
+  set("byline",onRouter ? "RT-AX82U　/　Mihomo 内核 · 最近 60 秒" : device ? device.model + (device.plugin ? "　/　华硕网络地图与插件读数" : "　/　仅网络地图读数") :
       v.at ? "Mihomo 内核流量，按采样时间显示。" : "本地查看流量、策略组和规则集。");
   set("rules",v.rules ? v.rules.sets + " 组" : "未取得");
-  set("chartTitle",device ? "设备收发速率" : "内核流量");
+  set("chartTitle",device ? "设备收发速率" : onRouter ? "内核实时流量" : "内核流量");
   set("unit",device ? "KB/s" : "Mbps");
   set("rx",device ? "接收" : "下载");
   set("tx",device ? "发送" : "上传");
@@ -130,10 +162,11 @@ function render() {
   set("up",displayRate(v.last.up));
   set("origin",device ? "华硕网络地图" : "仅内核统计");
   set("sampleTime",v.at ? "流量采样于 " + local(v.at,true) : "尚未采样");
-  el("back").hidden = current === original;
+  el("back").hidden = onRouter || current === original;
   el("stop").hidden = !handle;
   el("choose").hidden = !!handle;
-  refreshBadge();
+  if (!onRouter) refreshBadge();
+  if (onRouter && panel.open) showPanel(panel.dataset.view,true);
   draw();
 }
 
@@ -163,7 +196,7 @@ function draw() {
   const values = data.flatMap(p=>[p.down,p.up]).filter(n=>n != null);
   el("noData").hidden = values.length > 0;
   if (!values.length) {
-    set("noData",current ? "这个窗口没有流量读数" : "打开采样文件后可查看曲线");
+    set("noData",current ? "这个窗口没有流量读数" : onRouter ? "暂无内核流量读数" : "打开采样文件后可查看曲线");
     return;
   }
   const w = chart.clientWidth, h = chart.clientHeight, bottom = h - 34;
@@ -256,7 +289,15 @@ function inspectDevice(r) {
   }
 }
 function inspectKernel(v) {
-  detail([["内核",v.version ?? "不可用"],["模式",v.mode ?? "未知"],["实际出口","未知"]]);
+  detail([["内核",v.version ?? "不可用"],["模式",v.mode ?? "未知"],["活动出口",exitTitle(v.active)],["公网 IP","未探测"]]);
+  if (v.active) {
+    const a=v.active;
+    body.append(node("h3","节点与连接数"));
+    detail([...a.nodes.map(n=>[n.source+" / "+n.name, n.count+" 条 · "+n.code]),
+      ["直连",a.direct+" 条"],["来源未知",a.unresolved+" 条"],["活动连接",a.total+" 条"]]);
+    note("取自 "+local(v.at,true)+" 的活动连接，含空闲长连接。节点序号按对应来源中的配置顺序排列。短编号仅用于本次采集。");
+    note("配置内节点由当前配置直接定义，无法据此判断原始订阅。");
+  }
   body.append(node("h3","节点来源"));
   detail(v.providers?.length ? v.providers.map((n,i)=>["来源 "+(i+1),n+" 个节点"]) :
     [["来源数量",v.providers ? "0" : "未知"]]);
@@ -266,8 +307,10 @@ function inspectKernel(v) {
   note("序号只在本次采样中有效。组内选择可能指向另一组。重名或缺少来源时保留未知。");
 }
 
-function showPanel(name) {
+function showPanel(name,refresh=false) {
   const v=current ?? empty, d=v.device;
+  const before=panel.scrollTop;
+  panel.dataset.view=name;
   el("fileButtons").hidden = name!=="open";
   body.replaceChildren();
   if (name==="open") {
@@ -277,7 +320,7 @@ function showPanel(name) {
     el("follow").hidden = typeof window.showOpenFilePicker!=="function";
     if (!el("follow").hidden) note("跟随模式每 2 秒读取所选文件。离开页面时暂停，停止跟随后保留最后一帧。");
   } else if (name==="details") {
-    set("panelTitle",d ? "设备详情" : "策略与来源");
+    set("panelTitle",d ? "设备详情" : (onRouter || v.active!==undefined) ? "连接与来源" : "策略与来源");
     if (d) inspectDevice(d);
     else inspectKernel(v);
   } else if (name==="series") {
@@ -302,7 +345,7 @@ function showPanel(name) {
     set("panelTitle","分流与隐私");
     detail([["规则集",v.rules ? v.rules.sets+" 组" : "未取得"],
       ["规则集条目总数",v.rules ? amount(v.rules.entries) : "未取得"],
-      ["实际出口","未知"],["DNS 泄漏","未检测"],["WebRTC 公网地址","未检测"]]);
+      ["活动出口",exitTitle(v.active)],["公网 IP","未探测"],["DNS 泄漏","未检测"],["WebRTC 公网地址","未检测"]]);
     if (d?.terminal) {
       const t=d.terminal;
       body.append(node("h3","终端反馈"));
@@ -313,13 +356,18 @@ function showPanel(name) {
   } else {
     set("panelTitle","采样说明");
     detail([["来源",d ? "华硕远程页面" : "RoutePanel 只读适配器"],["窗口读数",v.points.length],
-      ["时间基准","本机显示时间"],["读取方式",handle ? "跟随本地文件" : "只读快照"]]);
+      ["时间基准","本机显示时间"],["读取方式",onRouter ? "软件中心 · 按需采样" : handle ? "跟随本地文件" : "只读快照"]]);
+    if (onRouter && v.usage) {
+      detail([["采样进程峰值 RSS",(v.usage.rss/1024).toFixed(2)+" MiB"],["采样进程 CPU 用时",(v.usage.cpu/1000).toFixed(2)+" ms"]]);
+      note("统计到本轮内核读取结束，未计入 MC2 和系统其他进程。");
+    }
     note(d ? "流量和资源来自华硕网络地图。" + (d.plugin ? "内核状态来自另一个时间点的 MC2 页面。" : "当前文件无法判断内核状态。") + "打开本页不会重新访问路由器。" :
       "瞬时速率与累计字节分别显示。计数回退或长时间失联后重新记录。历史快照无法证明当前运行情况。");
-    note("本页不联网，不保存浏览记录或订阅，也不提供切换节点和修改设置的操作。");
+    note(onRouter ? "本页仅访问当前路由器的管理接口。每两秒更新一次，离开页面暂停。不保存访问目标，不主动探测公网地址。" :
+      "本页不联网，不保存浏览记录或订阅，也不提供切换节点和修改设置的操作。");
   }
-  panel.showModal();
-  panel.scrollTop=0;
+  if (!refresh) panel.showModal();
+  panel.scrollTop=refresh ? before : 0;
 }
 for (const button of document.querySelectorAll("[data-open]")) button.onclick=()=>showPanel(button.dataset.open);
 el("close").onclick=()=>panel.close();

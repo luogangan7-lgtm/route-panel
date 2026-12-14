@@ -1,3 +1,5 @@
+//go:build !routepanel_trial
+
 package main
 
 import (
@@ -94,5 +96,71 @@ func TestDashboardWithoutController(t *testing.T) {
 		diagnostic.Len() != 0 || strings.Contains(out.String(), "hidden-value") ||
 		!strings.Contains(out.String(), `id="data">null</script>`) {
 		t.Fatal("empty viewer requires no credentials or default device")
+	}
+}
+
+func TestActiveOptIn(t *testing.T) {
+	var out, diagnostic bytes.Buffer
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") == "" {
+			w.WriteHeader(401)
+			fmt.Fprint(w, `{"message":"Unauthorized"}`)
+			return
+		}
+		switch r.URL.Path {
+		case "/version":
+			fmt.Fprint(w, `{"meta":true,"version":"v1.19.35"}`)
+		case "/configs":
+			fmt.Fprint(w, `{"mode":"rule"}`)
+		case "/providers/proxies", "/providers/rules":
+			fmt.Fprint(w, `{"providers":{}}`)
+		case "/group":
+			fmt.Fprint(w, `{"proxies":[]}`)
+		case "/connections":
+			fmt.Fprint(w, `{"connections":null}`)
+		case "/traffic":
+			fmt.Fprintln(w, `{"down":12,"up":0,"upTotal":0,"downTotal":12}`)
+		default:
+			t.Errorf("unapproved endpoint %q", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	addr, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := addr.Port()
+	for _, cmd := range []string{"snapshot", "dashboard"} {
+		out.Reset()
+		if code := run(t.Context(), []string{cmd, "-active", "-port", port}, "test-only", &out, &diagnostic); code != 0 || !strings.Contains(out.String(), `"activeExits":{"state":"observed","value":{"total":0`) {
+			t.Fatal(cmd, code)
+		}
+	}
+}
+
+func TestUnpairedCLIWillNotAuthorize(t *testing.T) {
+	t.Setenv("ROUTEPANEL_VIEW_REQUEST", "12345678.1800000000."+strings.Repeat("0", 128))
+	var output bytes.Buffer
+	for _, action := range []string{"init-viewer", "prepare-viewer", "check-viewer", "remove-viewer"} {
+		if got := run(t.Context(), []string{action}, "", &output, &output); got != 1 || output.Len() != 0 {
+			t.Fatal("unpaired reader must decline without output", action, got)
+		}
+	}
+}
+
+func TestDeviceDistributionHasNoSamplingPath(t *testing.T) {
+	var out bytes.Buffer
+	if run(t.Context(), []string{"device"}, "test-only", &out, &out) != 0 || out.String() != "rp1.locked" {
+		t.Error("distribution must refuse the device reader")
+	}
+	out.Reset()
+	if run(t.Context(), []string{"device-page"}, "", &out, &out) != 0 || !strings.Contains(out.String(), "私有采样已关闭") {
+		t.Error("trial page must explain the gate")
+	}
+	for _, forbidden := range []string{"<script", "<input", "fetch(", "routepanel_read.sh", "connect-src 'self'"} {
+		if strings.Contains(out.String(), forbidden) {
+			t.Error("active trial page", forbidden)
+		}
 	}
 }

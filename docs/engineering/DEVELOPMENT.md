@@ -29,6 +29,7 @@
 | [仪表盘](../../internal/telemetry/adapters/dashboard/) | Node.js 内置测试检查文件输入、计数器、来源归属和 41 个设计令牌。Go 测试检查数据与页面组装 | Node.js 只用于开发、测试和 Mac 可选采样。CI 不操作浏览器文件选择框、访问管理页或运行真实内核 |
 | 原型证据 | 验证固定版本的跳转图、双端可达与返回、14 条路径、85 项可见文本、受限画面及其必需出口、文本对比度、令牌文件和 8 个图片指纹 | 只读快照，CI 不连 Figma。原型变更须重新导出和读取 |
 | [只读观测](../../internal/telemetry/CONTRACT.md#只读命令) | 临时回环 HTTP 服务核查请求、脱敏、部分失败和取消，用合成时间与启动代号核查断线、重启和采样共享 | CI 不访问华硕、用户凭据或真实订阅。独立内核与实机分别留证 |
+| [华硕安装](../../scripts/merlin/verify.py) | 用一次性凭证构建 ARMv7 验证包，检查密钥隔离、锁定入口、5 MiB 预算和文件集合。对五个文件分别模拟暂存写入 17 字节后中断，以及建立正式硬链接后立即收到 TERM。另测临时目录刚创建时的中断、注册读回与撤回同时失败、同名冲突、固定拒绝及卸载续跑。Go 测试另行核对文件身份、延迟请求、签名绑定和帧降级 | 需要 Go、Node.js、Python 3、POSIX shell 和 OpenSSL。CI 不接触真实设备，逐请求会话和来源校验未证实时禁止私有采样 |
 | 领域样例 | 池成员资格、来源隔离、规则声明兼容性、接收端整 bit/s 换算 | 仅验证选定的纯函数。未推断下载可信、实际延迟、连接恢复和实机带宽 |
 
 Go 测试入口为 [架构](../../architecture/boundaries_test.go)、[原型](../../architecture/prototype_test.go)、[池](../../internal/subscriptions/domain/pool_test.go)、[规则](../../internal/routing/domain/artifact_test.go)和[测量](../../internal/measurement/domain/rate_test.go)。速率算法使用 128 位中间乘积，最终取整到 bit/s。前端再按展示单位格式化。

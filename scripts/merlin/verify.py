@@ -1,0 +1,286 @@
+"""Run the installer only in a private staging root with synthetic firmware tools."""
+import io
+import os
+from pathlib import Path
+import re
+import subprocess
+import tarfile
+import tempfile
+
+from package import build, digest, source
+
+
+def verify(tmp):
+    stage = tmp / "tmp/routepanel"
+    root = tmp / "koolshare"
+    registry = tmp / "registry"
+    registry.mkdir()
+    payload = {"bin/routepanel", "webs/Module_routepanel.asp", "res/icon-routepanel.png",
+               "scripts/routepanel_read.sh", "scripts/uninstall_routepanel.sh"}
+    expected = payload | {".valid", "install.sh"}
+    keys = tmp / "viewer"
+    create = ["node", source / "pair.cjs", keys]
+    subprocess.run(create, check=True, capture_output=True)
+    assert subprocess.run(create, capture_output=True).returncode != 0
+    private = keys / "routepanel.rpkey"
+    assert private.stat().st_mode & 0o777 == 0o600 and len(private.read_bytes()) == 48
+    archive = build(keys / "viewer.pub")
+    with tarfile.open(mode="r:gz", fileobj=io.BytesIO(archive)) as tar:
+        assert sorted(tar.getnames()) == sorted("routepanel/" + name for name in expected)
+        for item in tar:
+            assert item.isfile()
+            path = stage / item.name.split("/", 1)[1]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(tar.extractfile(item).read())
+            path.chmod(item.mode)
+    arm = (stage / "bin/routepanel").read_bytes()
+    assert arm[:6] == b"\x7fELF\x01\x01" and arm[18:20] == b"\x28\x00"
+    assert (keys / "viewer.pub").read_bytes().strip() in arm
+    assert not any(x in arm for x in (b"ROUTEPANEL_MC2_PID", b"ROUTEPANEL_MC2_ENDPOINT", b"ROUTEPANEL_MIHOMO_TOKEN"))
+    trial = (stage / "webs/Module_routepanel.asp").read_text()
+    assert "私有采样已关闭" in trial and "<script" not in trial and "<input" not in trial
+    method = (stage / "scripts/routepanel_read.sh").read_text()
+    assert all(x not in method for x in ("pidof", "dbus", "nvram", "merlinclash", "bin/routepanel"))
+    assert all(private.read_bytes()[-32:] not in (stage / path).read_bytes() for path in expected)
+    assert (stage / ".valid").read_bytes() == b"hnd\n"
+    for name in payload:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+    (root / ".soft_ver").write_text("1.9.67\n")
+
+    def stub(name, body):
+        target = root / name
+        target.write_text("#!/bin/sh\n" + body + "\n")
+        target.chmod(0o755)
+
+    stub("bin/uname", "echo armv7l")
+    grant = tmp / "tmp/var/wwwext/routepanel-check.asp"
+    grant.parent.mkdir(parents=True)
+    state = tmp / "tmp/routepanel-live"
+    anchor = state / grant.name
+    stub("bin/platform", """set -euC
+test "$(uname -m)" = armv7l || exit 1
+case "$1" in
+ lock-install|check-stage|sync-install) test "$FAULT" != "$1";;
+ init-viewer)
+   mkdir -m 700 "$STATE"
+   if [ "$FAULT" = cut-ram ]; then exit 1; fi
+   printf 'rp2.1800000000.84afd6b8d220e8be7a464e791c6ab7af\\n' > "$ANCHOR"
+   ln "$ANCHOR" "$GRANT";;
+ remove-viewer)
+   if [ ! -e "$STATE" ] && [ ! -e "$GRANT" ]; then exit 0; fi
+   if [ ! -e "$ANCHOR" ] && [ ! -e "$GRANT" ]; then rmdir "$STATE"; exit; fi
+   test ! -L "$GRANT" && test "$ANCHOR" -ef "$GRANT" || exit 1
+   rm "$GRANT" "$ANCHOR"
+   rmdir "$STATE";;
+ *) exit 1;;
+esac""")
+    stub("bin/df", 'echo "jffs 44100 24100 $FREE 55% /jffs"')
+    for unavailable in ("stat", "id"):
+        stub("bin/" + unavailable, 'exit 127')
+    stub("bin/cp", """if [ "$FAULT" = "cut-${1##*/}" ]; then
+  head -c 17 "$1" > "$2"
+  exit 1
+fi
+exec /bin/cp "$@"
+""")
+    stub("bin/nvram", 'case "$2" in productid) echo RT-AX82U;; buildno) echo 388;; *) exit 1;; esac')
+    stub("bin/clash", "exit 1")
+    stub("bin/pidof", 'touch "$REG/core-query"; exit 1')
+    stub("scripts/base.sh", 'http_response(){ printf "%s" "$1" > "$REG/response"; }\n[ -d "$REG/optional" ] && :')
+    stub("bin/dbus", """
+case "$1:$2" in
+ get:merlinclash_version) echo 1.3.1.A32;;
+ list:softcenter_module_routepanel_) ls -A "$REG";;
+ list:softcenter_module_routepanel_*) if [ -f "$REG/$2" ]; then echo "$2"; fi;;
+ list:routepanel) if [ "$FAULT" = foreign ]; then echo routepanel_external; fi;;
+ get:softcenter_module_routepanel_*)
+   if [ "$FAULT:$2" = partial:softcenter_module_routepanel_title ] && [ -d "$STATE" ]; then exit 1; fi
+   cat "$REG/$2";;
+ set:softcenter_module_routepanel_*=*)
+   [ "$FAULT" != "${2%%=*}" ] || exit 1
+   printf "%s" "${2#*=}" > "$REG/${2%%=*}";;
+ remove:softcenter_module_routepanel_*)
+   if [ "$FAULT:$2" = partial:softcenter_module_routepanel_name ]; then
+     test -f "$REG/$2" && touch "$REG/../remove-failed"
+     exit 1
+   fi
+   [ "$FAULT" != "$2" ] && rm -f "$REG/$2";;
+ *) exit 1;;
+esac""")
+
+    def run(path, *args, ok=True, free=20000, fault=""):
+        assert re.fullmatch(r"[-+./\w]+", str(tmp))
+        code = re.sub(r"(?:/tmp/routepanel/)?bin/routepanel (init-viewer|remove-viewer|lock-install|check-stage|sync-install)",
+                      r"/koolshare/bin/platform \1", path.read_text())
+        if fault.startswith("cut-"):
+            # Emulate hard interruption without signalling the test runner.
+            code = code.replace("trap cleanup EXIT", "trap : EXIT")
+        if fault.startswith("term-"):
+            # Only this disposable installer receives the signal, immediately after ln.
+            code = """ln() {
+    command ln "$@" || return 1
+    if [ "$FAULT" = "term-$2" ]; then
+        echo "linked $2"
+        kill -TERM "$$"
+    fi
+}
+""" + code
+        code = re.sub(r"/(?:koolshare|tmp/routepanel|tmp/var/wwwext|jffs)\b", lambda m: str(tmp) + m[0], code)
+        p = subprocess.run(["/bin/sh", "-c", code, "fixture", *args], cwd=tmp, capture_output=True,
+                           env={"REG": str(registry), "GRANT": str(grant), "ANCHOR": str(anchor),
+                                "STATE": str(state), "FREE": str(free), "FAULT": fault}, timeout=15)
+        assert (p.returncode == 0) == ok, (path.name, p.returncode, p.stdout[-200:], p.stderr[-200:])
+        if fault.startswith("term-"):
+            assert p.returncode == 1 and b"linked " + fault[5:].encode() in p.stdout.splitlines()
+
+    install = stage / "install.sh"
+    uninstall = root / "scripts/uninstall_routepanel.sh"
+    read = root / "scripts/routepanel_read.sh"
+    page = root / "webs/Module_routepanel.asp"
+    stub("bin/rm", """if [ "$FAULT" = file ]; then
+  for f do
+    if [ "$f" = webs/Module_routepanel.asp ]; then /bin/rm -f "$f"; exit 1; fi
+  done
+fi
+exec /bin/rm "$@"
+""")
+    other = root / "init.d/S99other"
+    other.parent.mkdir()
+    other.symlink_to("other-missing")
+    run(install, ok=False)
+    assert other.is_symlink() and not grant.exists() and not state.exists()
+    other.unlink()
+    run(install, ok=False, fault="foreign")
+    page.write_bytes(b"existing")
+    run(install, ok=False)
+    assert page.read_bytes() == b"existing"
+    page.unlink()
+    stub("bin/uname", "echo aarch64")
+    run(install, ok=False)
+    assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
+    stub("bin/uname", "echo armv7l")
+    grant.write_bytes(b"not-ours")
+    run(install, ok=False)
+    assert grant.read_bytes() == b"not-ours"
+    grant.unlink()
+    run(install, ok=False, free=13311)
+    for fault in ("lock-install", "sync-install"):
+        run(install, ok=False, fault=fault)
+        assert not grant.exists() and not state.exists() and not list(root.glob(".routepanel-*"))
+        assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
+    run(install, ok=False, fault="softcenter_module_routepanel_version")
+    assert not grant.exists() and not state.exists()
+    assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
+    # Merlin's BusyBox base configuration omits sha256sum.
+    stub("bin/sha256sum", "exit 127")
+    run(install)
+    assert grant.is_file() and grant.samefile(anchor) and grant.read_bytes().startswith(b"rp2.")
+    assert all((root / name).read_bytes() == (stage / name).read_bytes() for name in payload)
+    assert (registry / "softcenter_module_routepanel_install").read_text() == "1"
+    run(install, ok=False)
+    assert all((root / name).is_file() for name in payload) and grant.exists()
+    run(read, "12345678", "unexpected", ok=False)
+    run(read, "12345678", "sample", ok=False)
+    run(read, "12345678", "sample", "1800000000", "x" * 128, ok=False)
+    run(read, "12345678", "prepare", "1800000000", "b" * 128)
+    assert (registry / "response").read_bytes() == b"rp1.locked" and not (registry / "core-query").exists()
+    run(read, "12345678", "sample", "1800000000", "a" * 128)
+    assert (registry / "response").read_bytes() == b"rp1.locked" and not (registry / "core-query").exists()
+    (registry / "response").unlink()
+    page.write_bytes(b"modified")
+    run(uninstall, ok=False)
+    assert page.read_bytes() == b"modified" and all((root / name).exists() for name in payload)
+    page.write_bytes((stage / "webs/Module_routepanel.asp").read_bytes())
+    grant.unlink()
+    grant.write_bytes(b"not-ours")
+    run(uninstall, ok=False)
+    assert grant.read_bytes() == b"not-ours" and all((root / name).exists() for name in payload)
+    grant.unlink()
+    os.link(anchor, grant)
+    grant.write_bytes(b"rp2.torn")
+    other.symlink_to("other-missing")
+    run(uninstall, ok=False)
+    assert other.is_symlink() and grant.exists() and all((root / name).exists() for name in payload)
+    other.unlink()
+    run(uninstall, ok=False, fault="foreign")
+    assert grant.exists() and all((root / name).exists() for name in payload)
+    run(uninstall)
+    assert not grant.exists() and not state.exists()
+    assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
+    assert (root / "bin/clash").exists() and (root / "scripts/base.sh").exists()
+    run(install)
+    run(uninstall, ok=False, fault="softcenter_module_routepanel_version")
+    assert (registry / "softcenter_module_routepanel_version").exists()
+    assert all((root / name).exists() for name in payload)
+    run(uninstall)
+    assert not grant.exists() and not state.exists() and not list(registry.iterdir())
+    assert not any((root / name).exists() for name in payload)
+    run(install, ok=False, fault="partial")
+    assert (tmp / "remove-failed").exists()
+    assert (registry / "softcenter_module_routepanel_name").read_text() == "routepanel"
+    assert uninstall.is_file(), "registration residue without a cleanup path"
+    # An identical archive resumes cleanup only. Vendor must not register it.
+    script = uninstall.read_bytes()
+    uninstall.write_bytes(b"not this release")
+    run(install, ok=False)
+    assert uninstall.read_bytes() == b"not this release" and list(registry.iterdir())
+    uninstall.write_bytes(script)
+    run(install, ok=False)
+    assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
+    assert not grant.exists() and not state.exists()
+    run(install)
+    run(uninstall, ok=False, fault="file")
+    assert not page.exists() and uninstall.is_file()
+    assert (registry / "softcenter_module_routepanel_install").is_file(), "lost uninstall entry"
+    assert (registry / "softcenter_module_routepanel_install").read_text() == "1"
+    page.symlink_to("missing")
+    run(uninstall, ok=False)
+    assert page.is_symlink() and uninstall.is_file()
+    page.unlink()
+    run(uninstall)
+    assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
+    assert not grant.exists() and not state.exists()
+    run(install)
+    run(uninstall, ok=False, fault="file")
+    run(install, ok=False)
+    assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
+    assert (root / "bin/clash").is_file() and (root / "scripts/base.sh").is_file()
+    for name in sorted(payload):
+        run(install, ok=False, fault="term-" + name)
+        assert not any((root / f).exists() for f in payload), "published file left after TERM at " + name
+        assert not list(root.glob(".routepanel-*")) and not list(registry.iterdir())
+        assert not state.exists() and not grant.exists()
+    for step in ["uninstall_routepanel.sh", "routepanel", "routepanel_read.sh",
+                 "icon-routepanel.png", "Module_routepanel.asp", "ram"]:
+        run(install, ok=False, fault="cut-" + step)
+        assert all(not (root / f).exists() or (root / f).read_bytes() == (stage / f).read_bytes()
+                   for f in payload), "partial payload published"
+        assert not (tmp / "tmp/routepanel-install.lock").exists()
+        assert not list(registry.iterdir())
+        if step == "uninstall_routepanel.sh":
+            pending, = root.glob(".routepanel-*")
+            part = pending / step
+            prefix = part.read_bytes()
+            assert len(prefix) == 17
+            run(install, ok=False, fault="check-stage")
+            assert part.read_bytes() == prefix
+            part.write_bytes(b"not this package")
+            run(install, ok=False)
+            assert part.read_bytes() == b"not this package"
+            part.unlink()
+            part.symlink_to(stage / "scripts" / step)
+            run(install, ok=False)
+            assert part.is_symlink()
+            part.unlink()
+            part.write_bytes(prefix)
+        run(install, ok=False)
+        assert not list(registry.iterdir()) and not any((root / f).exists() for f in payload)
+        assert not state.exists() and not grant.exists() and not list(root.glob(".routepanel-*"))
+    print("Merlin ARM package, locked reads, rollback and uninstall OK", digest(archive), len(archive))
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Verify without -O")
+    with tempfile.TemporaryDirectory() as work:
+        verify(Path(work).resolve())

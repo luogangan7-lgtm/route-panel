@@ -103,3 +103,29 @@ test("dashboard tokens match the Figma export", () => {
   assert.equal(declarations.length, Object.keys(expected).length);
   assert.deepEqual(Object.fromEntries(declarations.map(([,key,value])=>[key,value])),expected);
 });
+
+test("active paths use the observed source and not the current selection",()=>{
+ const a="a".repeat(24), b="b".repeat(24), n="c".repeat(24), m="d".repeat(24);
+ const f=frame(100);
+ f.proxyProviders=got([{id:a,reportedNodes:2},{id:b,reportedNodes:1}]);
+ f.groups=got([{id:m,kind:"Selector",reportedMembers:1,reportedSelection:got({providerId:b,nodeId:n})}]);
+ const node={nodeId:n,providerId:a,index:2,connections:2};
+ f.activeExits=got({total:5,direct:1,unresolved:1,nodes:[node,{nodeId:m,index:1,connections:1}]});
+ const get=()=>parseSamples(lines(f)).active;
+ const v=get();
+ assert.equal(v.total,5);
+ assert.equal(v.nodes[0].source,"来源 1");
+ assert.equal(v.nodes[0].name,"节点 02");
+ assert.equal(v.nodes[1].source,"配置内节点");
+ assert.equal(v.proxy,3);
+ assert.equal(v.unresolved,1);
+ assert.equal(v.direct,1);
+ assert.throws(()=>parseSamples(lines({...f,activeExits:got({...f.activeExits.value,total:6})})));
+ for (const patch of [{index:0},{index:3},{providerId:"untrusted"},{nodeId:"x"},{connections:0},{nodeId:m}]){
+  const old={...node};Object.assign(node,patch);assert.throws(get);Object.assign(node,old);
+ }
+ f.activeExits=got({total:0,direct:0,unresolved:0,nodes:[]});
+ assert.equal(get().total,0);
+ f.activeExits=missing;assert.equal(get(),null);
+ delete f.activeExits;assert.equal(get(),undefined);
+});
