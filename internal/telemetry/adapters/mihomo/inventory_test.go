@@ -82,6 +82,7 @@ func TestPartialProviderInventory(t *testing.T) {
 	if active.Total != 5 || active.Unresolved != 2 || active.Direct != 1 || len(active.Nodes) != 2 {
 		t.Fatalf("unexpected activity: %+v", active)
 	}
+	checkUnresolvedReasons(t, active, 0, 2)
 	got := map[string]domain.ActiveNode{}
 	for _, n := range active.Nodes {
 		got[n.ProviderID] = n

@@ -298,6 +298,10 @@ function inspectKernel(v) {
     body.append(node("h3","节点与连接数"));
     detail([...a.nodes.map(n=>[n.source+" / "+n.name, n.count+" 条 · "+n.code]),
       ["直连",a.direct+" 条"],["来源未知",a.unresolved+" 条"],["活动连接",a.total+" 条"]]);
+    if (a.unresolvedReasons) {
+      const {incompleteChain, unmatchedInventory} = a.unresolvedReasons;
+      note(`未知连接中，连接链信息不完整 ${incompleteChain} 条，来源清单无法唯一匹配 ${unmatchedInventory} 条。`);
+    }
     note("取自 "+local(v.at,true)+" 的活动连接，含空闲长连接。节点序号按对应来源中的配置顺序排列。短编号仅用于本次采集。");
     note("配置内节点由当前配置直接定义，无法据此判断原始订阅。");
   }

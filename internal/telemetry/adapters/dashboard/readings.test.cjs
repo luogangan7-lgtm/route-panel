@@ -46,6 +46,24 @@ test("a node cannot be bound to a provider with an unknown inventory", () => {
   assert.throws(() => parseSamples(lines(f)));
 });
 
+test("unknown exit reasons are optional, counted exactly and stripped of raw input", () => {
+  const f = partialInventory(), a = f.activeExits.value;
+  const read = () => parseSamples(lines(f)).active;
+  assert.equal(read().unresolvedReasons, undefined);
+  a.unresolvedReasons = {incompleteChain:0, unmatchedInventory:1, detail:"PRIVATE-VALUE"};
+  assert.deepEqual(read().unresolvedReasons, {incompleteChain:0, unmatchedInventory:1});
+  for (const reasons of [null, [], {}, {incompleteChain:1}, {unmatchedInventory:1},
+    {incompleteChain:1, unmatchedInventory:1}, {incompleteChain:-1, unmatchedInventory:2},
+    {incompleteChain:0.5, unmatchedInventory:0.5}, {incompleteChain:0, unmatchedInventory:"1"}]) {
+    a.unresolvedReasons = reasons;
+    assert.throws(read, /采样格式不匹配/);
+  }
+  a.unresolved = 0;
+  a.total--;
+  a.unresolvedReasons = {incompleteChain:0, unmatchedInventory:0};
+  assert.throws(read, /采样格式不匹配/);
+});
+
 test("dashboard refreshes open details on loss, preserves good data on file errors and explains page time", async t => {
   const {readFileSync} = require("node:fs");
   const {runInNewContext} = require("node:vm");
@@ -146,6 +164,7 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
   assert.equal(byID("up").textContent, "0");
   details.onclick();
   assert.match(contents(byID("panelBody")), /来源 1 未知.*来源 2 2 个节点.*来源 3 0 个节点/);
+  assert.doesNotMatch(contents(byID("panelBody")), /连接链信息不完整|来源清单无法唯一匹配/);
   const lost = (at, reason) => ({...frame(at), controllerVersion:{state:"unavailable",reason},
     mode:missing, groups:missing, proxyProviders:missing, ruleProviders:missing, kernelTraffic:missing});
   fileText += lines(lost(2100,"process_changed")) + "\n";
@@ -207,6 +226,12 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
     assert.equal(byID("down").textContent, "—");
     byID("panel").close();
   }
+  const classified = partialInventory();
+  Object.assign(classified.activeExits.value, {total:6, unresolved:3, unresolvedReasons:{incompleteChain:1, unmatchedInventory:2}});
+  open.onclick();
+  await load(new Blob([lines(classified)]));
+  details.onclick();
+  assert.match(contents(byID("panelBody")), /连接链信息不完整 1 条.*来源清单无法唯一匹配 2 条/);
 });
 
 test("follow waits for LF and rejects each completed bad record, including a blank line", async () => {
