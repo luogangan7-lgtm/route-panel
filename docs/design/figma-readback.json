@@ -1,0 +1,130 @@
+{
+  "file": "nELfoiFKIoc7X8sO98kBVR",
+  "version": "2432692218342440721",
+  "starts": {
+    "desktop": "O",
+    "mobile": "M"
+  },
+  "tokenCount": 41,
+  "tokenSHA256": "88e833069c098ac7c64de6d6fa0b7e87e8bba8613e5adf2fe9058f23228e8618",
+  "links": 421,
+  "frames": {
+    "B": {"id":"8:62","to":["O","N","S","R","P","BW","BU","BQ"]},
+    "BC": {"id":"15:296","to":["O","N","S","R","P","B","O"]},
+    "BD": {"id":"9:156","to":["O","N","S","R","P","B","O"]},
+    "BM": {"id":"9:68","to":["BC","BD","BC"]},
+    "BQ": {"id":"15:232","to":["O","N","S","R","P","BW","O"]},
+    "BU": {"id":"15:168","to":["O","N","S","R","P","B","O"]},
+    "BUE": {"id":"26:252","to":["O","N","S","R","P","BW","O"]},
+    "BW": {"id":"8:150","to":["O","N","S","R","P","B","BUE","BM"]},
+    "CE": {"id":"20:330","to":["OF","O","NF"]},
+    "CET": {"id":"20:375","to":["OH","O","NH"]},
+    "CF": {"id":"19:187","to":["O","S","R","B","P","N","NF"]},
+    "CFB": {"id":"19:255","to":["OF","O","NF","N"]},
+    "CH": {"id":"19:119","to":["O","S","R","B","P","N","NH"]},
+    "CHB": {"id":"19:323","to":["OH","O","NH","N"]},
+    "M": {"id":"22:149","to":["ME","MR"]},
+    "MCE": {"id":"23:223","to":["MT"]},
+    "MCEF": {"id":"26:346","to":["MTF"]},
+    "ME": {"id":"22:180","to":["MP","MHF","M"]},
+    "MF": {"id":"22:229","to":["MT","M"]},
+    "MFB": {"id":"23:201","to":["M","MTF"]},
+    "MFO": {"id":"23:170","to":["MTF","M"]},
+    "MHF": {"id":"22:308","to":["MFO","ME"]},
+    "MP": {"id":"22:207","to":["MF","ME"]},
+    "MR": {"id":"23:238","to":["MRV","M"]},
+    "MRB": {"id":"22:286","to":["M","MT"]},
+    "MRD": {"id":"23:294","to":["M"]},
+    "MRV": {"id":"23:266","to":["MRD","MR"]},
+    "MT": {"id":"22:260","to":["MRB","MCE","MF"]},
+    "MTF": {"id":"26:320","to":["MFB","MCEF","MFO"]},
+    "N": {"id":"6:5","to":["O","S","R","B","P","S","CH","CF","B","NT","NY"]},
+    "N9": {"id":"27:444","to":["S3OK","S","S3OK"]},
+    "NF": {"id":"6:117","to":["OF","O","OF","CE","CFB","NTF","O"]},
+    "NH": {"id":"6:228","to":["OH","O","OH","CHB","CET","NTH","O"]},
+    "NREF": {"id":"27:542","to":["SD","S","SD"]},
+    "NT": {"id":"6:339","to":["O","S","R","B","P","S","CH","CF","B","N","NY"]},
+    "NTF": {"id":"6:451","to":["OF","O","OF","CE","CFB","NF","O"]},
+    "NTH": {"id":"6:562","to":["OH","O","OH","CHB","CET","NH","O"]},
+    "NY": {"id":"20:420","to":["SFAIL","O","SFAIL","O"]},
+    "O": {"id":"5:2","to":["N","S","R","B","P","N","B","S","R","P"]},
+    "OF": {"id":"28:215","to":["NF","O","NF"]},
+    "OH": {"id":"28:384","to":["NH","O","NH"]},
+    "P": {"id":"20:640","to":["O","N","S","R","B","R","O"]},
+    "R": {"id":"7:509","to":["O","N","S","B","P","RC","RE","RE","RL","RA"]},
+    "R1": {"id":"14:175","to":["VIEWR1","R","RUP","VIEWR1"]},
+    "R1A": {"id":"14:254","to":["VIEWR1A","R","RUPA","VIEWR1A"]},
+    "R2": {"id":"14:333","to":["VIEWR2","R","VIEWR2"]},
+    "R2A": {"id":"14:412","to":["VIEWR2A","R","VIEWR2A"]},
+    "RA": {"id":"12:74","to":["O","N","S","B","P","RAA","R","RVL","RERR","R"]},
+    "RAA": {"id":"12:165","to":["O","N","S","B","P","RA","R","RVA","RERRA","R"]},
+    "RC": {"id":"7:640","to":["O","N","S","B","P","R","RE","RE","RL","RA"]},
+    "RD": {"id":"7:989","to":["RTR","R","RTR"]},
+    "RDF": {"id":"29:376","to":["RFR","R","RFR"]},
+    "RE": {"id":"7:842","to":["O","N","S","B","P","R","RV","REF"]},
+    "REF": {"id":"29:224","to":["O","N","S","B","P","R","RVF","RE"]},
+    "RERR": {"id":"15:104","to":["O","N","S","B","P","RA","O"]},
+    "RERRA": {"id":"26:188","to":["O","N","S","B","P","RAA","O"]},
+    "RFR": {"id":"29:553","to":["RDF","R","RDF"]},
+    "RL": {"id":"7:771","to":["O","N","S","B","P","R"]},
+    "RTR": {"id":"29:441","to":["RD","R","RD"]},
+    "RUP": {"id":"13:252","to":["VIEWR1","R1","R2","R1"]},
+    "RUPA": {"id":"14:89","to":["VIEWR1A","R1A","R2A","R1A"]},
+    "RV": {"id":"7:906","to":["O","N","S","B","P","RE","RD"]},
+    "RVA": {"id":"13:166","to":["O","N","S","B","P","R1A","RAA"]},
+    "RVF": {"id":"29:293","to":["O","N","S","B","P","REF","RDF"]},
+    "RVL": {"id":"13:80","to":["O","N","S","B","P","R1","RA"]},
+    "S": {"id":"17:116","to":["O","N","R","B","P","SA","N","SF","ST","N","R"]},
+    "S3": {"id":"27:212","to":["S","S3PV"]},
+    "S3OK": {"id":"27:292","to":["S","N9"]},
+    "S3PV": {"id":"27:372","to":["S3","S3","S3OK"]},
+    "SA": {"id":"7:114","to":["O","N","R","B","P","S","SAV","S"]},
+    "SAD": {"id":"7:403","to":["S3","S","S3"]},
+    "SAV": {"id":"7:267","to":["O","N","R","B","P","SA","SAD"]},
+    "SD": {"id":"7:350","to":["NREF","S","NREF"]},
+    "SF": {"id":"7:23","to":["O","N","R","B","P","S","SV","N","R"]},
+    "SFAIL": {"id":"28:559","to":["NY","O","NT"]},
+    "ST": {"id":"20:484","to":["O","N","R","B","P","S","STC","N"]},
+    "STC": {"id":"20:562","to":["O","N","R","B","P","S","S","N"]},
+    "SV": {"id":"7:182","to":["O","N","R","B","P","U","SF","SD"]},
+    "U": {"id":"7:456","to":["SD"]},
+    "VIEWR1": {"id":"29:671","to":["R1","R","R1"]},
+    "VIEWR1A": {"id":"29:797","to":["R1A","R","R1A"]},
+    "VIEWR2": {"id":"29:923","to":["R2","R","R2"]},
+    "VIEWR2A": {"id":"29:1049","to":["R2A","R","R2A"]}
+  },
+  "previews": {
+    "overview.png": {
+      "key": "O",
+      "sha256": "053814bcf81a43b52c44359e6ff8f5cc8bf6d9ec4d45081fda9985461184bcf3"
+    },
+    "pool.png": {
+      "key": "N",
+      "sha256": "bac819afe07b9a03ab6a3c7696dfac6cc2d6f9a6e12f0672f6a7ed062d6bd333"
+    },
+    "sources.png": {
+      "key": "S",
+      "sha256": "6a5d583e9c20a4d318914723ecc45d57cace59c85d5a145a74ea95cf18f4440d"
+    },
+    "rule-source.png": {
+      "key": "RA",
+      "sha256": "f7a9047b4843cb36c4bbc5a02ba2892277865359d0e40e71388dfedfa8da3ca6"
+    },
+    "rule-update.png": {
+      "key": "RUP",
+      "sha256": "b62393ea6bfaf084c1159bc5ab301c806af1414227267267fc6bb4ca6440aa01"
+    },
+    "measurement.png": {
+      "key": "BD",
+      "sha256": "d65af86bb6dbbe707dd02dcac9971ba132f8cd747ed6af47fa2d49ef29b8cbe6"
+    },
+    "mobile.png": {
+      "key": "M",
+      "sha256": "d049778fc8ca16046d6cdd91d3ff45511c87b7c866999494315b4e06f9bc77cf"
+    },
+    "mobile-pool.png": {
+      "key": "ME",
+      "sha256": "4d86a665bf82a9d82cd603644c8a03c04beaf11335a76d903ce46fd5cbee81ce"
+    }
+  }
+}
