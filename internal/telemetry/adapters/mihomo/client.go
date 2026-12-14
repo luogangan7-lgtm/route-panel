@@ -1,0 +1,237 @@
+package mihomo
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
+)
+
+type Client struct {
+	addr  string
+	token string
+	salt  [32]byte
+}
+
+func New(port int, token string) (*Client, error) {
+	if port < 1 || port > 65535 || len(token) == 0 || len(token) > 2048 || strings.IndexFunc(token, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
+		return nil, errors.New("invalid local controller settings")
+	}
+	c := &Client{
+		addr:  "127.0.0.1:" + strconv.Itoa(port),
+		token: token,
+	}
+	rand.Read(c.salt[:])
+	return c, nil
+}
+
+func missing[T any](why string) domain.Reading[T] {
+	state := domain.Unavailable
+	switch why {
+	case "invalid", "unsupported", "not_observed", "unresolved", "ambiguous":
+		state = domain.Unknown
+	}
+	return domain.Reading[T]{State: state, Reason: why}
+}
+
+func empty(reason string) domain.Snapshot {
+	return domain.Snapshot{
+		Source:     "mihomo",
+		Controller: missing[string](reason), Mode: missing[string]("not_observed"),
+		Groups: missing[[]domain.Group]("not_observed"), Providers: missing[[]domain.Provider]("not_observed"),
+		Rules: missing[domain.RuleStats]("not_observed"), Traffic: missing[domain.Traffic]("not_observed"),
+		MC2: domain.Unknown, Forwarding: domain.Unknown, EffectiveExit: domain.Unknown, Reachability: domain.Unknown, Privacy: domain.Unknown,
+	}
+}
+
+func (c *Client) Read(parent context.Context) (s domain.Snapshot) {
+	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
+	defer cancel()
+	defer func() { s.AtMS = time.Now().UnixMilli() }()
+	conn, err := new(net.Dialer).DialContext(ctx, "tcp4", c.addr)
+	if err != nil {
+		return empty(transportReason(ctx))
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	session := exchange{ctx: ctx, conn: conn, client: c}
+	session.wire.R = conn
+	session.reader = bufio.NewReader(&session.wire)
+	var challenge struct{ Message string }
+	if why := session.get("/version", false, 1024, &challenge); why != "" {
+		return empty(why)
+	}
+	if challenge.Message != "Unauthorized" {
+		return empty("invalid")
+	}
+	var version struct {
+		Meta    bool
+		Version string
+	}
+	if why := session.get("/version", true, 1024, &version); why != "" {
+		return empty(why)
+	}
+	if version.Version == "" {
+		return empty("invalid")
+	}
+	if !version.Meta || strings.TrimPrefix(version.Version, "v") != "1.19.35" {
+		return empty("unsupported")
+	}
+
+	s = empty("not_observed")
+	s.Controller = domain.Known("v1.19.35")
+	var config struct{ Mode string }
+	if why := session.get("/configs", true, 64<<10, &config); why != "" {
+		if why == "denied" {
+			return empty(why)
+		}
+		s.Mode = missing[string](why)
+	} else {
+		switch config.Mode {
+		case "rule", "global", "direct":
+			s.Mode = domain.Known(config.Mode)
+		default:
+			s.Mode = missing[string]("unsupported")
+		}
+	}
+
+	var groups groupReply
+	groupErr := session.get("/group", true, 256<<10, &groups)
+	if groupErr == "denied" {
+		return empty(groupErr)
+	}
+	var providers proxyReply
+	providerErr := session.get("/providers/proxies", true, 512<<10, &providers)
+	if providerErr == "denied" {
+		return empty(providerErr)
+	}
+	var owners map[string]string
+	if providerErr == "" {
+		s.Providers, owners = c.providers(providers)
+	} else {
+		s.Providers = missing[[]domain.Provider](providerErr)
+	}
+	if groupErr == "" {
+		s.Groups = c.groups(groups, owners)
+	} else {
+		s.Groups = missing[[]domain.Group](groupErr)
+	}
+
+	var rules ruleReply
+	if why := session.get("/providers/rules", true, 256<<10, &rules); why != "" {
+		if why == "denied" {
+			return empty(why)
+		}
+		s.Rules = missing[domain.RuleStats](why)
+	} else {
+		s.Rules = rules.stats()
+	}
+
+	var traffic trafficReply
+	if why := session.get("/traffic", true, 1024, &traffic); why != "" {
+		if why == "denied" {
+			return empty(why)
+		}
+		s.Traffic = missing[domain.Traffic](why)
+	} else {
+		s.Traffic = traffic.reading()
+	}
+	return s
+}
+
+func transportReason(ctx context.Context) string {
+	switch ctx.Err() {
+	case context.DeadlineExceeded:
+		return "timeout"
+	case context.Canceled:
+		return "canceled"
+	default:
+		return "disconnected"
+	}
+}
+
+type exchange struct {
+	ctx    context.Context
+	conn   net.Conn
+	client *Client
+	wire   io.LimitedReader
+	reader *bufio.Reader
+}
+
+func (x *exchange) get(path string, auth bool, limit int, dst any) string {
+	req, err := http.NewRequestWithContext(x.ctx, http.MethodGet, "http://"+x.client.addr+path, nil)
+	if err != nil {
+		return "invalid"
+	}
+	if auth {
+		req.Header.Set("Authorization", "Bearer "+x.client.token)
+	}
+	if err = req.Write(x.conn); err != nil {
+		return transportReason(x.ctx)
+	}
+	x.wire.N = 16 << 10
+	resp, err := http.ReadResponse(x.reader, req)
+	if err != nil {
+		x.conn.Close()
+		if x.wire.N == 0 {
+			return "too_large"
+		}
+		return transportReason(x.ctx)
+	}
+	x.wire.N = int64(limit) + (16 << 10)
+	defer func() {
+		// ADR 0001: close the socket before Body.Close can drain the unbounded traffic feed.
+		if resp.Close || path == "/traffic" {
+			x.conn.Close()
+		}
+		if resp.Body.Close() != nil || x.wire.N == 0 || x.reader.Buffered() != 0 {
+			x.conn.Close()
+		}
+	}()
+
+	switch {
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		return "redirect"
+	case !auth && resp.StatusCode == http.StatusOK:
+		return "unprotected"
+	case resp.StatusCode == http.StatusForbidden || auth && resp.StatusCode == http.StatusUnauthorized:
+		return "denied"
+	case !auth && resp.StatusCode != http.StatusUnauthorized || auth && resp.StatusCode != http.StatusOK:
+		return "http_status"
+	}
+	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" || resp.Header.Get("Content-Encoding") != "" {
+		return "invalid"
+	}
+	var data []byte
+	if path == "/traffic" {
+		data, err = bufio.NewReaderSize(resp.Body, limit).ReadSlice('\n')
+		if err == bufio.ErrBufferFull {
+			return "too_large"
+		}
+	} else {
+		data, err = io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+		if len(data) > limit {
+			return "too_large"
+		}
+	}
+	if err != nil {
+		return transportReason(x.ctx)
+	}
+	if !utf8.Valid(data) || json.Unmarshal(data, dst) != nil {
+		return "invalid"
+	}
+	return ""
+}
