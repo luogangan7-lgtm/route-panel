@@ -21,6 +21,32 @@ const activeInventory = `{"providers":{
 
 const activeRow = `{"connections":[{"chains":["private-node","private-pool"],"providerChains":["src-a",""]}]}`
 
+func checkUnresolvedReasons(t *testing.T, a *domain.Activity, incomplete, unmatched int) {
+	t.Helper()
+	data, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct{ UnresolvedReasons json.RawMessage }
+	if err := json.Unmarshal(data, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if a.Unresolved != incomplete+unmatched {
+		t.Fatalf("unresolved = %d, want %d + %d", a.Unresolved, incomplete, unmatched)
+	}
+	if a.Unresolved == 0 {
+		if wire.UnresolvedReasons != nil {
+			t.Fatal("unexpected reasons without unknown exits")
+		}
+		return
+	}
+	var counts map[string]json.RawMessage
+	if json.Unmarshal(wire.UnresolvedReasons, &counts) != nil || len(counts) != 2 ||
+		string(counts["incompleteChain"]) != fmt.Sprint(incomplete) || string(counts["unmatchedInventory"]) != fmt.Sprint(unmatched) {
+		t.Fatalf("unresolvedReasons = %s, want incompleteChain=%d unmatchedInventory=%d", wire.UnresolvedReasons, incomplete, unmatched)
+	}
+}
+
 func activeFixture(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	switch r.URL.Path {
@@ -70,6 +96,11 @@ func TestActiveIndependentReadings(t *testing.T) {
 			if tc.count && (s.Active.Value.Total != 1 || tc.identified && len(s.Active.Value.Nodes) != 1 || !tc.identified && s.Active.Value.Unresolved != 1) {
 				t.Fatal(s.Active.Value)
 			}
+			if tc.blocked == "/providers/proxies" {
+				checkUnresolvedReasons(t, s.Active.Value, 0, 1)
+			} else if tc.identified {
+				checkUnresolvedReasons(t, s.Active.Value, 0, 0)
+			}
 		})
 	}
 }
@@ -118,6 +149,7 @@ func TestProviderChainNeedsExplicitString(t *testing.T) {
 			if a.Total != 6 || a.Direct != 1 || a.Unresolved != 4 || len(a.Nodes) != 1 || a.Nodes[0].ProviderID != "" || a.Nodes[0].Connections != 1 {
 				t.Fatalf("misclassified connections: %+v", a)
 			}
+			checkUnresolvedReasons(t, a, 4, 0)
 		})
 	}
 }
@@ -225,6 +257,7 @@ func TestActiveConnectionsBySource(t *testing.T) {
 	if x.Total != 10 || x.Direct != 1 || x.Unresolved != 5 || len(x.Nodes) != 3 {
 		t.Fatal(x)
 	}
+	checkUnresolvedReasons(t, x, 3, 2)
 	var a, b, static bool
 	for _, n := range x.Nodes {
 		if len(n.NodeID) != 24 || n.Index != 1 {

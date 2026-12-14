@@ -73,10 +73,16 @@ type Traffic struct {
 
 // Activity counts concurrent connections, including idle ones. It is not an IP probe.
 type Activity struct {
-	Total      int          `json:"total"`
-	Direct     int          `json:"direct"`
-	Unresolved int          `json:"unresolved"`
-	Nodes      []ActiveNode `json:"nodes"`
+	Total             int               `json:"total"`
+	Direct            int               `json:"direct"`
+	Unresolved        int               `json:"unresolved"`
+	UnresolvedReasons UnresolvedReasons `json:"unresolvedReasons,omitzero"`
+	Nodes             []ActiveNode      `json:"nodes"`
+}
+
+type UnresolvedReasons struct {
+	IncompleteChain    int `json:"incompleteChain"`
+	UnmatchedInventory int `json:"unmatchedInventory"`
 }
 
 type ActiveNode struct {
