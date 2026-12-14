@@ -44,10 +44,14 @@ func (f *HTTPSFile) Expire() {
 // Check manually fetches one exact URL supplied by the trusted approval boundary.
 // A failed check returns the previous cache. A new revision stays bound even on failure.
 func (f *HTTPSFile) Check(ctx context.Context, source Source, address string) (Cache, bool, error) {
-	return f.check(ctx, source, address, fetchNetwork{
+	return f.check(ctx, source, address, defaultFetchNetwork())
+}
+
+func defaultFetchNetwork() fetchNetwork {
+	return fetchNetwork{
 		lookup: net.DefaultResolver.LookupNetIP,
 		dial:   (&net.Dialer{}).DialContext,
-	})
+	}
 }
 
 type fetchNetwork struct {
@@ -69,9 +73,7 @@ func (f *HTTPSFile) check(ctx context.Context, source Source, address string, ne
 		f.mu.Unlock()
 		return old, false, errors.New("rule file check in progress")
 	}
-	if !approvedFileURL(address) || !sourceID.MatchString(source.ID) || source.Revision == 0 ||
-		source.Format != domain.Text || (source.Behavior != domain.Domain && source.Behavior != domain.IPCIDR) ||
-		(source.TrustedSHA256 != "" && !hexDigest.MatchString(source.TrustedSHA256)) {
+	if !validFileTarget(source, address) {
 		f.mu.Unlock()
 		return old, false, errTarget
 	}
@@ -97,6 +99,12 @@ func (f *HTTPSFile) check(ctx context.Context, source Source, address string, ne
 	}
 	f.cache = next
 	return next, changed, err
+}
+
+func validFileTarget(s Source, address string) bool {
+	return approvedFileURL(address) && sourceID.MatchString(s.ID) && s.Revision != 0 &&
+		s.Format == domain.Text && (s.Behavior == domain.Domain || s.Behavior == domain.IPCIDR) &&
+		(s.TrustedSHA256 == "" || hexDigest.MatchString(s.TrustedSHA256))
 }
 
 func approvedFileURL(address string) bool {
