@@ -2,6 +2,7 @@ package merlin
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,18 +17,25 @@ import (
 )
 
 func TestLocalCollectorPinnedLifetime(t *testing.T) {
+	// Run our own child. Some coreutils builds refuse a renamed sleep.
+	if filepath.Base(os.Args[0]) == "clash" {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		return
+	}
 	// The fake controller and the disposable process have separate lifetimes.
 	// Killing just the process must end collection even if HTTP is still up.
-	path := filepath.Join(t.TempDir(), "clash")
-	if err := os.Symlink("/bin/sleep", path); err != nil {
+	executable, err := os.Executable()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if output, err := exec.CommandContext(t.Context(), path, "0").CombinedOutput(); err != nil {
-		canonical := exec.CommandContext(t.Context(), path, "0")
-		canonical.Args[0] = "sleep"
-		t.Fatalf("temporary sleep alias: %v, %.120q, original argv[0]: %v", err, output, canonical.Run())
+	path := filepath.Join(t.TempDir(), "clash")
+	if err := os.Symlink(executable, path); err != nil {
+		t.Fatal(err)
 	}
-	core := exec.CommandContext(t.Context(), path, "60")
+	core := exec.CommandContext(t.Context(), path, "-test.run=^TestLocalCollectorPinnedLifetime$")
+	if _, err := core.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
 	if err := core.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -73,12 +81,6 @@ func TestLocalCollectorPinnedLifetime(t *testing.T) {
 		}
 	}
 	t.Setenv("ROUTEPANEL_MC2_PID", strconv.Itoa(core.Process.Pid))
-	// Only inspect the disposable test process when diagnosing a fixture mismatch.
-	if _, err := coreInstance(strconv.Itoa(core.Process.Pid)); err != nil {
-		comm, readErr := os.ReadFile(fmt.Sprintf("/proc/%d/comm", core.Process.Pid))
-		stop()
-		t.Fatalf("test child rejected: comm=%q readErr=%v exit=%d", strings.TrimSpace(string(comm)), readErr, core.ProcessState.ExitCode())
-	}
 	if _, err := LocalCollector(""); err == nil || calls.Load() != 0 {
 		t.Fatal("read without local settings")
 	}
