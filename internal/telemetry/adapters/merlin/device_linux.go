@@ -51,7 +51,7 @@ func PrepareViewer() bool {
 	if _, err := checkSignature(viewerKey, os.Getenv("ROUTEPANEL_VIEW_REQUEST"), now, "prepare", ""); err != nil || !validRoot() {
 		return false
 	}
-	_, err := grantPage(grantRoot, now, "prepare")
+	_, err := grantPage(grantRoot, trialState, now, "prepare")
 	return err == nil
 }
 
@@ -59,7 +59,7 @@ func deviceTicket(now int64) (int64, error) {
 	if !validRoot() {
 		return 0, errViewer
 	}
-	page, err := grantPage(grantRoot, now, "read")
+	page, err := grantPage(grantRoot, trialState, now, "read")
 	if err != nil {
 		return 0, errViewer
 	}

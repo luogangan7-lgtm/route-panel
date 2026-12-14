@@ -77,14 +77,14 @@ func TestProtectedPageLifetimeAndOwnership(t *testing.T) {
 	now := int64(1800000000)
 	page := func(action string) string {
 		t.Helper()
-		resp, err := grantPage(dir, now, action)
+		resp, err := grantPage(dir, "", now, action)
 		if err != nil || action != "read" && resp != "" {
 			t.Fatal("grant unavailable or returned outside protected page", action, err)
 		}
 		return resp
 	}
 	page("init")
-	if _, err := grantPage(dir, now, "init"); err == nil {
+	if _, err := grantPage(dir, "", now, "init"); err == nil {
 		t.Fatal("installed over existing file")
 	}
 	one := strings.TrimSpace(page("read"))
@@ -110,7 +110,7 @@ func TestProtectedPageLifetimeAndOwnership(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := grantPage(dir, now, "prepare"); err == nil {
+	if _, err := grantPage(dir, "", now, "prepare"); err == nil {
 		t.Fatal("a delayed prepare recreated an uninstalled page")
 	}
 	page("init")
@@ -124,7 +124,7 @@ func TestProtectedPageLifetimeAndOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, op := range []string{"read", "init", "prepare"} {
-		if _, err := grantPage(dir, now, op); err == nil {
+		if _, err := grantPage(dir, "", now, op); err == nil {
 			t.Fatal("followed a link", op)
 		}
 	}
