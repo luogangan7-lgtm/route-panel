@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -86,7 +87,7 @@ func (c *Client) read(parent context.Context, active bool) (s domain.Snapshot) {
 	defer session.close()
 
 	if !active {
-		s = session.inspect(false)
+		s = session.inspect(nil)
 		if s.Controller.Reason != "" {
 			return s
 		}
@@ -96,24 +97,49 @@ func (c *Client) read(parent context.Context, active bool) (s domain.Snapshot) {
 			s.Traffic = session.traffic()
 		}
 	} else {
-		// /traffic never terminates. Its first line and the connection snapshot
-		// share a deadline but never wait for each other on the same socket.
-		rates := make(chan domain.Reading[domain.Traffic], 1)
-		go func() {
-			r := c.liveTraffic(ctx)
-			if rejected(r.Reason) {
+		// A stalled stream or a clipped connection list must not block inventory.
+		var wg sync.WaitGroup
+		var rate domain.Reading[domain.Traffic]
+		var rows []connection
+		var connectionErr string
+		wg.Go(func() {
+			rate = c.liveTraffic(ctx)
+			if rejected(rate.Reason) {
 				cancel()
 			}
-			rates <- r
-		}()
-		s = session.inspect(true)
+		})
+		wg.Go(func() {
+			lane, why := c.connect(ctx)
+			if why == "" {
+				defer lane.close()
+				rows, why = lane.connections()
+			}
+			connectionErr = why
+			if rejected(why) {
+				cancel()
+			}
+		})
+		var providers proxyReply
+		s = session.inspect(&providers)
 		if s.Controller.Reason != "" {
 			cancel()
 		}
-		s.Traffic = <-rates
+		wg.Wait()
 		if s.Controller.Reason != "" {
 			return empty(s.Controller.Reason)
 		}
+		if rejected(connectionErr) {
+			return empty(connectionErr)
+		}
+		s.Traffic = rate
+		a := missing[domain.Activity](connectionErr)
+		if connectionErr == "" {
+			a = domain.Known(c.countExits(rows, providers))
+			if len(a.Value.Nodes) > 0 {
+				s.EffectiveExit = domain.Observed
+			}
+		}
+		s.Active = &a
 	}
 	if rejected(s.Traffic.Reason) {
 		return empty(s.Traffic.Reason)
@@ -156,29 +182,16 @@ func (x *exchange) inventory(s *domain.Snapshot) (proxyReply, map[string]string)
 	return p, owners
 }
 
-func (session *exchange) inspect(active bool) domain.Snapshot {
+func (session *exchange) inspect(earlyInventory *proxyReply) domain.Snapshot {
 	c := session.client
 	s := empty("not_observed")
 	s.Controller = domain.Known("v1.19.35")
 	var owners map[string]string
-	if active {
-		rows, why := session.connections()
-		if why == "denied" {
-			return empty(why)
-		}
-		var providers proxyReply
-		providers, owners = session.inventory(&s)
+	if earlyInventory != nil {
+		*earlyInventory, owners = session.inventory(&s)
 		if s.Providers.Reason == "denied" {
 			return empty("denied")
 		}
-		a := missing[domain.Activity](why)
-		if why == "" {
-			a = domain.Known(c.countExits(rows, providers))
-			if len(a.Value.Nodes) > 0 {
-				s.EffectiveExit = domain.Observed
-			}
-		}
-		s.Active = &a
 	}
 	var config struct{ Mode string }
 	if why := session.get("/configs", true, 64<<10, &config); why != "" {
@@ -200,7 +213,7 @@ func (session *exchange) inspect(active bool) domain.Snapshot {
 	if groupErr == "denied" {
 		return empty(groupErr)
 	}
-	if !active {
+	if earlyInventory == nil {
 		_, owners = session.inventory(&s)
 		if s.Providers.Reason == "denied" {
 			return empty("denied")

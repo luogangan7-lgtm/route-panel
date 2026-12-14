@@ -59,6 +59,9 @@ func TestActiveIndependentReadings(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			s := c.ReadActive(ctx)
+			if tc.blocked == "/connections" && (s.Providers.Value == nil || len(*s.Providers.Value) != 2) {
+				t.Fatal("blocked connections erased independent provider inventory", s.Providers)
+			}
 			if !blocked.Load() || (s.Traffic.Value != nil) != tc.rate ||
 				(s.Active != nil && s.Active.Value != nil) != tc.count ||
 				(s.EffectiveExit == domain.Observed) != tc.identified {
@@ -71,7 +74,7 @@ func TestActiveIndependentReadings(t *testing.T) {
 	}
 }
 
-func TestActiveDropsBothLanesOnDenial(t *testing.T) {
+func TestActiveDropsAllLanesOnDenial(t *testing.T) {
 	for _, path := range []string{"/traffic", "/connections", "/providers/proxies", "/configs", "/group", "/providers/rules"} {
 		t.Run(path, func(t *testing.T) {
 			c := local(t, func(w http.ResponseWriter, r *http.Request) {
@@ -261,6 +264,7 @@ func TestConnectionFailureIndependentOfTraffic(t *testing.T) {
 		{"missing", "{}", 200, domain.Unknown},
 		{"incomplete", "{", 200, domain.Unknown},
 		{"oversize", strings.Repeat("x", (1<<20)+1), 200, domain.Unavailable},
+		{"clipped", "{\"connections\":[]" + strings.Repeat(" ", (1<<20)+(32<<10)) + "}", 200, domain.Unavailable},
 		{"gone", "", 503, domain.Unavailable},
 		{"denied", "", 401, domain.Unavailable},
 	} {
@@ -283,6 +287,9 @@ func TestConnectionFailureIndependentOfTraffic(t *testing.T) {
 			}
 			if s.Active == nil || s.Active.State != tc.state || s.Traffic.State != domain.Observed || s.EffectiveExit != domain.Unknown {
 				t.Fatal(s)
+			}
+			if s.Providers.Value == nil || len(*s.Providers.Value) != 2 {
+				t.Fatal("connection failure erased independent provider inventory", s.Providers)
 			}
 			if tc.state == domain.Observed && (s.Active.Value.Total != 0 || s.Active.Value.Nodes == nil) {
 				t.Fatal("empty vs missing")

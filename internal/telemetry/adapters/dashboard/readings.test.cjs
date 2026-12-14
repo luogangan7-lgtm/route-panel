@@ -108,6 +108,7 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
   fileText += "{";
   await scheduled();
   assert.equal(byID("notice").hidden, true);
+  details.onclick();
   fileText += "\n";
   await scheduled();
   assert.equal(scheduled, undefined);
@@ -115,6 +116,10 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
   assert.equal(byID("down").textContent, "1");
   assert.match(byID("notice").textContent, /跟随.*停止/);
   assert.match(byID("notice").textContent, /修复.*重新选择/);
+  assert.equal(byID("panel").open, true);
+  assert.match(contents(byID("panelBody")), /跟随已停止.*修复.*重新选择/);
+  assert.match(contents(byID("panelBody")), /节点 02/);
+  byID("panel").close();
   open.onclick();
   const map = {source:"asus-map", model:"RT-AX82U", firmware:"3004.388.10_2", at:5000,
     rx:null, tx:0, used:256, total:512, free:256, cpu:[1,2,3]};

@@ -24,7 +24,10 @@ func TestPartialProviderInventory(t *testing.T) {
 		case "/providers/proxies":
 			fmt.Fprint(w, inventory)
 		case "/group":
-			fmt.Fprint(w, `{"proxies":[{"name":"pool","type":"Selector","now":"unique","all":["unique"]}]}`)
+			fmt.Fprint(w, `{"proxies":[
+				{"name":"pool","type":"Selector","now":"unique","all":["unique"]},
+				{"name":"parent","type":"Selector","now":"pool","all":["pool"]}
+			]}`)
 		case "/connections":
 			fmt.Fprint(w, `{"connections":[
 				{"chains":["shared"],"providerChains":["a"]},
@@ -64,11 +67,13 @@ func TestPartialProviderInventory(t *testing.T) {
 		}
 		delete(wantCounts, p.ID)
 	}
-	if s.Groups.Value == nil || len(*s.Groups.Value) != 1 {
+	if s.Groups.Value == nil || len(*s.Groups.Value) != 2 {
 		t.Fatal(s.Groups)
 	}
-	if choice := (*s.Groups.Value)[0].Choice; choice.State != domain.Unknown || choice.Value != nil {
-		t.Fatalf("selection guessed from incomplete inventory: %v", choice)
+	for _, group := range *s.Groups.Value {
+		if choice := group.Choice; choice.State != domain.Unknown || choice.Value != nil {
+			t.Fatalf("selection guessed from incomplete inventory: %v", choice)
+		}
 	}
 	if s.Active == nil || s.Active.State != domain.Observed || s.Active.Value == nil {
 		t.Fatal(s.Active)
