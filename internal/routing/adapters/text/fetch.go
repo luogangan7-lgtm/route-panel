@@ -3,6 +3,7 @@ package text
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -29,6 +30,15 @@ type HTTPSFile struct {
 	addressHash [sha256.Size]byte
 	cache       Cache
 	checking    bool
+	epoch       string
+}
+
+// Expire invalidates pending checks and previews but retains the last good bytes.
+func (f *HTTPSFile) Expire() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cache = f.cache.Expire()
+	f.epoch = rand.Text()
 }
 
 // Check manually fetches one exact URL supplied by the trusted approval boundary.
@@ -54,7 +64,7 @@ var (
 
 func (f *HTTPSFile) check(ctx context.Context, source Source, address string, network fetchNetwork) (Cache, bool, error) {
 	f.mu.Lock()
-	old := f.cache
+	old, epoch := f.cache, f.epoch
 	if f.checking {
 		f.mu.Unlock()
 		return old, false, errors.New("rule file check in progress")
@@ -76,8 +86,16 @@ func (f *HTTPSFile) check(ctx context.Context, source Source, address string, ne
 
 	next, changed, err := network.get(ctx, source, address, old)
 	f.mu.Lock()
-	f.cache, f.checking = next, false
-	f.mu.Unlock()
+	defer f.mu.Unlock()
+	f.checking = false
+	if f.epoch != epoch {
+		return f.cache, false, errors.New("rule file check expired")
+	}
+	// The same bytes can return after a replacement or a new file instance.
+	if changed {
+		f.epoch = rand.Text()
+	}
+	f.cache = next
 	return next, changed, err
 }
 
