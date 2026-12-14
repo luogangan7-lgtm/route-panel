@@ -88,6 +88,8 @@ printf '%s\n' "$view/RoutePanel.html"
 
 目标为 RT-AX82U V2、388.10_2、KoolCenter 1.9.67、MC2 1.3.1 ARM32 和 Mihomo v1.19.35。构建只用查看公钥，验证版不接受私钥。已有公钥时省略第一行。创建凭证须有单独许可，使用仓库外新的私有目录。私钥不得进入安装包、版本控制或日志。
 
+后台须显示 `3004.388.10_2`。安装器在发布文件前逐项读取[固件版本字段](../../docs/references/PRIMARY.md#内核与软件中心)，只接受 `firmver=3.0.0.4`、`buildno=388.10`、`extendno=2`。任一字段不符、缺失或读取失败都停止安装。
+
 ```sh
 node scripts/merlin/pair.cjs "$keys"
 python3 -B scripts/merlin/package.py "$out/routepanel.tar.gz" "$keys/viewer.pub"

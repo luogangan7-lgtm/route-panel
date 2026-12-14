@@ -83,7 +83,15 @@ esac""")
 fi
 exec /bin/cp "$@"
 """)
-    stub("bin/nvram", 'case "$2" in productid) echo RT-AX82U;; buildno) echo 388;; *) exit 1;; esac')
+    stub("bin/nvram", """case "$2" in
+ productid) echo RT-AX82U;;
+ firmver) echo "$FIRMVER";;
+ buildno) echo "$BUILDNO";;
+ extendno) echo "$EXTENDNO";;
+ *) exit 1;;
+esac
+test "$FAULT" != "nvram-$2"
+""")
     stub("bin/clash", "exit 1")
     stub("bin/pidof", 'touch "$REG/core-query"; exit 1')
     stub("scripts/base.sh", 'http_response(){ printf "%s" "$1" > "$REG/response"; }\n[ -d "$REG/optional" ] && :')
@@ -108,7 +116,9 @@ case "$1:$2" in
  *) exit 1;;
 esac""")
 
-    def run(path, *args, ok=True, free=20000, fault=""):
+    target = ("3.0.0.4", "388.10", "2")
+
+    def run(path, *args, ok=True, free=20000, fault="", firmware=target):
         assert re.fullmatch(r"[-+./\w]+", str(tmp))
         code = re.sub(r"(?:/tmp/routepanel/)?bin/routepanel (init-viewer|remove-viewer|lock-install|check-stage|sync-install)",
                       r"/koolshare/bin/platform \1", path.read_text())
@@ -128,8 +138,11 @@ esac""")
         code = re.sub(r"/(?:koolshare|tmp/routepanel|tmp/var/wwwext|jffs)\b", lambda m: str(tmp) + m[0], code)
         p = subprocess.run(["/bin/sh", "-c", code, "fixture", *args], cwd=tmp, capture_output=True,
                            env={"REG": str(registry), "GRANT": str(grant), "ANCHOR": str(anchor),
-                                "STATE": str(state), "FREE": str(free), "FAULT": fault}, timeout=15)
+                                "STATE": str(state), "FREE": str(free), "FAULT": fault,
+                                "FIRMVER": firmware[0], "BUILDNO": firmware[1], "EXTENDNO": firmware[2]}, timeout=15)
         assert (p.returncode == 0) == ok, (path.name, p.returncode, p.stdout[-200:], p.stderr[-200:])
+        if firmware != target or fault.startswith("nvram-"):
+            assert "固件版本".encode() in p.stdout
         if fault.startswith("term-"):
             assert p.returncode == 1 and b"linked " + fault[5:].encode() in p.stdout.splitlines()
 
@@ -215,6 +228,14 @@ exec /bin/rm "$@"
     run(uninstall)
     assert not grant.exists() and not state.exists() and not list(registry.iterdir())
     assert not any((root / name).exists() for name in payload)
+    for version in (("3.0.0.6", "388.10", "2"), ("3.0.0.4", "388", "2"),
+                    ("3.0.0.4", "386.10", "2"), ("3.0.0.4", "388.11", "2"),
+                    ("3.0.0.4", "388.10", "1"), ("3.0.0.4", "", "2"),
+                    ("3.0.0.4", "388.10", "")):
+        run(install, ok=False, firmware=version)
+    run(install, ok=False, fault="nvram-buildno")
+    assert not grant.exists() and not state.exists() and not list(registry.iterdir())
+    assert not list(root.glob(".routepanel-*")) and not any((root / name).exists() for name in payload)
     run(install, ok=False, fault="partial")
     assert (tmp / "remove-failed").exists()
     assert (registry / "softcenter_module_routepanel_name").read_text() == "routepanel"
