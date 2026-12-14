@@ -1,0 +1,80 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+func TestNoImplicitEndpointOrSecretOnCommandLine(t *testing.T) {
+	for _, args := range [][]string{
+		nil, {"snapshot"}, {"snapshot", "-port", "127.0.0.1:9090"}, {"snapshot", "-port", "0"},
+		{"snapshot", "-port", "9090", "-token", "hidden-value"},
+		{"snapshot", "-port", "9090", "-samples", "31"}, {"snapshot", "-port", "9090", "-samples", "0"},
+		{"snapshot", "-port", "9090", "unexpected"}, {"apply", "-port", "9090"},
+	} {
+		var out, diagnostic bytes.Buffer
+		if code := run(t.Context(), args, "hidden-value", &out, &diagnostic); code != 2 || out.Len() != 0 || strings.Contains(diagnostic.String(), "hidden-value") {
+			t.Fatal("settings were not rejected safely", code)
+		}
+	}
+	var out bytes.Buffer
+	if code := run(t.Context(), []string{"snapshot", "-port", "9090"}, "", &out, &out); code != 2 {
+		t.Fatal("missing credential accepted")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	out.Reset()
+	if code := run(ctx, []string{"snapshot", "-port", "9090"}, "hidden-value", &out, &out); code != 130 || out.Len() != 0 {
+		t.Fatal("canceled observation started")
+	}
+}
+
+func TestSnapshotCommand(t *testing.T) {
+	for _, tc := range []struct {
+		mode string
+		exit int
+	}{{"rule", 0}, {"unknown-device-value", 1}} {
+		t.Run(tc.mode, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Header.Get("Authorization") == "" {
+					w.WriteHeader(401)
+					fmt.Fprint(w, `{"message":"Unauthorized"}`)
+					return
+				}
+				switch r.URL.Path {
+				case "/version":
+					fmt.Fprint(w, `{"meta":true,"version":"1.19.35"}`)
+				case "/group":
+					fmt.Fprint(w, `{"proxies":[]}`)
+				case "/configs":
+					fmt.Fprintf(w, `{"mode":%q}`, tc.mode)
+				case "/providers/proxies", "/providers/rules":
+					fmt.Fprint(w, `{"providers":{}}`)
+				case "/traffic":
+					fmt.Fprintln(w, `{"up":0,"down":0,"upTotal":0,"downTotal":0}`)
+				default:
+					t.Error("unexpected endpoint")
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			u, _ := url.Parse(srv.URL)
+			var out, diagnostic bytes.Buffer
+			code := run(t.Context(), []string{"snapshot", "-port", u.Port()}, "fixture-value", &out, &diagnostic)
+			if code != tc.exit || diagnostic.Len() != 0 || !json.Valid(out.Bytes()) || strings.Count(out.String(), "\n") != 1 {
+				t.Fatal("invalid command output", code)
+			}
+			if strings.Contains(out.String(), "fixture-value") || strings.Contains(out.String(), "unknown-device-value") || !strings.Contains(out.String(), `"terminalPrivacy":"unknown"`) || !strings.Contains(out.String(), `"downloadBytesPerSecond":"0"`) {
+				t.Fatal("incorrect or unsafe projection")
+			}
+		})
+	}
+}
