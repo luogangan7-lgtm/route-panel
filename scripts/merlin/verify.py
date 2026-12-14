@@ -48,6 +48,11 @@ def verify(tmp):
         target.chmod(0o755)
 
     stub("bin/uname", "echo armv7l")
+    grant = tmp / "tmp/var/wwwext/routepanel-check.asp"
+    grant.parent.mkdir(parents=True)
+    stub("bin/platform", """test "$1" = init-viewer && test "$(uname -m)" = armv7l || exit 1
+set -C
+printf 'rp2.1800000000.84afd6b8d220e8be7a464e791c6ab7af\\n' > "$GRANT" """)
     stub("bin/df", 'echo "jffs 44100 24100 $FREE 55% /jffs"')
     stub("bin/nvram", 'case "$2" in productid) echo RT-AX82U;; buildno) echo 388;; *) exit 1;; esac')
     stub("bin/clash", "exit 1")
@@ -67,9 +72,10 @@ esac""")
 
     def run(path, *args, ok=True, free=20000, fault=""):
         assert re.fullmatch(r"[-+./\w]+", str(tmp))
-        code = re.sub(r"/(?:koolshare|tmp/routepanel|jffs)\b", lambda m: str(tmp) + m[0], path.read_text())
+        code = path.read_text().replace("/tmp/routepanel/bin/routepanel init-viewer", "/koolshare/bin/platform init-viewer")
+        code = re.sub(r"/(?:koolshare|tmp/routepanel|tmp/var/wwwext|jffs)\b", lambda m: str(tmp) + m[0], code)
         p = subprocess.run(["/bin/sh", "-c", code, "fixture", *args], cwd=tmp, capture_output=True,
-                           env={"REG": str(registry), "FREE": str(free), "FAULT": fault}, timeout=15)
+                           env={"REG": str(registry), "GRANT": str(grant), "FREE": str(free), "FAULT": fault}, timeout=15)
         assert (p.returncode == 0) == ok, (path.name, p.returncode, p.stdout[-200:], p.stderr[-200:])
 
     install = stage / "install.sh"
@@ -80,12 +86,21 @@ esac""")
     run(install, ok=False)
     assert page.read_bytes() == b"existing"
     page.unlink()
+    stub("bin/uname", "echo aarch64")
+    run(install, ok=False)
+    assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
+    stub("bin/uname", "echo armv7l")
+    grant.write_bytes(b"not-ours")
+    run(install, ok=False)
+    assert grant.read_bytes() == b"not-ours"
+    grant.unlink()
     run(install, ok=False, free=13311)
     run(install, ok=False, fault="softcenter_module_routepanel_version")
-    assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
+    assert not grant.exists() and not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
     # Merlin's BusyBox base configuration omits sha256sum.
     stub("bin/sha256sum", "exit 127")
     run(install)
+    assert grant.is_file() and grant.read_bytes().startswith(b"rp2.")
     assert all((root / name).read_bytes() == (stage / name).read_bytes() for name in payload)
     assert (registry / "softcenter_module_routepanel_install").read_text() == "1"
     run(install, ok=False)
@@ -94,6 +109,8 @@ esac""")
     run(read, "12345678", "sample", "1800000000", "x" * 128, ok=False)
     (root / "bin/routepanel").unlink()
     stub("bin/routepanel", 'test "$1" = check-viewer && exit 1; exit 2')
+    run(read, "12345678", "prepare", "1800000000", "b" * 128)
+    assert (registry / "response").read_bytes() == b"rp1.viewer" and not (registry / "core-query").exists()
     run(read, "12345678", "sample", "1800000000", "a" * 128)
     assert (registry / "response").read_bytes() == b"rp1.viewer" and not (registry / "core-query").exists()
     (registry / "response").unlink()
@@ -103,6 +120,7 @@ esac""")
     assert page.read_bytes() == b"modified" and all((root / name).exists() for name in payload)
     page.write_bytes((stage / "webs/Module_routepanel.asp").read_bytes())
     run(uninstall)
+    assert not grant.exists()
     assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
     assert (root / "bin/clash").exists() and (root / "scripts/base.sh").exists()
     print("Merlin ARM package, read, rollback and uninstall OK", digest(archive), len(archive))

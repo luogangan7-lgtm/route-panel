@@ -18,6 +18,28 @@ import (
 var ErrBusy = errors.New("sample in progress")
 var errDevice = errors.New("device unavailable")
 
+// Keep 2 KiB for the process, salt and 64 used tickets. Never truncate counts
+// or leave references to providers that no longer fit.
+func fitFrame(s *domain.Snapshot) error {
+	for {
+		b, err := json.Marshal(s)
+		if err != nil || len(b) <= 22<<10 {
+			return err
+		}
+		switch {
+		case s.Groups.Value != nil && len(*s.Groups.Value) > 0:
+			s.Groups = domain.Reading[[]domain.Group]{State: domain.Unavailable, Reason: "too_large"}
+		case s.Active != nil && s.Active.Value != nil && len(s.Active.Value.Nodes) > 0:
+			s.Active = &domain.Reading[domain.Activity]{State: domain.Unavailable, Reason: "too_large"}
+			s.EffectiveExit = domain.Unknown
+		case s.Providers.Value != nil && len(*s.Providers.Value) > 0:
+			s.Providers = domain.Reading[[]domain.Provider]{State: domain.Unavailable, Reason: "too_large"}
+		default:
+			return errDevice
+		}
+	}
+}
+
 type state struct {
 	Process string
 	Salt    [32]byte
@@ -62,8 +84,17 @@ func sample(dir string, now, ticket int64, running func() (string, error), read 
 	}
 	var s state
 	const maxFrame = 24 << 10
-	if info.Size() > maxFrame || info.Size() > 0 && json.NewDecoder(io.LimitReader(f, maxFrame)).Decode(&s) != nil {
+	b, err := io.ReadAll(io.LimitReader(f, maxFrame+1))
+	if err != nil {
 		return zero, errDevice
+	}
+	if len(b) > maxFrame || len(b) != 0 && json.Unmarshal(b, &s) != nil {
+		// A torn frame can also lose used tickets. The newest accepted proof
+		// may have been skew seconds ahead and remain valid for another skew.
+		if now/1000 <= info.ModTime().Unix()+2*skew {
+			return zero, errDevice
+		}
+		s = state{}
 	}
 	// Consume once under the frame lock, including cache hits and core restarts.
 	s.Used = slices.DeleteFunc(s.Used, func(n int64) bool { return n/idsPerSecond < now/1000-skew })
@@ -86,11 +117,14 @@ func sample(dir string, now, ticket int64, running func() (string, error), read 
 	}
 	sum := sha256.Sum256(s.Salt[:])
 	s.Frame.BootID = hex.EncodeToString(sum[:12])
-	b, err := json.Marshal(s)
-	if err != nil || len(b) > maxFrame || f.Truncate(0) != nil {
+	if err := fitFrame(&s.Frame); err != nil {
 		return zero, errDevice
 	}
-	if _, err = f.WriteAt(b, 0); err != nil {
+	b, err = json.Marshal(s)
+	if err != nil || len(b) > maxFrame {
+		return zero, errDevice
+	}
+	if _, err = f.WriteAt(b, 0); err != nil || f.Truncate(int64(len(b))) != nil {
 		return zero, errDevice
 	}
 	return s.Frame, nil

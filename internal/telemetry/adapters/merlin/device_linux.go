@@ -15,11 +15,55 @@ import (
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
 
+const grantRoot = "/tmp/var/wwwext"
+
+func validRoot() bool {
+	var fs syscall.Statfs_t
+	link, err := os.Readlink("/www/user")
+	return err == nil && link == grantRoot && syscall.Statfs(grantRoot, &fs) == nil && fs.Type == 0x01021994 // TMPFS_MAGIC
+}
+
+// InitPage runs the actual packaged ARM executable before registration.
+func InitPage() bool {
+	if !validRoot() || viewerKey == "" {
+		return false
+	}
+	_, err := grantPage(grantRoot, time.Now().Unix(), "init")
+	return err == nil
+}
+
+func PrepareViewer() bool {
+	now := time.Now().Unix()
+	if _, err := checkSignature(viewerKey, os.Getenv("ROUTEPANEL_VIEW_REQUEST"), now, "prepare", ""); err != nil || !validRoot() {
+		return false
+	}
+	_, err := grantPage(grantRoot, now, "prepare")
+	return err == nil
+}
+
+func deviceTicket(now int64) (int64, error) {
+	if !validRoot() {
+		return 0, errViewer
+	}
+	page, err := grantPage(grantRoot, now, "read")
+	if err != nil {
+		return 0, errViewer
+	}
+	return checkViewer(viewerKey, os.Getenv("ROUTEPANEL_VIEW_REQUEST"), now, page)
+}
+
+// The shell checks before reading MC2 settings. Reply rechecks before using
+// the controller or returning a cached frame.
+func CheckViewer() bool {
+	_, err := deviceTicket(time.Now().Unix())
+	return err == nil
+}
+
 // Reply is for the fixed, same-device software-center method. The client cannot
 // supply a URL, port, PID, config file or any arguments for the controller.
 func Reply(ctx context.Context, token string) string {
 	now := time.Now()
-	ticket, err := checkViewer(viewerKey, os.Getenv("ROUTEPANEL_VIEW_REQUEST"), now.Unix())
+	ticket, err := deviceTicket(now.Unix())
 	if err != nil {
 		return "rp1.viewer"
 	}

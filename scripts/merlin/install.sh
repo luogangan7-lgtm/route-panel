@@ -15,6 +15,8 @@ case "$(uname -m)" in armv7l|aarch64) ;; *) fail '需要 ARM 平台。';; esac
 prior=$(dbus list softcenter_module_routepanel_) || fail '无法读取软件中心。'
 [ -z "$prior" ] || fail '已有注册记录。'
 [ ! -e /tmp/routepanel-live ] && [ ! -L /tmp/routepanel-live ] || fail '已有运行目录。'
+grant=/tmp/var/wwwext/routepanel-check.asp
+[ ! -e "$grant" ] && [ ! -L "$grant" ] || fail '已有同名验证页。'
 free=$(df -k /jffs | awk 'END{print $(NF-2)}')
 case "$free" in ''|*[!0-9]*) fail '无法读取空间。';; esac
 [ "$free" -ge 13312 ] || fail '需保留至少 8 MiB 空间。'
@@ -36,6 +38,8 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+/tmp/routepanel/bin/routepanel init-viewer >/dev/null 2>&1 || fail '无法在内存中初始化 ARMv7 验证页。'
+created="$grant"
 for file in $files; do
     (set -C; : > "$file") || fail '目标发生变化。'
     created="$file $created"

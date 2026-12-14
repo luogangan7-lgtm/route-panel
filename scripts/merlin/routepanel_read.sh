@@ -1,10 +1,11 @@
 #!/bin/sh
-# The only browser operation is a fixed software-center read request.
+# Only a signed page challenge and a signed read are accepted.
 set -eu
 umask 077
 PATH=/koolshare/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
-[ "$#" = 4 ] && [ "$2" = sample ] || exit 1
+[ "$#" = 4 ] || exit 1
+case "$2" in prepare|sample) ;; *) exit 1;; esac
 [ "${#1}" = 8 ] && [ "${#3}" = 10 ] && [ "${#4}" = 128 ] || exit 1
 case "$1$3" in *[!0-9]*) exit 1;; esac
 case "$4" in *[!0-9a-f]*) exit 1;; esac
@@ -30,7 +31,10 @@ read_frame() (
     exec /koolshare/bin/routepanel device
 )
 
-if /koolshare/bin/routepanel check-viewer >/dev/null 2>&1; then
+if [ "$2" = prepare ]; then
+    result=rp1.viewer
+    if /koolshare/bin/routepanel prepare-viewer >/dev/null 2>&1; then result=rp1.ready; fi
+elif /koolshare/bin/routepanel check-viewer >/dev/null 2>&1; then
     result=$(read_frame 2>/dev/null) || result=rp1.offline
 else
     result=rp1.viewer

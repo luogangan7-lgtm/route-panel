@@ -70,35 +70,54 @@
     } finally { await reader.cancel(); }
   }
 
-  async function reply(signal) {
-    if (!await signedIn(signal)) return "login";
+  async function rpc(signal, grant) {
     const id = crypto.getRandomValues(new Uint32Array(1))[0] % 90000000 + 10000000;
     const sec = String(Math.floor(Date.now()/1000));
-    const payload = new TextEncoder().encode("RoutePanel.v1.sample."+id+"."+sec);
+    const message = grant ? "RoutePanel.v2.sample."+id+"."+sec+"."+grant : "RoutePanel.v2.prepare."+id+"."+sec;
+    const payload = new TextEncoder().encode(message);
     const signed = await crypto.subtle.sign("Ed25519",viewer,payload);
     const proof = Array.from(new Uint8Array(signed),x=>x.toString(16).padStart(2,"0")).join("");
     signal.throwIfAborted();
     const r = await fetch("/_api/", {
       method:"POST", credentials: "same-origin", redirect: "error", cache:"no-store", signal,
       headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({id,method:"routepanel_read.sh",params:["sample",sec,proof],fields:{}})
+      body:JSON.stringify({id,method:"routepanel_read.sh",params:[grant ? "sample" : "prepare",sec,proof],fields:{}})
     });
     if (r.status===401 || r.status===403) return "denied";
     check(r.ok && r.body);
+    const text = await boundedText(r,48*1024);
+    if (text.trimStart().startsWith("<")) return "login";
+    const data = JSON.parse(text);
+    check(!data.error && (data.id == null || String(data.id)===String(id)));
+    check(typeof data.result==="string" && data.result.startsWith("rp1."));
+    return data.result.slice(4);
+  }
+
+  async function boundedText(r,limit) {
     const reader = r.body.getReader(), decoder = new TextDecoder();
     let text="", size=0;
     for (;;) {
       const {value,done} = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > 48*1024) { await reader.cancel(); throw new Error(); }
+      if (size > limit) { await reader.cancel(); throw new Error(); }
       text += decoder.decode(value,{stream:true});
     }
-    if (text.trimStart().startsWith("<")) return "login";
-    const data = JSON.parse(text+decoder.decode());
-    check(!data.error && (data.id == null || String(data.id)===String(id)));
-    check(typeof data.result==="string" && data.result.startsWith("rp1."));
-    return data.result.slice(4);
+    return text+decoder.decode();
+  }
+
+  async function reply(signal) {
+    if (!await signedIn(signal)) return "login";
+    const prepared = await rpc(signal,null);
+    if (prepared==="viewer" || prepared==="denied" || prepared==="login") return prepared;
+    check(prepared==="ready");
+    const r = await fetch("/user/routepanel-check.asp", {
+      credentials: "same-origin", redirect: "error", cache:"no-store", signal
+    });
+    if (!r.ok || !r.body) return "login";
+    const page = await boundedText(r,512).catch(()=>"");
+    if (!/^rp2\.\d{10}\.[0-9a-f]{32}\n(?:rp2\.\d{10}\.[0-9a-f]{32}\n)?$/.test(page)) return "login";
+    return rpc(signal,page.slice(0,47));
   }
 
   async function pollController(id) {
@@ -130,10 +149,12 @@
           if (f.collector) current.usage = {rss: integer(f.collector.peakRSSKiB), cpu: integer(f.collector.cpuUs)};
           render();
         }
-        const full = current.last.down!=null && current.active!=null;
+        const limited = [f.activeExits, f.proxyProviders, f.groups].some(v=>v?.reason==="too_large");
+        const full = current.last.down!=null && current.active!=null && !limited;
         status("badge",full ? "实时更新" : "部分读数",full ? "good" : "warn");
-        notice(full ? "" : "部分内核读数不可用。缺失值保留为空。");
-        delay = full ? 2000 : Math.min(delay*2,30000);
+        notice(limited ? "部分明细超过设备上限。速率和其他可用读数单独显示。" :
+          full ? "" : "部分内核读数不可用。缺失值保留为空。");
+        delay = full || limited && current.last.down!=null ? 2000 : Math.min(delay*2,30000);
         clearTimeout(expiry);
         expiry = setTimeout(()=>{
           clearFrame();

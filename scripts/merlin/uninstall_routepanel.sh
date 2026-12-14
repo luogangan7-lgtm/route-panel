@@ -5,6 +5,10 @@ export PATH
 [ "$#" = 0 ] || exit 1
 cd /koolshare
 @VERIFY@
+grant=/tmp/var/wwwext/routepanel-check.asp
+if [ -f "$grant" ] && [ ! -L "$grant" ] && grep -Eq '^rp2\.[0-9]{10}\.[0-9a-f]{32}$' "$grant"; then
+    rm -f "$grant"
+fi
 rm -f webs/Module_routepanel.asp scripts/routepanel_read.sh bin/routepanel res/icon-routepanel.png
 if [ -d /tmp/routepanel-live ] && [ ! -L /tmp/routepanel-live ]; then
     rm -f /tmp/routepanel-live/frame
