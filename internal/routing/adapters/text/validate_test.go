@@ -21,6 +21,7 @@ func TestValidatedCandidate(t *testing.T) {
 		entries  int
 	}{
 		{"domains CRLF", domain.Domain, "Sub-1.Example.test\r\n3.example.test\r\n", 2},
+		{"duplicate domain lines", domain.Domain, "same.test\nsame.test\n", 2},
 		{"IPv4 and IPv6", domain.IPCIDR, "0.0.0.0/0\n192.0.2.0/24\n2001:db8::/32\n::1/128", 4},
 		{"253 byte domain", domain.Domain, strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("z", 61), 1},
 	} {
