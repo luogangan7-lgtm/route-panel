@@ -18,7 +18,7 @@
 
 ## 可执行检查
 
-在仓库根运行 [scripts/dev/verify](../../scripts/dev/verify)。Go 1.26，关闭外部工作区与隐式工具链下载。工作区内只保留项目文件；构建缓存配置到仓库外或 Git 元数据目录。日常修改先运行受影响包测试。完整检查由 [GitHub Actions](../../.github/workflows/verify.yml) 在推送和 PR 运行，分别记录分支提交与合成树。
+在仓库根运行 [scripts/dev/verify](../../scripts/dev/verify)。Go 1.26，关闭外部工作区与隐式工具链下载。工作区内只保留项目文件。构建缓存配置到仓库外或 Git 元数据目录。日常修改先运行受影响包测试。完整检查由 [GitHub Actions](../../.github/workflows/verify.yml) 在推送和 PR 运行，分别记录分支提交与合成树。
 
 | 检查 | 真正覆盖的范围 | 当前边界 |
 |---|---|---|
@@ -26,10 +26,10 @@
 | HEX-CONTEXT | 上下文间直接依赖白名单为空。组装入口不能被内层反向导入 | 空边集合不成环。将来首条跨域边必须先规定端口和环检测 |
 | HEX-WRITER | 当前无应用表。禁止引入数据库标识文件、database/sql 和 SQLite 导入 | 禁止引入未登记存储的起步约束。正式引入表前另加基于迁移与实际写路径的唯一写主检查，不能据此宣称已验证持久化 |
 | HEX-COVERAGE | 扫描仓库文件及五个契约，解析含 build tag 的 Go，未登记路径失败 | 当前没有前端源文件。引入新构建系统、资源类型或跨语言代码前同步扩展归属规则 |
-| 原型证据 | 验证固定版本的跳转图、双端可达与返回、14 条路径、受限状态出口、令牌文件和 8 个图片指纹 | 只读快照，CI 不连 Figma。原型变更须重新导出和读取 |
+| 原型证据 | 验证固定版本的跳转图、双端可达与返回、14 条路径、85 项可见文本、受限画面及其必需出口、文本对比度、令牌文件和 8 个图片指纹 | 只读快照，CI 不连 Figma。原型变更须重新导出和读取 |
 | 领域样例 | 池成员资格、来源隔离、规则声明兼容性、接收端整 bit/s 换算 | 仅验证选定的纯函数。未推断下载可信、实际延迟、连接恢复和实机带宽 |
 
-Go 测试入口为 [架构](../../architecture/boundaries_test.go)、[原型](../../architecture/prototype_test.go)、[池](../../internal/subscriptions/domain/pool_test.go)、[规则](../../internal/routing/domain/artifact_test.go)和[测量](../../internal/measurement/domain/rate_test.go)。速率算法使用 128 位中间乘积，最终取整到 bit/s；前端再按展示单位格式化。
+Go 测试入口为 [架构](../../architecture/boundaries_test.go)、[原型](../../architecture/prototype_test.go)、[池](../../internal/subscriptions/domain/pool_test.go)、[规则](../../internal/routing/domain/artifact_test.go)和[测量](../../internal/measurement/domain/rate_test.go)。速率算法使用 128 位中间乘积，最终取整到 bit/s。前端再按展示单位格式化。
 
 ## 工作顺序
 
@@ -40,4 +40,4 @@ Go 测试入口为 [架构](../../architecture/boundaries_test.go)、[原型](..
 
 ## 本次离线反例
 
-在隔离副本加入越层网络依赖、跨域别名导入、未授权 SQL、未归属代码、断线后可再提交、手机取消缺返回、隐式加入第三条订阅、MRS 接受经典规则、把 8 倍换算误写为 1 倍。测试命令退出 1，九类失败均出现。恢复原始输入后四个包通过，退出 0。此项为作者对照，独立复核和真实设备状态另计。
+在隔离副本加入越层网络依赖、跨域别名导入、未授权 SQL、未归属代码、断线后可再提交、手机取消缺返回、隐式加入第三条订阅、MRS 接受经典规则、把 8 倍换算误写为 1 倍。测试命令退出 1，九类失败均出现。恢复原始输入后四个包通过，退出 0。另在临时副本删除待核对画面和一个必需出口，加入不安全跳转、状态正文互换、错误候选数及白字白底，七项诊断均触发。恢复后通过。此项为作者对照，独立复核和真实设备状态另计。
