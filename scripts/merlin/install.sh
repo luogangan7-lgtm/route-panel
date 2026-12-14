@@ -58,16 +58,13 @@ case "$free" in ''|*[!0-9]*) fail '无法读取空间。';; esac
 for file in $files; do
     [ ! -e "$file" ] && [ ! -L "$file" ] || fail '目标已有文件，不覆盖。'
 done
-created=
-published=
 cleanup() {
     if [ -e "$pending" ]; then
         (clean_pending) || echo 'RoutePanel 暂存文件异常，已保留。'
     fi
-    if [ -n "$published" ]; then
+    # The first published file is the last removed, even if a signal follows ln.
+    if [ -f scripts/uninstall_routepanel.sh ]; then
         (remove_owned) || echo 'RoutePanel 回退未完成，保留卸载脚本。注册未完成时可用原包继续清理。'
-    else
-        for file in $created; do rm -f "$file"; done
     fi
 }
 mkdir -m 700 "$pending" || fail '无法独占暂存目录。'
@@ -80,13 +77,11 @@ for file in $files; do
     cmp -s "/tmp/routepanel/$file" "$part" || fail '暂存文件校验未通过。'
     /tmp/routepanel/bin/routepanel sync-install < "$part" || fail '无法确认暂存文件已写盘。'
     ln "$part" "$file" || fail '目标发生变化或不支持硬链接。'
-    created="$file $created"
     /tmp/routepanel/bin/routepanel sync-install < "${file%/*}" || fail '无法确认目标目录已写盘。'
     rm -f "$part"
 done
 rmdir "$pending"
 check_payload complete
-published=1
 bin/routepanel init-viewer >/dev/null 2>&1 || fail '无法在内存中初始化 ARMv7 验证页。'
 register() {
     dbus set "softcenter_module_routepanel_$1=$2"

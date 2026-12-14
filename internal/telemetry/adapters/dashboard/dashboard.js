@@ -295,7 +295,7 @@ function inspectKernel(v) {
     body.append(node("h3","节点与连接数"));
     detail([...a.nodes.map(n=>[n.source+" / "+n.name, n.count+" 条 · "+n.code]),
       ["直连",a.direct+" 条"],["来源未知",a.unresolved+" 条"],["活动连接",a.total+" 条"]]);
-    note("取自 "+local(v.at,true)+" 的活动连接，含空闲长连接。节点序号按对应来源中的配置顺序排列。编号在本次内核运行期间有效。");
+    note("取自 "+local(v.at,true)+" 的活动连接，含空闲长连接。节点序号按对应来源中的配置顺序排列。短编号仅用于本次采集。");
     note("配置内节点由当前配置直接定义，无法据此判断原始订阅。");
   }
   body.append(node("h3","节点来源"));

@@ -23,6 +23,6 @@
 ## 开发入口
 
 - [项目决策](docs/adr/0001-control-plane.md) · [一手依据](docs/references/PRIMARY.md) · [开发规范](docs/engineering/DEVELOPMENT.md)
-- 在仓库根目录执行 `scripts/dev/verify`。使用 Go 1.26 和 Node.js 22 或 24 的标准库。覆盖架构约束、领域样例、只读采集、仪表盘数据和导出交互关系。
+- 在仓库根目录执行 `scripts/dev/verify`。需要 Go 1.26、Node.js 22 或 24、Python 3、POSIX shell 和 OpenSSL。覆盖架构约束、领域样例、只读采集、仪表盘数据、导出交互关系及华硕安装与回退。
 - `go run ./cmd/routepanel --help` 查看用法。`go test -count=1 ./internal/telemetry/... ./cmd/routepanel` 只用本机合成数据，无需设备或真实凭据。
 - [设备对照的范围](internal/telemetry/CONTRACT.md#实机对照范围) · [交付门槛](docs/architecture/BASELINE.md#交付门槛)。实机内核接入与部署尚未验证。

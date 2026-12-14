@@ -115,11 +115,23 @@ esac""")
         if fault.startswith("cut-"):
             # Emulate hard interruption without signalling the test runner.
             code = code.replace("trap cleanup EXIT", "trap : EXIT")
+        if fault.startswith("term-"):
+            # Only this disposable installer receives the signal, immediately after ln.
+            code = """ln() {
+    command ln "$@" || return 1
+    if [ "$FAULT" = "term-$2" ]; then
+        echo "linked $2"
+        kill -TERM "$$"
+    fi
+}
+""" + code
         code = re.sub(r"/(?:koolshare|tmp/routepanel|tmp/var/wwwext|jffs)\b", lambda m: str(tmp) + m[0], code)
         p = subprocess.run(["/bin/sh", "-c", code, "fixture", *args], cwd=tmp, capture_output=True,
                            env={"REG": str(registry), "GRANT": str(grant), "ANCHOR": str(anchor),
                                 "STATE": str(state), "FREE": str(free), "FAULT": fault}, timeout=15)
         assert (p.returncode == 0) == ok, (path.name, p.returncode, p.stdout[-200:], p.stderr[-200:])
+        if fault.startswith("term-"):
+            assert p.returncode == 1 and b"linked " + fault[5:].encode() in p.stdout.splitlines()
 
     install = stage / "install.sh"
     uninstall = root / "scripts/uninstall_routepanel.sh"
@@ -233,6 +245,11 @@ exec /bin/rm "$@"
     run(install, ok=False)
     assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
     assert (root / "bin/clash").is_file() and (root / "scripts/base.sh").is_file()
+    for name in sorted(payload):
+        run(install, ok=False, fault="term-" + name)
+        assert not any((root / f).exists() for f in payload), "published file left after TERM at " + name
+        assert not list(root.glob(".routepanel-*")) and not list(registry.iterdir())
+        assert not state.exists() and not grant.exists()
     for step in ["uninstall_routepanel.sh", "routepanel", "routepanel_read.sh",
                  "icon-routepanel.png", "Module_routepanel.asp", "ram"]:
         run(install, ok=False, fault="cut-" + step)
