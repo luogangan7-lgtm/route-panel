@@ -26,11 +26,19 @@ type Snapshot struct {
 	Providers     Reading[[]Provider] `json:"proxyProviders"`
 	Rules         Reading[RuleStats]  `json:"ruleProviders"`
 	Traffic       Reading[Traffic]    `json:"kernelTraffic"`
+	Active        *Reading[Activity]  `json:"activeExits,omitempty"`
+	Collector     *Usage              `json:"collector,omitempty"`
 	MC2           State               `json:"mc2Management"`
 	Forwarding    State               `json:"forwarding"`
 	EffectiveExit State               `json:"effectiveExit"`
 	Reachability  State               `json:"internetReachability"`
 	Privacy       State               `json:"terminalPrivacy"`
+}
+
+// Usage covers the sampler process up to the end of the kernel read.
+type Usage struct {
+	PeakRSSKiB int64 `json:"peakRSSKiB"`
+	CPUUs      int64 `json:"cpuUs"`
 }
 
 type Provider struct {
@@ -61,4 +69,19 @@ type Traffic struct {
 	DownloadBPS   uint64 `json:"downloadBytesPerSecond,string"`
 	UploadTotal   uint64 `json:"uploadTotalBytes,string"`
 	DownloadTotal uint64 `json:"downloadTotalBytes,string"`
+}
+
+// Activity counts concurrent connections, including idle ones. It is not an IP probe.
+type Activity struct {
+	Total      int          `json:"total"`
+	Direct     int          `json:"direct"`
+	Unresolved int          `json:"unresolved"`
+	Nodes      []ActiveNode `json:"nodes"`
+}
+
+type ActiveNode struct {
+	ProviderID  string `json:"providerId,omitempty"`
+	NodeID      string `json:"nodeId"`
+	Index       int    `json:"index"`
+	Connections int    `json:"connections"`
 }

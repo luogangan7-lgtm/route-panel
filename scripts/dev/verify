@@ -14,5 +14,7 @@ fi
 go vet ./...
 go test -count=1 ./...
 node --check internal/telemetry/adapters/dashboard/dashboard.js
+node --check internal/telemetry/adapters/dashboard/live.js
 node --check scripts/dev/asus-map.cjs
 node --test internal/telemetry/adapters/dashboard/readings.test.cjs
+python3 -B scripts/merlin/verify.py

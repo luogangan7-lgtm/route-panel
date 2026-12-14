@@ -19,9 +19,10 @@ import (
 )
 
 type Client struct {
-	addr  string
-	token string
-	salt  [32]byte
+	dialer net.Dialer
+	addr   string
+	token  string
+	salt   [32]byte
 }
 
 func New(port int, token string) (*Client, error) {
@@ -56,39 +57,23 @@ func empty(reason string) domain.Snapshot {
 }
 
 func (c *Client) Read(parent context.Context) (s domain.Snapshot) {
+	return c.read(parent, false)
+}
+
+// ReadActive is opt-in. An ordinary snapshot never requests connection metadata.
+func (c *Client) ReadActive(parent context.Context) domain.Snapshot {
+	return c.read(parent, true)
+}
+
+func (c *Client) read(parent context.Context, active bool) (s domain.Snapshot) {
 	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
 	defer cancel()
 	defer func() { s.AtMS = time.Now().UnixMilli() }()
-	conn, err := new(net.Dialer).DialContext(ctx, "tcp4", c.addr)
-	if err != nil {
-		return empty(transportReason(ctx))
-	}
-	defer conn.Close()
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	defer stop()
-	session := exchange{ctx: ctx, conn: conn, client: c}
-	session.wire.R = conn
-	session.reader = bufio.NewReader(&session.wire)
-	var challenge struct{ Message string }
-	if why := session.get("/version", false, 1024, &challenge); why != "" {
+	session, why := c.connect(ctx)
+	if why != "" {
 		return empty(why)
 	}
-	if challenge.Message != "Unauthorized" {
-		return empty("invalid")
-	}
-	var version struct {
-		Meta    bool
-		Version string
-	}
-	if why := session.get("/version", true, 1024, &version); why != "" {
-		return empty(why)
-	}
-	if version.Version == "" {
-		return empty("invalid")
-	}
-	if !version.Meta || strings.TrimPrefix(version.Version, "v") != "1.19.35" {
-		return empty("unsupported")
-	}
+	defer session.close()
 
 	s = empty("not_observed")
 	s.Controller = domain.Known("v1.19.35")
@@ -148,7 +133,67 @@ func (c *Client) Read(parent context.Context) (s domain.Snapshot) {
 	} else {
 		s.Traffic = traffic.reading()
 	}
+	if active {
+		// /traffic is an unbounded stream. Fetch the potentially large connection
+		// snapshot separately so a size limit cannot erase a valid rate.
+		a := c.activity(ctx, providers, s.Providers.State == domain.Observed)
+		if a.Reason == "denied" || a.Reason == "unprotected" || a.Reason == "unsupported" {
+			return empty(a.Reason)
+		}
+		s.Active = &a
+		if a.Value != nil && len(a.Value.Nodes) > 0 {
+			s.EffectiveExit = domain.Observed
+		}
+	}
 	return s
+}
+
+func (c *Client) connect(ctx context.Context) (*exchange, string) {
+	conn, err := c.dialer.DialContext(ctx, "tcp4", c.addr)
+	if err != nil {
+		return nil, transportReason(ctx)
+	}
+	if source, ok := c.dialer.LocalAddr.(*net.TCPAddr); ok {
+		if !conn.LocalAddr().(*net.TCPAddr).IP.Equal(source.IP) || !conn.RemoteAddr().(*net.TCPAddr).IP.Equal(source.IP) {
+			conn.Close()
+			return nil, "invalid"
+		}
+	}
+	x := &exchange{ctx: ctx, conn: conn, client: c}
+	x.stop = context.AfterFunc(ctx, func() { conn.Close() })
+	x.wire.R = conn
+	x.reader = bufio.NewReader(&x.wire)
+	if why := x.authenticate(); why != "" {
+		x.close()
+		return nil, why
+	}
+	return x, ""
+}
+
+func (x *exchange) close() { x.stop(); x.conn.Close() }
+
+func (x *exchange) authenticate() string {
+	var challenge struct{ Message string }
+	if why := x.get("/version", false, 1024, &challenge); why != "" {
+		return why
+	}
+	if challenge.Message != "Unauthorized" {
+		return "invalid"
+	}
+	var version struct {
+		Meta    bool
+		Version string
+	}
+	if why := x.get("/version", true, 1024, &version); why != "" {
+		return why
+	}
+	if version.Version == "" {
+		return "invalid"
+	}
+	if !version.Meta || strings.TrimPrefix(version.Version, "v") != "1.19.35" {
+		return "unsupported"
+	}
+	return ""
 }
 
 func transportReason(ctx context.Context) string {
@@ -163,6 +208,7 @@ func transportReason(ctx context.Context) string {
 }
 
 type exchange struct {
+	stop   func() bool
 	ctx    context.Context
 	conn   net.Conn
 	client *Client

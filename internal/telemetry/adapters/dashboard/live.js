@@ -1,0 +1,138 @@
+// Included only in Module_routepanel.asp. No host, method or URL is user-configurable.
+(() => {
+  const button = el("choose");
+  button.textContent = "暂停更新";
+  const back = node("a","返回软件中心");
+  back.href = "/Module_Softcenter.asp";
+  document.querySelector("nav").append(back);
+  let paused = false, run = 0, request, next, expiry, delay = 2000;
+  const frames = [];
+
+  function clearFrame() {
+    frames.length = 0;
+    current = null;
+    render();
+  }
+  function halt() {
+    run++;
+    clearTimeout(next);
+    clearTimeout(expiry);
+    request?.abort();
+    request = null;
+  }
+  function stop(label, why) {
+    halt();
+    paused = true;
+    clearFrame();
+    button.textContent = "继续更新";
+    status("badge",label,"warn");
+    notice(why);
+  }
+  function resume() {
+    halt();
+    clearFrame();
+    if (paused || document.hidden) {
+      status("badge","已暂停");
+      return;
+    }
+    notice();
+    status("badge","正在读取");
+    pollController(run);
+  }
+
+  async function reply(signal) {
+    const id = crypto.getRandomValues(new Uint32Array(1))[0] % 90000000 + 10000000;
+    const r = await fetch("/_api/", {
+      method:"POST", credentials: "same-origin", redirect: "error", cache:"no-store", signal,
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({id,method:"routepanel_read.sh",params:["sample"],fields:{}})
+    });
+    if (r.status===401 || r.status===403) return "denied";
+    check(r.ok && r.body);
+    const reader = r.body.getReader(), decoder = new TextDecoder();
+    let text="", size=0;
+    for (;;) {
+      const {value,done} = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 48*1024) { await reader.cancel(); throw new Error(); }
+      text += decoder.decode(value,{stream:true});
+    }
+    if (text.trimStart().startsWith("<")) return "login";
+    const data = JSON.parse(text+decoder.decode());
+    check(!data.error && (data.id == null || String(data.id)===String(id)));
+    check(typeof data.result==="string" && data.result.startsWith("rp1."));
+    return data.result.slice(4);
+  }
+
+  async function pollController(id) {
+    if (id!==run || paused || document.hidden) return;
+    const ctl = new AbortController();
+    request = ctl;
+    const timeout = setTimeout(()=>ctl.abort(),5500);
+    try {
+      const message = await reply(ctl.signal);
+      if (id!==run || document.hidden) return;
+      if (message==="login") return stop("需登录","请在华硕后台重新登录，再打开 RoutePanel。");
+      if (message==="denied") return stop("读取被拒绝","请检查后台会话和 MC2 控制器授权。不会自动重试。");
+      if (message==="version") return stop("版本不匹配","仅支持已核对的 Mihomo v1.19.35。");
+      if (message==="limit") return stop("读数超限","本次摘要超出设备返回上限。");
+      if (message==="busy") {
+        status("badge","等待读数");
+      } else {
+        check(message!=="offline");
+        const line = atob(message), f = JSON.parse(line);
+        check(f.source==="mihomo" && typeof f.bootId==="string" && /^[0-9a-f]{24}$/.test(f.bootId));
+        check(observed(f.controllerVersion)==="v1.19.35");
+        if (stale(f.evidenceAtMs, Date.now())) return stop("读数已过期","请核对路由器与浏览器时间后继续更新。");
+        if (current?.at!==f.evidenceAtMs || current?.boot!==f.bootId) {
+          frames.push(line);
+          if (frames.length>30) frames.shift();
+          current = parseSamples(frames.join("\n"));
+          current.boot = f.bootId;
+          if (f.collector) current.usage = {rss: integer(f.collector.peakRSSKiB), cpu: integer(f.collector.cpuUs)};
+          render();
+        }
+        const full = current.last.down!=null && current.active!=null;
+        status("badge",full ? "实时更新" : "部分读数",full ? "good" : "warn");
+        notice(full ? "" : "部分内核读数不可用。缺失值保留为空。");
+        delay = full ? 2000 : Math.min(delay*2,30000);
+        clearTimeout(expiry);
+        expiry = setTimeout(()=>{
+          clearFrame();
+          status("badge","读数已过期","warn");
+        }, Math.max(1,6001+f.evidenceAtMs-Date.now()));
+      }
+    } catch {
+      if (id!==run || document.hidden) return;
+      clearTimeout(expiry);
+      clearFrame();
+      delay = Math.min(delay*2,30000);
+      status("badge","读取中断","warn");
+      notice("暂时无法读取内核，将在 "+delay/1000+" 秒后重试。请检查后台登录和 MC2 运行状态。");
+    } finally {
+      clearTimeout(timeout);
+      if (request===ctl) request=null;
+    }
+    if (id===run && !document.hidden) next = setTimeout(()=>pollController(id),delay);
+  }
+
+  button.onclick = () => {
+    paused = !paused;
+    button.textContent = paused ? "继续更新" : "暂停更新";
+    delay = 2000;
+    notice();
+    resume();
+  };
+  if (location.protocol!=="https:" || location.pathname!=="/Module_routepanel.asp" ||
+      location.search || location.username || location.password || window!==window.top) {
+    button.hidden = true;
+    status("badge","未连接","warn");
+    notice("请从已登录的华硕 HTTPS 软件中心打开 RoutePanel。");
+    return;
+  }
+  document.addEventListener("visibilitychange",resume);
+  window.addEventListener("pagehide",halt);
+  window.addEventListener("pageshow",e=>{ if (e.persisted) resume(); });
+  resume();
+})();

@@ -1,0 +1,58 @@
+#!/bin/sh
+set -eu
+umask 022
+PATH=/koolshare/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+fail() { echo "RoutePanel 安装停止。$1"; exit 1; }
+[ "$#" = 0 ] || exit 1
+cd /koolshare
+case "$(nvram get productid)" in RT-AX82U|RT-AX82U_V2|RT-AX82U-V2) ;; *) fail '型号不匹配。';; esac
+case "$(uname -m)" in armv7l|aarch64) ;; *) fail '需要 ARM 平台。';; esac
+[ "$(nvram get buildno)" = 388 ] || fail '固件系列不匹配。'
+[ "$(cat .soft_ver)" = 1.9.67 ] || fail '软件中心版本不匹配。'
+[ "$(dbus get merlinclash_version)" = 1.3.1.A32 ] || fail 'MC2 版本不匹配。'
+[ -x bin/clash ] && [ -r scripts/base.sh ] || fail '缺少运行依赖。'
+prior=$(dbus list softcenter_module_routepanel_) || fail '无法读取软件中心。'
+[ -z "$prior" ] || fail '已有注册记录。'
+[ ! -e /tmp/routepanel-live ] && [ ! -L /tmp/routepanel-live ] || fail '已有运行目录。'
+free=$(df -k /jffs | awk 'END{print $(NF-2)}')
+case "$free" in ''|*[!0-9]*) fail '无法读取空间。';; esac
+[ "$free" -ge 13312 ] || fail '需保留至少 8 MiB 空间。'
+files="bin/routepanel scripts/routepanel_read.sh scripts/uninstall_routepanel.sh res/icon-routepanel.png webs/Module_routepanel.asp"
+for file in $files; do
+    [ ! -e "$file" ] && [ ! -L "$file" ] || fail '目标已有文件，不覆盖。'
+done
+check_payload() {
+@VERIFY@
+}
+(cd /tmp/routepanel && check_payload) || fail '安装文件不完整。'
+mkdir /tmp/routepanel-install.lock || fail '安装正在进行。'
+created=
+registered=
+cleanup() {
+    for file in $created; do rm -f "$file"; done
+    for field in $registered; do dbus remove "softcenter_module_routepanel_$field" || :; done
+    rmdir /tmp/routepanel-install.lock
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+for file in $files; do
+    (set -C; : > "$file") || fail '目标发生变化。'
+    created="$file $created"
+    cp "/tmp/routepanel/$file" "$file"
+    case "$file" in bin/*|scripts/*) chmod 755 "$file";; *) chmod 644 "$file";; esac
+done
+check_payload
+register() {
+    registered="$1 $registered"
+    dbus set "softcenter_module_routepanel_$1=$2"
+    [ "$(dbus get "softcenter_module_routepanel_$1")" = "$2" ] || fail '软件中心注册失败。'
+}
+register name routepanel
+register title RoutePanel
+register description '查看内核实时流量、活动节点和来源。只读，不切换代理。'
+register version 0.1.0
+register install 1
+created=
+registered=
+echo 'RoutePanel 0.1.0 安装成功。无需重启或修改 MC2。'

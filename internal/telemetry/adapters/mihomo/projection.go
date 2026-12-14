@@ -16,8 +16,8 @@ type proxyReply struct {
 	Providers map[string]struct {
 		Name, Type, VehicleType string
 		Proxies                 []struct {
-			Name     string
-			Provider string `json:"provider-name"`
+			Name, Type string
+			Provider   string `json:"provider-name"`
 		}
 	}
 }

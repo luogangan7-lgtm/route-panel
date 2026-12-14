@@ -1,0 +1,86 @@
+// Package merlin handles short, on-demand software-center requests.
+package merlin
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"syscall"
+
+	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
+)
+
+var ErrBusy = errors.New("sample in progress")
+var errDevice = errors.New("device unavailable")
+
+type state struct {
+	Process string
+	Salt    [32]byte
+	Frame   domain.Snapshot
+}
+
+// Software-center RPCs run in separate processes. One private tmpfs file
+// shares a single redacted frame and a random ID namespace for this core.
+func sample(dir string, now int64, running func() (string, error), read func([32]byte) (domain.Snapshot, error)) (domain.Snapshot, error) {
+	var zero domain.Snapshot
+	if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
+		return zero, errDevice
+	}
+	st, err := os.Lstat(dir)
+	if err != nil || !st.IsDir() || st.Mode().Perm() != 0700 || int(st.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
+		return zero, errDevice
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return zero, errDevice
+	}
+	defer root.Close()
+	f, err := root.OpenFile("frame", os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return zero, errDevice
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Sys().(*syscall.Stat_t).Nlink != 1 || int(info.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
+		return zero, errDevice
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return zero, ErrBusy
+		}
+		return zero, errDevice
+	}
+	id, err := running()
+	if err != nil || id == "" {
+		return zero, errDevice
+	}
+	var s state
+	const maxFrame = 24 << 10
+	if json.NewDecoder(io.LimitReader(f, maxFrame)).Decode(&s) != nil || s.Process != id || s.Salt == [32]byte{} {
+		s = state{Process: id}
+		rand.Read(s.Salt[:])
+	} else if age := now - s.Frame.AtMS; s.Frame.AtMS > 0 && age >= 0 && age < 2000 {
+		return s.Frame, nil
+	}
+	s.Frame, err = read(s.Salt)
+	if err != nil {
+		return zero, errDevice
+	}
+	if after, err := running(); err != nil || after != id {
+		return zero, errDevice
+	}
+	sum := sha256.Sum256(s.Salt[:])
+	s.Frame.BootID = hex.EncodeToString(sum[:12])
+	b, err := json.Marshal(s)
+	if err != nil || len(b) > maxFrame || f.Truncate(0) != nil {
+		return zero, errDevice
+	}
+	if _, err = f.WriteAt(b, 0); err != nil {
+		return zero, errDevice
+	}
+	return s.Frame, nil
+}

@@ -94,6 +94,32 @@ const groupKinds = new Map([
 ]);
 const modes = new Map([["rule", "规则模式"], ["global", "全局模式"], ["direct", "直连模式"]]);
 
+function activeView(input, sources, ids) {
+  if (input === undefined) return undefined;
+  const a = observed(input);
+  if (!a) return null;
+  const total = integer(a.total), direct = integer(a.direct), unresolved = integer(a.unresolved);
+  check(total <= 4096 && Array.isArray(a.nodes) && a.nodes.length <= total);
+  const seen = new Set();
+  let proxy = 0;
+  const nodes = a.nodes.map(n => {
+    const index = integer(n.index), count = integer(n.connections);
+    check(index > 0 && index <= 65536 && count > 0 && count <= total);
+    check(typeof n.nodeId === "string" && /^[a-f0-9]{24}$/.test(n.nodeId) && !seen.has(n.nodeId));
+    seen.add(n.nodeId);
+    let source = "配置内节点";
+    if (n.providerId !== undefined) {
+      const i = ids.get(n.providerId);
+      check(i && index <= integer(sources[i - 1].reportedNodes));
+      source = "来源 " + i;
+    }
+    proxy += count;
+    return {name: "节点 " + String(index).padStart(2,"0"), source, count, code:n.nodeId.slice(0,8)};
+  });
+  check(total === proxy + direct + unresolved);
+  return {total, proxy, direct, unresolved, nodes};
+}
+
 function kernelView(f, points) {
   const at = f.evidenceAtMs;
   const version = observed(f.controllerVersion);
@@ -105,6 +131,7 @@ function kernelView(f, points) {
   const sourceIDs = indexOfIDs(sources), groupIDs = indexOfIDs(groups);
   return {
     at, points, last: points.at(-1), version, mode: modes.get(mode),
+    active: activeView(f.activeExits, sources, sourceIDs),
     rules: rules === null ? null : {sets: integer(rules.sets), entries: counter(rules.reportedEntries)},
     providers: sources?.map(p => integer(p.reportedNodes)),
     groups: groups?.map(g => {

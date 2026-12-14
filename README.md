@@ -2,7 +2,9 @@
 
 管理多条订阅，用订阅池分流，在真实路径上测带宽。面向 ASUS RT-AX82U V2 的中文管理界面。
 
-**A02 已有[只读仪表盘](internal/telemetry/CONTRACT.md#只读仪表盘)。** 本地打开华硕网络地图或 [Mihomo 采样](internal/telemetry/CONTRACT.md#只读命令)，核对流量、来源和时间。没有向路由器安装服务。下方 Figma 原型使用示例数据。
+**[华硕只读插件](internal/telemetry/CONTRACT.md#华硕只读插件)** 在已登录的软件中心查看内核实时上下行、活动节点、来源与连接数。只按需采样，不切换代理、不探测公网 IP。安装包用于获准的实机试装，完整兼容性仍按 A05 验收。
+
+**[本地仪表盘](internal/telemetry/CONTRACT.md#只读仪表盘)** 可打开华硕网络地图或 [Mihomo 采样](internal/telemetry/CONTRACT.md#只读命令)。下方 Figma 原型使用示例数据。
 
 在仓库根目录运行 `go run ./cmd/routepanel dashboard > /路径/新文件.html`，双击生成的网页，点「打开采样」。使用新的私有文件，别覆盖已有快照。Mac 上可[从已登录的网络地图采样](internal/telemetry/CONTRACT.md#华硕网络地图)。
 

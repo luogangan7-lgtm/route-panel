@@ -96,3 +96,43 @@ func TestDashboardWithoutController(t *testing.T) {
 		t.Fatal("empty viewer requires no credentials or default device")
 	}
 }
+
+func TestActiveOptIn(t *testing.T) {
+	var out, diagnostic bytes.Buffer
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") == "" {
+			w.WriteHeader(401)
+			fmt.Fprint(w, `{"message":"Unauthorized"}`)
+			return
+		}
+		switch r.URL.Path {
+		case "/version":
+			fmt.Fprint(w, `{"meta":true,"version":"v1.19.35"}`)
+		case "/configs":
+			fmt.Fprint(w, `{"mode":"rule"}`)
+		case "/providers/proxies", "/providers/rules":
+			fmt.Fprint(w, `{"providers":{}}`)
+		case "/group":
+			fmt.Fprint(w, `{"proxies":[]}`)
+		case "/connections":
+			fmt.Fprint(w, `{"connections":null}`)
+		case "/traffic":
+			fmt.Fprintln(w, `{"down":12,"up":0,"upTotal":0,"downTotal":12}`)
+		default:
+			t.Errorf("unapproved endpoint %q", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	addr, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := addr.Port()
+	for _, cmd := range []string{"snapshot", "dashboard"} {
+		out.Reset()
+		if code := run(t.Context(), []string{cmd, "-active", "-port", port}, "test-only", &out, &diagnostic); code != 0 || !strings.Contains(out.String(), `"activeExits":{"state":"observed","value":{"total":0`) {
+			t.Fatal(cmd, code)
+		}
+	}
+}

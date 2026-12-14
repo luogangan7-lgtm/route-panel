@@ -55,3 +55,20 @@ func TestRenderWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestMerlinPageOnly(t *testing.T) {
+	var live, offline bytes.Buffer
+	if DevicePage(&live) != nil || Empty(&offline) != nil || !strings.HasPrefix(live.String(), "\ufeff") {
+		t.Fatal("render")
+	}
+	for _, m := range []string{"connect-src 'self'", "routepanel_read.sh", "/Module_routepanel.asp", `"live":true`, `credentials: "same-origin"`, `redirect: "error"`, `fetch("/_api/"`} {
+		if !strings.Contains(live.String(), m) || strings.Contains(offline.String(), m) {
+			t.Error("firmware-only behavior", m)
+		}
+	}
+	for _, m := range []string{"Authorization", "localStorage", "sessionStorage", "document.cookie", "http://127.", "merlinclash_set", "/connections", "/_temp/"} {
+		if strings.Contains(live.String(), m) {
+			t.Error("raw controller access or persistence", m)
+		}
+	}
+}

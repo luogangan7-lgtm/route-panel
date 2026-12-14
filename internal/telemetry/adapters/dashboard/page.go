@@ -24,6 +24,9 @@ var readings string
 //go:embed dashboard.js
 var viewer string
 
+//go:embed live.js
+var live string
+
 func Kernel(w io.Writer, f application.Frame) error {
 	type point struct {
 		At      int64           `json:"at"`
@@ -41,18 +44,30 @@ func Kernel(w io.Writer, f application.Frame) error {
 
 func Empty(w io.Writer) error { return render(w, nil) }
 
+func DevicePage(w io.Writer) error {
+	// WebKit can assume Windows-1252 for .asp without a declared MIME type.
+	t := "\ufeff" + strings.Replace(page, "default-src 'none';", "default-src 'none'; connect-src 'self';", 1)
+	return writePage(w, t, viewer+"\n"+live, struct {
+		Live bool `json:"live"`
+	}{true})
+}
+
 func render(w io.Writer, data any) error {
+	return writePage(w, page, viewer, data)
+}
+
+func writePage(w io.Writer, template, script string, data any) error {
 	// json.Marshal escapes HTML delimiters inside the inert data element.
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return err
 	}
-	js := readings + "\n" + viewer
+	js := readings + "\n" + script
 	sum := sha256.Sum256([]byte(js))
 	replace := strings.NewReplacer(
 		"{{digest}}", base64.StdEncoding.EncodeToString(sum[:]),
 		"{{style}}", style, "{{data}}", string(raw), "{{script}}", js,
 	)
-	_, err = replace.WriteString(w, page)
+	_, err = replace.WriteString(w, template)
 	return err
 }
