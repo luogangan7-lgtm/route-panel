@@ -32,7 +32,9 @@
 | [华硕安装](../../scripts/merlin/verify.py) | 用一次性凭证构建 ARMv7 验证包，检查密钥隔离、锁定入口、5 MiB 预算和文件集合。对五个文件分别模拟暂存写入 17 字节后中断，以及建立正式硬链接后立即收到 TERM。另测临时目录刚创建时的中断、注册读回与撤回同时失败、同名冲突、固定拒绝及卸载续跑。Go 测试另行核对文件身份、延迟请求、签名绑定和帧降级 | 需要 Go、Node.js、Python 3、POSIX shell 和 OpenSSL。CI 不接触真实设备，逐请求会话和来源校验未证实时禁止私有采样 |
 | 领域样例 | 池成员资格、来源隔离、规则声明兼容性、接收端整 bit/s 换算 | 仅验证选定的纯函数。未推断下载可信、实际延迟、连接恢复和实机带宽 |
 
-Go 测试入口为 [架构](../../architecture/boundaries_test.go)、[原型](../../architecture/prototype_test.go)、[池](../../internal/subscriptions/domain/pool_test.go)、[规则](../../internal/routing/domain/artifact_test.go)和[测量](../../internal/measurement/domain/rate_test.go)。速率算法使用 128 位中间乘积，最终取整到 bit/s。前端再按展示单位格式化。
+Go 测试入口为 [架构](../../architecture/boundaries_test.go)、[原型](../../architecture/prototype_test.go)、[池](../../internal/subscriptions/domain/pool_test.go)和[规则](../../internal/routing/domain/artifact_test.go)。
+
+在仓库根运行 `go test -count=1 ./internal/measurement/...`，可同时检查应用层的[延迟对照用例](../../internal/measurement/application/latency.go)（[测试](../../internal/measurement/application/latency_test.go)）与[传输窗口核算测试](../../internal/measurement/application/window_test.go)，以及领域层的[速率换算测试](../../internal/measurement/domain/rate_test.go)。速率算法使用 128 位中间乘积，最终取整到 bit/s。前端再按展示单位格式化。
 
 ## 工作顺序
 
