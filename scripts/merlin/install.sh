@@ -8,7 +8,12 @@ fail() { echo "RoutePanel 安装停止。$1"; exit 1; }
 cd /koolshare
 case "$(nvram get productid)" in RT-AX82U|RT-AX82U_V2|RT-AX82U-V2) ;; *) fail '型号不匹配。';; esac
 case "$(uname -m)" in armv7l|aarch64) ;; *) fail '需要 ARM 平台。';; esac
-[ "$(nvram get buildno)" = 388 ] || fail '固件系列不匹配。'
+check_firmware() {
+    value=$(nvram get "$1") && [ "$value" = "$2" ] || fail '无法确认固件版本 3004.388.10_2。'
+}
+check_firmware firmver 3.0.0.4
+check_firmware buildno 388.10
+check_firmware extendno 2
 [ "$(cat .soft_ver)" = 1.9.67 ] || fail '软件中心版本不匹配。'
 [ "$(dbus get merlinclash_version)" = 1.3.1.A32 ] || fail 'MC2 版本不匹配。'
 [ -x bin/clash ] && [ -r scripts/base.sh ] || fail '缺少运行依赖。'
