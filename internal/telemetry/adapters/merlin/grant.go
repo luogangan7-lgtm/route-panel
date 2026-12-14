@@ -13,6 +13,10 @@ import (
 
 const grantName = "routepanel-check.asp"
 
+func PrivateDirectory(st os.FileInfo) bool {
+	return st.IsDir() && st.Mode().Perm() == 0700 && int(st.Sys().(*syscall.Stat_t).Uid) == os.Geteuid()
+}
+
 // Publish only a complete file. A second name on the same tmpfs identifies
 // this installation even if the shared page is subsequently truncated.
 func installGrant(web, state string, now int64) error {
@@ -43,11 +47,14 @@ func removeGrant(web, state string) error {
 	if os.IsNotExist(err) && os.IsNotExist(perr) {
 		return nil // RAM was cleared at reboot.
 	}
-	if err != nil || !dir.IsDir() || dir.Mode().Perm() != 0700 ||
-		int(dir.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
+	if err != nil || !PrivateDirectory(dir) {
 		return errViewer
 	}
 	own, err := os.Lstat(anchor)
+	if os.IsNotExist(err) && os.IsNotExist(perr) {
+		// A previous cleanup may have unlinked both names. Only rmdir is safe.
+		return os.Remove(state)
+	}
 	if err != nil || !own.Mode().IsRegular() || int(own.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
 		return errViewer
 	}

@@ -160,7 +160,7 @@ func TestUsedProofCannotReadSharedFrame(t *testing.T) {
 }
 
 func TestTrialCleanupUsesFileIdentity(t *testing.T) {
-	for _, damage := range []string{"empty", "truncated", "missing", "replacement", "symlink", "reboot"} {
+	for _, damage := range []string{"empty", "truncated", "missing", "replacement", "symlink", "anchor-removed", "reboot"} {
 		t.Run(damage, func(t *testing.T) {
 			dir := t.TempDir()
 			state := filepath.Join(dir, "state")
@@ -205,12 +205,14 @@ func TestTrialCleanupUsesFileIdentity(t *testing.T) {
 					if err := os.Remove(page); err != nil {
 						t.Fatal(err)
 					}
-				case "reboot":
+				case "anchor-removed", "reboot":
 					if err := os.Remove(anchor); err != nil {
 						t.Fatal(err)
 					}
-					if err := os.Remove(state); err != nil {
-						t.Fatal(err)
+					if damage == "reboot" {
+						if err := os.Remove(state); err != nil {
+							t.Fatal(err)
+						}
 					}
 				}
 			}
@@ -244,5 +246,23 @@ func TestTrialPublishCollision(t *testing.T) {
 	}
 	if b, err := os.ReadFile(page); err != nil || string(b) != "foreign" {
 		t.Fatal("changed foreign page")
+	}
+}
+
+func TestTrialKeepsUnidentifiedState(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state")
+	if err := os.Mkdir(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	foreign := filepath.Join(state, "foreign")
+	if err := os.WriteFile(foreign, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if removeGrant(dir, state) == nil {
+		t.Fatal("accepted an unrelated directory entry")
+	}
+	if b, err := os.ReadFile(foreign); err != nil || string(b) != "keep" {
+		t.Fatal("unrelated state lost")
 	}
 }

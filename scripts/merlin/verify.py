@@ -60,18 +60,29 @@ def verify(tmp):
     stub("bin/platform", """set -euC
 test "$(uname -m)" = armv7l || exit 1
 case "$1" in
+ lock-install|check-stage|sync-install) test "$FAULT" != "$1";;
  init-viewer)
    mkdir -m 700 "$STATE"
+   if [ "$FAULT" = cut-ram ]; then exit 1; fi
    printf 'rp2.1800000000.84afd6b8d220e8be7a464e791c6ab7af\\n' > "$ANCHOR"
    ln "$ANCHOR" "$GRANT";;
  remove-viewer)
    if [ ! -e "$STATE" ] && [ ! -e "$GRANT" ]; then exit 0; fi
+   if [ ! -e "$ANCHOR" ] && [ ! -e "$GRANT" ]; then rmdir "$STATE"; exit; fi
    test ! -L "$GRANT" && test "$ANCHOR" -ef "$GRANT" || exit 1
    rm "$GRANT" "$ANCHOR"
    rmdir "$STATE";;
  *) exit 1;;
 esac""")
     stub("bin/df", 'echo "jffs 44100 24100 $FREE 55% /jffs"')
+    for unavailable in ("stat", "id"):
+        stub("bin/" + unavailable, 'exit 127')
+    stub("bin/cp", """if [ "$FAULT" = "cut-${1##*/}" ]; then
+  head -c 17 "$1" > "$2"
+  exit 1
+fi
+exec /bin/cp "$@"
+""")
     stub("bin/nvram", 'case "$2" in productid) echo RT-AX82U;; buildno) echo 388;; *) exit 1;; esac')
     stub("bin/clash", "exit 1")
     stub("bin/pidof", 'touch "$REG/core-query"; exit 1')
@@ -99,8 +110,11 @@ esac""")
 
     def run(path, *args, ok=True, free=20000, fault=""):
         assert re.fullmatch(r"[-+./\w]+", str(tmp))
-        code = re.sub(r"(?:/tmp/routepanel/)?bin/routepanel (init-viewer|remove-viewer)",
+        code = re.sub(r"(?:/tmp/routepanel/)?bin/routepanel (init-viewer|remove-viewer|lock-install|check-stage|sync-install)",
                       r"/koolshare/bin/platform \1", path.read_text())
+        if fault.startswith("cut-"):
+            # Emulate hard interruption without signalling the test runner.
+            code = code.replace("trap cleanup EXIT", "trap : EXIT")
         code = re.sub(r"/(?:koolshare|tmp/routepanel|tmp/var/wwwext|jffs)\b", lambda m: str(tmp) + m[0], code)
         p = subprocess.run(["/bin/sh", "-c", code, "fixture", *args], cwd=tmp, capture_output=True,
                            env={"REG": str(registry), "GRANT": str(grant), "ANCHOR": str(anchor),
@@ -138,6 +152,10 @@ exec /bin/rm "$@"
     assert grant.read_bytes() == b"not-ours"
     grant.unlink()
     run(install, ok=False, free=13311)
+    for fault in ("lock-install", "sync-install"):
+        run(install, ok=False, fault=fault)
+        assert not grant.exists() and not state.exists() and not list(root.glob(".routepanel-*"))
+        assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
     run(install, ok=False, fault="softcenter_module_routepanel_version")
     assert not grant.exists() and not state.exists()
     assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
@@ -215,6 +233,32 @@ exec /bin/rm "$@"
     run(install, ok=False)
     assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
     assert (root / "bin/clash").is_file() and (root / "scripts/base.sh").is_file()
+    for step in ["uninstall_routepanel.sh", "routepanel", "routepanel_read.sh",
+                 "icon-routepanel.png", "Module_routepanel.asp", "ram"]:
+        run(install, ok=False, fault="cut-" + step)
+        assert all(not (root / f).exists() or (root / f).read_bytes() == (stage / f).read_bytes()
+                   for f in payload), "partial payload published"
+        assert not (tmp / "tmp/routepanel-install.lock").exists()
+        assert not list(registry.iterdir())
+        if step == "uninstall_routepanel.sh":
+            pending, = root.glob(".routepanel-*")
+            part = pending / step
+            prefix = part.read_bytes()
+            assert len(prefix) == 17
+            run(install, ok=False, fault="check-stage")
+            assert part.read_bytes() == prefix
+            part.write_bytes(b"not this package")
+            run(install, ok=False)
+            assert part.read_bytes() == b"not this package"
+            part.unlink()
+            part.symlink_to(stage / "scripts" / step)
+            run(install, ok=False)
+            assert part.is_symlink()
+            part.unlink()
+            part.write_bytes(prefix)
+        run(install, ok=False)
+        assert not list(registry.iterdir()) and not any((root / f).exists() for f in payload)
+        assert not state.exists() and not grant.exists() and not list(root.glob(".routepanel-*"))
     print("Merlin ARM package, locked reads, rollback and uninstall OK", digest(archive), len(archive))
 
 

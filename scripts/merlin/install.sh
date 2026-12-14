@@ -14,9 +14,28 @@ case "$(uname -m)" in armv7l|aarch64) ;; *) fail '需要 ARM 平台。';; esac
 [ -x bin/clash ] && [ -r scripts/base.sh ] || fail '缺少运行依赖。'
 @VERIFY@
 (cd /tmp/routepanel && check_payload complete) || fail '安装文件不完整。'
-mkdir /tmp/routepanel-install.lock || fail '安装正在进行。'
-trap 'rmdir /tmp/routepanel-install.lock' EXIT
+exec 9<.
+/tmp/routepanel/bin/routepanel lock-install <&9 || fail '无法运行 ARMv7、验证内存目录或独占安装。'
 files="scripts/uninstall_routepanel.sh bin/routepanel scripts/routepanel_read.sh res/icon-routepanel.png webs/Module_routepanel.asp"
+clean_pending() {
+    [ -d "$pending" ] && [ ! -L "$pending" ] || exit 1
+    /tmp/routepanel/bin/routepanel check-stage < "$pending" || exit 1
+    for file in $files; do
+        part="$pending/${file##*/}"
+        [ ! -L "$part" ] || exit 1
+        [ -e "$part" ] || continue
+        [ -f "$part" ] || exit 1
+        size=$(wc -c < "$part") || exit 1
+        head -c "$((size))" "/tmp/routepanel/$file" | cmp -s - "$part" || exit 1
+        rm -f "$part" || exit 1
+    done
+    rmdir "$pending" || exit 1
+}
+if [ -e "$pending" ] || [ -L "$pending" ]; then
+    check_payload remaining
+    clean_pending
+    [ -f scripts/uninstall_routepanel.sh ] || fail '已清理同一版本的中断安装。本次不安装。'
+fi
 if [ -f scripts/uninstall_routepanel.sh ]; then
     installed=$(registered_value softcenter_module_routepanel_install) || fail '无法读取注册状态。'
     if [ "$installed" = 1 ]; then
@@ -40,32 +59,36 @@ for file in $files; do
     [ ! -e "$file" ] && [ ! -L "$file" ] || fail '目标已有文件，不覆盖。'
 done
 created=
-registered=
-initialized=
+published=
 cleanup() {
-    if [ -n "$registered" ]; then
+    if [ -e "$pending" ]; then
+        (clean_pending) || echo 'RoutePanel 暂存文件异常，已保留。'
+    fi
+    if [ -n "$published" ]; then
         (remove_owned) || echo 'RoutePanel 回退未完成，保留卸载脚本。注册未完成时可用原包继续清理。'
     else
-        if [ -n "$initialized" ]; then
-            /tmp/routepanel/bin/routepanel remove-viewer || echo 'RoutePanel 临时页回退失败，请核对残留。'
-        fi
         for file in $created; do rm -f "$file"; done
     fi
-    rmdir /tmp/routepanel-install.lock
 }
+mkdir -m 700 "$pending" || fail '无法独占暂存目录。'
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-/tmp/routepanel/bin/routepanel init-viewer >/dev/null 2>&1 || fail '无法在内存中初始化 ARMv7 验证页。'
-initialized=1
 for file in $files; do
-    (set -C; : > "$file") || fail '目标发生变化。'
+    part="$pending/${file##*/}"
+    cp "/tmp/routepanel/$file" "$part"
+    case "$file" in bin/*|scripts/*) chmod 755 "$part";; *) chmod 644 "$part";; esac
+    cmp -s "/tmp/routepanel/$file" "$part" || fail '暂存文件校验未通过。'
+    /tmp/routepanel/bin/routepanel sync-install < "$part" || fail '无法确认暂存文件已写盘。'
+    ln "$part" "$file" || fail '目标发生变化或不支持硬链接。'
     created="$file $created"
-    cp "/tmp/routepanel/$file" "$file"
-    case "$file" in bin/*|scripts/*) chmod 755 "$file";; *) chmod 644 "$file";; esac
+    /tmp/routepanel/bin/routepanel sync-install < "${file%/*}" || fail '无法确认目标目录已写盘。'
+    rm -f "$part"
 done
+rmdir "$pending"
 check_payload complete
+published=1
+bin/routepanel init-viewer >/dev/null 2>&1 || fail '无法在内存中初始化 ARMv7 验证页。'
 register() {
-    registered=1
     dbus set "softcenter_module_routepanel_$1=$2"
     [ "$(dbus get "softcenter_module_routepanel_$1")" = "$2" ] || fail '软件中心注册失败。'
 }
@@ -74,7 +97,5 @@ register title RoutePanel
 register description '访问验证版。私有采样已关闭，不读取流量或节点。'
 register version 0.1.0
 register install 1
-created=
-registered=
-initialized=
+trap - EXIT HUP INT TERM
 echo 'RoutePanel 0.1.0 访问验证版安装成功。私有采样已关闭。'

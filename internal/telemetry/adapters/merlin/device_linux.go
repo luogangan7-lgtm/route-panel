@@ -25,7 +25,15 @@ func validRoot() bool {
 	return err == nil && link == grantRoot && statErr == nil && dir.IsDir() && syscall.Statfs(grantRoot, &fs) == nil && fs.Type == 0x01021994 // TMPFS_MAGIC
 }
 
-// InitPage runs the actual packaged ARM executable before registration.
+// The parent shell keeps this directory descriptor open. The kernel releases
+// its lock even if the installer is killed before an EXIT trap can run.
+func LockInstall() bool {
+	dir, err := os.Stat("/koolshare")
+	fd, ferr := os.Stdin.Stat()
+	return err == nil && ferr == nil && dir.IsDir() && os.SameFile(dir, fd) &&
+		validRoot() && viewerKey != "" && syscall.Flock(0, syscall.LOCK_EX|syscall.LOCK_NB) == nil
+}
+
 func InitPage() bool {
 	if !validRoot() || viewerKey == "" {
 		return false
