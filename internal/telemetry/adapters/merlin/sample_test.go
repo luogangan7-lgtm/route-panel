@@ -32,7 +32,7 @@ func TestShareOnlyFreshSameProcess(t *testing.T) {
 		return domain.Snapshot{AtMS: now, Source: "mihomo", Controller: domain.Known("v1.19.35")}, nil
 	}
 	get := func() string {
-		s, err := sample(dir, now, running, read)
+		s, err := sample(dir, now, now, running, read)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,7 +60,7 @@ func TestShareOnlyFreshSameProcess(t *testing.T) {
 		t.Fatal("backward clock")
 	}
 	now += 3000
-	_, err := sample(dir, now, running, func(s [32]byte) (domain.Snapshot, error) {
+	_, err := sample(dir, now, now, running, func(s [32]byte) (domain.Snapshot, error) {
 		boot = "22-555"
 		return read(s)
 	})
@@ -79,14 +79,14 @@ func TestPrivateDirectoryAndBusy(t *testing.T) {
 	if err := os.Chmod(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sample(dir, 1, identity, read); err == nil {
+	if _, err := sample(dir, 1, 11, identity, read); err == nil {
 		t.Fatal("unsafe permissions")
 	}
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	_, err := sample(dir, 1, identity, func(_ [32]byte) (domain.Snapshot, error) {
-		if _, err := sample(dir, 2, identity, read); !errors.Is(err, ErrBusy) {
+	_, err := sample(dir, 1, 11, identity, func(_ [32]byte) (domain.Snapshot, error) {
+		if _, err := sample(dir, 2, 22, identity, read); !errors.Is(err, ErrBusy) {
 			t.Fatal("concurrent poll must not race", err)
 		}
 		return domain.Snapshot{}, errors.New("unavailable")

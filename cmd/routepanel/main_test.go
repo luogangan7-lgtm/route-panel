@@ -136,3 +136,11 @@ func TestActiveOptIn(t *testing.T) {
 		}
 	}
 }
+
+func TestUnpairedCLIWillNotAuthorize(t *testing.T) {
+	t.Setenv("ROUTEPANEL_VIEW_REQUEST", "12345678.1800000000."+strings.Repeat("0", 128))
+	var output bytes.Buffer
+	if got := run(t.Context(), []string{"check-viewer"}, "", &output, &output); got != 1 || output.Len() != 0 {
+		t.Fatal("unpaired reader must decline without output", got)
+	}
+}

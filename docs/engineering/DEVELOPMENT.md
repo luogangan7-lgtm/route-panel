@@ -29,7 +29,7 @@
 | [仪表盘](../../internal/telemetry/adapters/dashboard/) | Node.js 内置测试检查文件输入、计数器、来源归属和 41 个设计令牌。Go 测试检查数据与页面组装 | Node.js 只用于开发、测试和 Mac 可选采样。CI 不操作浏览器文件选择框、访问管理页或运行真实内核 |
 | 原型证据 | 验证固定版本的跳转图、双端可达与返回、14 条路径、85 项可见文本、受限画面及其必需出口、文本对比度、令牌文件和 8 个图片指纹 | 只读快照，CI 不连 Figma。原型变更须重新导出和读取 |
 | [只读观测](../../internal/telemetry/CONTRACT.md#只读命令) | 临时回环 HTTP 服务核查请求、脱敏、部分失败和取消，用合成时间与启动代号核查断线、重启和采样共享 | CI 不访问华硕、用户凭据或真实订阅。独立内核与实机分别留证 |
-| [华硕安装](../../scripts/merlin/verify.py) | Python 3 标准库打包 ARMv7，检查目标、5 MiB 预算、文件集合。在临时目录替换固件路径，校验首次安装、空间不足、冲突、注册失败清理、读取和卸载 | 依赖 Go、POSIX shell 和 OpenSSL。CI 不接触真实设备，固件管理鉴权、实际占用和转发须实机验收 |
+| [华硕安装](../../scripts/merlin/verify.py) | 临时生成一次性凭证，用 Python 3 标准库打包 ARMv7，检查私钥隔离、公钥绑定、5 MiB 预算和文件集合。在临时目录替换固件路径，验证安装、冲突、中断清理、未授权拒绝和卸载 | 依赖 Go、Node.js、POSIX shell 和 OpenSSL。CI 不接触真实设备，固件管理鉴权、实际占用和转发须实机验收 |
 | 领域样例 | 池成员资格、来源隔离、规则声明兼容性、接收端整 bit/s 换算 | 仅验证选定的纯函数。未推断下载可信、实际延迟、连接恢复和实机带宽 |
 
 Go 测试入口为 [架构](../../architecture/boundaries_test.go)、[原型](../../architecture/prototype_test.go)、[池](../../internal/subscriptions/domain/pool_test.go)、[规则](../../internal/routing/domain/artifact_test.go)和[测量](../../internal/measurement/domain/rate_test.go)。速率算法使用 128 位中间乘积，最终取整到 bit/s。前端再按展示单位格式化。

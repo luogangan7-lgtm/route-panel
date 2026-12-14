@@ -61,7 +61,7 @@ func TestMerlinPageOnly(t *testing.T) {
 	if DevicePage(&live) != nil || Empty(&offline) != nil || !strings.HasPrefix(live.String(), "\ufeff") {
 		t.Fatal("render")
 	}
-	for _, m := range []string{"connect-src 'self'", "routepanel_read.sh", "/Module_routepanel.asp", `"live":true`, `credentials: "same-origin"`, `redirect: "error"`, `fetch("/_api/"`} {
+	for _, m := range []string{"connect-src 'self'", "routepanel_read.sh", "/Module_routepanel.asp", `"live":true`, `credentials: "same-origin"`, `redirect: "error"`, `fetch("/_api/"`, `"Ed25519",false,["sign"]`, "RoutePanel.v1.sample.", "选择查看凭证", "await signedIn("} {
 		if !strings.Contains(live.String(), m) || strings.Contains(offline.String(), m) {
 			t.Error("firmware-only behavior", m)
 		}

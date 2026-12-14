@@ -7,7 +7,7 @@ import subprocess
 import tarfile
 import tempfile
 
-from package import build, digest
+from package import build, digest, source
 
 
 def verify(tmp):
@@ -18,7 +18,13 @@ def verify(tmp):
     payload = {"bin/routepanel", "webs/Module_routepanel.asp", "res/icon-routepanel.png",
                "scripts/routepanel_read.sh", "scripts/uninstall_routepanel.sh"}
     expected = payload | {".valid", "install.sh"}
-    archive = build()
+    keys = tmp / "viewer"
+    create = ["node", source / "pair.cjs", keys]
+    subprocess.run(create, check=True, capture_output=True)
+    assert subprocess.run(create, capture_output=True).returncode != 0
+    private = keys / "routepanel.rpkey"
+    assert private.stat().st_mode & 0o777 == 0o600 and len(private.read_bytes()) == 48
+    archive = build(keys / "viewer.pub")
     with tarfile.open(mode="r:gz", fileobj=io.BytesIO(archive)) as tar:
         assert sorted(tar.getnames()) == sorted("routepanel/" + name for name in expected)
         for item in tar:
@@ -29,6 +35,8 @@ def verify(tmp):
             path.chmod(item.mode)
     arm = (stage / "bin/routepanel").read_bytes()
     assert arm[:6] == b"\x7fELF\x01\x01" and arm[18:20] == b"\x28\x00"
+    assert (keys / "viewer.pub").read_bytes().strip() in arm
+    assert all(private.read_bytes()[-32:] not in (stage / path).read_bytes() for path in expected)
     assert (stage / ".valid").read_bytes() == b"hnd\n"
     for name in payload:
         (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -43,7 +51,7 @@ def verify(tmp):
     stub("bin/df", 'echo "jffs 44100 24100 $FREE 55% /jffs"')
     stub("bin/nvram", 'case "$2" in productid) echo RT-AX82U;; buildno) echo 388;; *) exit 1;; esac')
     stub("bin/clash", "exit 1")
-    stub("bin/pidof", "exit 1")
+    stub("bin/pidof", 'touch "$REG/core-query"; exit 1')
     stub("scripts/base.sh", 'http_response(){ printf "%s" "$1" > "$REG/response"; }\n[ -d "$REG/optional" ] && :')
     stub("bin/dbus", """
 case "$1:$2" in
@@ -81,10 +89,15 @@ esac""")
     assert all((root / name).read_bytes() == (stage / name).read_bytes() for name in payload)
     assert (registry / "softcenter_module_routepanel_install").read_text() == "1"
     run(install, ok=False)
-    run(read, "42", "unexpected", ok=False)
-    run(read, "42", "sample")
-    assert (registry / "response").read_bytes() == b"rp1.offline"
+    run(read, "12345678", "unexpected", ok=False)
+    run(read, "12345678", "sample", ok=False)
+    run(read, "12345678", "sample", "1800000000", "x" * 128, ok=False)
+    (root / "bin/routepanel").unlink()
+    stub("bin/routepanel", 'test "$1" = check-viewer && exit 1; exit 2')
+    run(read, "12345678", "sample", "1800000000", "a" * 128)
+    assert (registry / "response").read_bytes() == b"rp1.viewer" and not (registry / "core-query").exists()
     (registry / "response").unlink()
+    (root / "bin/routepanel").write_bytes(arm)
     page.write_bytes(b"modified")
     run(uninstall, ok=False)
     assert page.read_bytes() == b"modified" and all((root / name).exists() for name in payload)

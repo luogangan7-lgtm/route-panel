@@ -2,7 +2,7 @@
 
 管理多条订阅，用订阅池分流，在真实路径上测带宽。面向 ASUS RT-AX82U V2 的中文管理界面。
 
-**[华硕只读插件](internal/telemetry/CONTRACT.md#华硕只读插件)** 在已登录的软件中心查看内核实时上下行、活动节点、来源与连接数。只按需采样，不切换代理、不探测公网 IP。安装包用于获准的实机试装，完整兼容性仍按 A05 验收。
+**[华硕只读插件](internal/telemetry/CONTRACT.md#华硕只读插件)** 登录 HTTPS 软件中心，打开 RoutePanel 并选择本机查看凭证，即可查看内核实时上下行、活动节点、来源与连接数。只按需采样，不切换代理、不探测公网 IP。安装包用于获准的实机试装，完整兼容性仍按 A05 验收。
 
 **[本地仪表盘](internal/telemetry/CONTRACT.md#只读仪表盘)** 可打开华硕网络地图或 [Mihomo 采样](internal/telemetry/CONTRACT.md#只读命令)。下方 Figma 原型使用示例数据。
 

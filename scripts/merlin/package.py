@@ -4,6 +4,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -20,11 +21,17 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def build():
+def build(public_file):
+    if public_file.name != "viewer.pub" or public_file.stat().st_size != 65:
+        raise ValueError("expected a viewer public key")
+    key = public_file.read_text(encoding="ascii").rstrip("\n")
+    if not re.fullmatch("[0-9a-f]{64}", key) or key == "0"*64:
+        raise ValueError("invalid public key")
+    verifier = "github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/merlin.viewerKey"
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(tmp) / "routepanel"
         subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-mod=readonly",
-                        "-ldflags=-s -w", "-o", binary, "./cmd/routepanel"],
+                        f"-ldflags=-s -w -X {verifier}={key}", "-o", binary, "./cmd/routepanel"],
                        cwd=root, env={**env, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7"}, check=True)
         files = {"bin/routepanel": binary.read_bytes()}
     files["webs/Module_routepanel.asp"] = subprocess.check_output(
@@ -54,10 +61,10 @@ def build():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or Path(sys.argv[1]).name != "routepanel.tar.gz":
-        sys.exit("Pass a new private output path ending with routepanel.tar.gz")
+    if len(sys.argv) != 3 or Path(sys.argv[1]).name != "routepanel.tar.gz":
+        sys.exit("Pass a new output path ending with routepanel.tar.gz and the path to viewer.pub")
     os.umask(0o077)
-    package = build()
+    package = build(Path(sys.argv[2]))
     with open(sys.argv[1], "xb") as out:
         out.write(package)
     print(digest(package), len(package), "bytes")

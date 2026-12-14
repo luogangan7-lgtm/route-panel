@@ -18,6 +18,11 @@ import (
 // Reply is for the fixed, same-device software-center method. The client cannot
 // supply a URL, port, PID, config file or any arguments for the controller.
 func Reply(ctx context.Context, token string) string {
+	now := time.Now()
+	ticket, err := checkViewer(viewerKey, os.Getenv("ROUTEPANEL_VIEW_REQUEST"), now.Unix())
+	if err != nil {
+		return "rp1.viewer"
+	}
 	pid := os.Getenv("ROUTEPANEL_MC2_PID")
 	id, err := strconv.Atoi(pid)
 	if err != nil || id < 2 || strconv.Itoa(id) != pid || token == "" {
@@ -31,7 +36,7 @@ func Reply(ctx context.Context, token string) string {
 		}
 		return pid + "-" + fields[21], nil
 	}
-	s, err := sample("/tmp/routepanel-live", time.Now().UnixMilli(), instance, func(seed [32]byte) (domain.Snapshot, error) {
+	s, err := sample("/tmp/routepanel-live", now.UnixMilli(), ticket, instance, func(seed [32]byte) (domain.Snapshot, error) {
 		client, err := mihomo.NewDevice(os.Getenv("ROUTEPANEL_MC2_ENDPOINT"), os.Getenv("ROUTEPANEL_LAN"), token, seed)
 		if err != nil {
 			return domain.Snapshot{}, errDevice
@@ -45,6 +50,9 @@ func Reply(ctx context.Context, token string) string {
 	})
 	if errors.Is(err, ErrBusy) {
 		return "rp1.busy"
+	}
+	if errors.Is(err, errViewer) {
+		return "rp1.viewer"
 	}
 	if err != nil {
 		return "rp1.offline"

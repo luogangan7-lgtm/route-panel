@@ -1,7 +1,7 @@
 // Included only in Module_routepanel.asp. No host, method or URL is user-configurable.
 (() => {
-  const button = el("choose");
-  button.textContent = "暂停更新";
+  const button = el("choose"), picker = el("file");
+  let viewer, selection = 0;
   const back = node("a","返回软件中心");
   back.href = "/Module_Softcenter.asp";
   document.querySelector("nav").append(back);
@@ -28,7 +28,15 @@
     status("badge",label,"warn");
     notice(why);
   }
+  function lock(label="等待授权", why="请选择本机的 RoutePanel 查看凭证。仅在本页使用，私钥不会上传。") {
+    selection++;
+    viewer = null;
+    picker.value = "";
+    stop(label,why);
+    button.textContent = "选择查看凭证";
+  }
   function resume() {
+    if (!viewer) return;
     halt();
     clearFrame();
     if (paused || document.hidden) {
@@ -40,12 +48,40 @@
     pollController(run);
   }
 
+  // The firmware can return an HTML login form with HTTP 200. Require this
+  // build's protected page, not a public catalogue response, before signing.
+  async function signedIn(signal) {
+    const r = await fetch("/Module_routepanel.asp", {
+      credentials: "same-origin", redirect: "error", cache:"no-store", signal, headers:{Range:"bytes=0-511"}
+    });
+    if (!r.ok || !r.body) return false;
+    const tag = document.querySelector('meta[http-equiv="Content-Security-Policy"]').content;
+    const reader = r.body.getReader(), decoder = new TextDecoder();
+    let start = "", left = 512;
+    try {
+      while (left>0) {
+        const {value,done} = await reader.read();
+        if (done) break;
+        start += decoder.decode(value.subarray(0,left),{stream:true});
+        left -= value.length;
+        if (start.includes(tag)) return true;
+      }
+      return false;
+    } finally { await reader.cancel(); }
+  }
+
   async function reply(signal) {
+    if (!await signedIn(signal)) return "login";
     const id = crypto.getRandomValues(new Uint32Array(1))[0] % 90000000 + 10000000;
+    const sec = String(Math.floor(Date.now()/1000));
+    const payload = new TextEncoder().encode("RoutePanel.v1.sample."+id+"."+sec);
+    const signed = await crypto.subtle.sign("Ed25519",viewer,payload);
+    const proof = Array.from(new Uint8Array(signed),x=>x.toString(16).padStart(2,"0")).join("");
+    signal.throwIfAborted();
     const r = await fetch("/_api/", {
       method:"POST", credentials: "same-origin", redirect: "error", cache:"no-store", signal,
       headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({id,method:"routepanel_read.sh",params:["sample"],fields:{}})
+      body:JSON.stringify({id,method:"routepanel_read.sh",params:["sample",sec,proof],fields:{}})
     });
     if (r.status===401 || r.status===403) return "denied";
     check(r.ok && r.body);
@@ -73,8 +109,9 @@
     try {
       const message = await reply(ctl.signal);
       if (id!==run || document.hidden) return;
-      if (message==="login") return stop("需登录","请在华硕后台重新登录，再打开 RoutePanel。");
-      if (message==="denied") return stop("读取被拒绝","请检查后台会话和 MC2 控制器授权。不会自动重试。");
+      if (message==="login") return lock("需登录","请在华硕后台重新登录，再打开 RoutePanel。");
+      if (message==="viewer") return lock("查看凭证未通过","请核对所选凭证及路由器与浏览器的时间。");
+      if (message==="denied") return lock("读取被拒绝","请检查后台会话和 MC2 控制器授权。不会自动重试。");
       if (message==="version") return stop("版本不匹配","仅支持已核对的 Mihomo v1.19.35。");
       if (message==="limit") return stop("读数超限","本次摘要超出设备返回上限。");
       if (message==="busy") {
@@ -117,13 +154,6 @@
     if (id===run && !document.hidden) next = setTimeout(()=>pollController(id),delay);
   }
 
-  button.onclick = () => {
-    paused = !paused;
-    button.textContent = paused ? "继续更新" : "暂停更新";
-    delay = 2000;
-    notice();
-    resume();
-  };
   if (location.protocol!=="https:" || location.pathname!=="/Module_routepanel.asp" ||
       location.search || location.username || location.password || window!==window.top) {
     button.hidden = true;
@@ -131,8 +161,36 @@
     notice("请从已登录的华硕 HTTPS 软件中心打开 RoutePanel。");
     return;
   }
+  picker.accept = ".rpkey";
+  picker.onchange = async () => {
+    const file = picker.files[0], id = ++selection;
+    picker.value = "";
+    if (!file) return;
+    try {
+      check(file.size===48 && file.name.endsWith(".rpkey"));
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let key;
+      try { key = await crypto.subtle.importKey("pkcs8",bytes,"Ed25519",false,["sign"]); }
+      finally { bytes.fill(0); }
+      if (id!==selection) return;
+      viewer = key;
+      paused = false;
+      delay = 2000;
+      button.textContent = "暂停更新";
+      resume();
+    } catch (e) {
+      if (id===selection) lock("无法读取凭证",e.name==="NotSupportedError" ? "请使用支持 Ed25519 的浏览器。" : "请选择本机的 routepanel.rpkey 文件。");
+    }
+  };
+  button.onclick = () => {
+    if (!viewer) return picker.click();
+    paused = !paused;
+    button.textContent = paused ? "继续更新" : "暂停更新";
+    delay = 2000;
+    notice();
+    resume();
+  };
   document.addEventListener("visibilitychange",resume);
-  window.addEventListener("pagehide",halt);
-  window.addEventListener("pageshow",e=>{ if (e.persisted) resume(); });
-  resume();
+  window.addEventListener("pagehide",()=>lock());
+  lock();
 })();

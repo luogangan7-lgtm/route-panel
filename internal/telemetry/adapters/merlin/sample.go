@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"syscall"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
@@ -21,11 +22,12 @@ type state struct {
 	Process string
 	Salt    [32]byte
 	Frame   domain.Snapshot
+	Used    []int64
 }
 
 // Software-center RPCs run in separate processes. One private tmpfs file
 // shares a single redacted frame and a random ID namespace for this core.
-func sample(dir string, now int64, running func() (string, error), read func([32]byte) (domain.Snapshot, error)) (domain.Snapshot, error) {
+func sample(dir string, now, ticket int64, running func() (string, error), read func([32]byte) (domain.Snapshot, error)) (domain.Snapshot, error) {
 	var zero domain.Snapshot
 	if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
 		return zero, errDevice
@@ -44,14 +46,14 @@ func sample(dir string, now int64, running func() (string, error), read func([32
 		return zero, errDevice
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Sys().(*syscall.Stat_t).Nlink != 1 || int(info.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
-		return zero, errDevice
-	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			return zero, ErrBusy
 		}
+		return zero, errDevice
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Sys().(*syscall.Stat_t).Nlink != 1 || int(info.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
 		return zero, errDevice
 	}
 	id, err := running()
@@ -60,15 +62,24 @@ func sample(dir string, now int64, running func() (string, error), read func([32
 	}
 	var s state
 	const maxFrame = 24 << 10
-	if json.NewDecoder(io.LimitReader(f, maxFrame)).Decode(&s) != nil || s.Process != id || s.Salt == [32]byte{} {
-		s = state{Process: id}
-		rand.Read(s.Salt[:])
-	} else if age := now - s.Frame.AtMS; s.Frame.AtMS > 0 && age >= 0 && age < 2000 {
-		return s.Frame, nil
-	}
-	s.Frame, err = read(s.Salt)
-	if err != nil {
+	if info.Size() > maxFrame || info.Size() > 0 && json.NewDecoder(io.LimitReader(f, maxFrame)).Decode(&s) != nil {
 		return zero, errDevice
+	}
+	// Consume once under the frame lock, including cache hits and core restarts.
+	s.Used = slices.DeleteFunc(s.Used, func(n int64) bool { return n/idsPerSecond < now/1000-skew })
+	if slices.Contains(s.Used, ticket) || len(s.Used) >= 64 {
+		return zero, errViewer
+	}
+	s.Used = append(s.Used, ticket)
+	if s.Process != id || s.Salt == [32]byte{} {
+		s = state{Process: id, Used: s.Used}
+		rand.Read(s.Salt[:])
+	}
+	if age := now - s.Frame.AtMS; s.Frame.AtMS <= 0 || age < 0 || age >= 2000 {
+		s.Frame, err = read(s.Salt)
+		if err != nil {
+			return zero, errDevice
+		}
 	}
 	if after, err := running(); err != nil || after != id {
 		return zero, errDevice

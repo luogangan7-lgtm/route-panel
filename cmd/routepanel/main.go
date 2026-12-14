@@ -31,6 +31,12 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, token string, out, diagnostic io.Writer) int {
+	if len(args) == 1 && args[0] == "check-viewer" {
+		if !merlin.CheckViewer() {
+			return 1
+		}
+		return 0
+	}
 	if len(args) == 1 && args[0] == "device-page" {
 		if dashboard.DevicePage(out) != nil {
 			return 1
