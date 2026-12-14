@@ -132,11 +132,17 @@ func collectSamples(ctx context.Context, read func(context.Context) domain.Snaps
 				return 130
 			}
 			if !ok {
-				switch lastDashboardReason {
-				case "denied":
-					fmt.Fprintln(diagnostic, "控制器拒绝读取，采样已停止。未生成仪表盘。")
-				case "process_changed":
-					fmt.Fprintln(diagnostic, "内核进程已变更，采样已停止。未生成仪表盘。")
+				if report {
+					message := "采样提前停止，未生成仪表盘。"
+					switch lastDashboardReason {
+					case "denied":
+						message = "控制器拒绝读取，采样已停止。未生成仪表盘。"
+					case "unprotected":
+						message = "无法确认控制器的认证保护，采样已停止。未生成仪表盘。"
+					case "process_changed":
+						message = "内核进程已变更，采样已停止。未生成仪表盘。"
+					}
+					fmt.Fprintln(diagnostic, message)
 				}
 				return 1
 			}
