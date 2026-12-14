@@ -12,7 +12,7 @@
 
 ## 只读命令
 
-A02 的 [命令行入口](../../cmd/routepanel/main.go) 只读取同一主机上已授权的 Mihomo v1.19.35。它不监听端口，不连接华硕远程域名，不处理 MC2 管理会话。浏览器原型仍用示例。设备接入仍需经过 [A02 实机对照](../../docs/architecture/BASELINE.md#交付门槛)。
+A02 的 [命令行入口](../../cmd/routepanel/main.go) 只直接连接同一主机上已授权的 Mihomo v1.19.35。它不监听端口，不连接华硕远程域名，不处理 MC2 管理会话。华硕设备读数走[独立的可见页面采样](#华硕网络地图)。Figma 原型仍用示例。[实机交付门槛](../../docs/architecture/BASELINE.md#交付门槛)保持不变。
 
 ```sh
 go run ./cmd/routepanel --help
@@ -52,3 +52,43 @@ go run ./cmd/routepanel snapshot -port 9090 -samples 2
 2026-12-14 UTC 对照 [官方 API](https://wiki.metacubex.one/api/) 和 [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35) 的 [认证与流量响应](https://github.com/MetaCubeX/mihomo/blob/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0/hub/route/server.go)、[统计窗口](https://github.com/MetaCubeX/mihomo/blob/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0/tunnel/statistic/manager.go)、[组列表](https://github.com/MetaCubeX/mihomo/blob/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0/hub/route/groups.go)、[提供方](https://github.com/MetaCubeX/mihomo/blob/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0/hub/route/provider.go) 与 [自动优选](https://github.com/MetaCubeX/mihomo/blob/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0/adapter/outboundgroup/urltest.go)。目标内核支持的读取能力不代表 MC2 已经提供可安全接入的入口。
 
 在 macOS ARM64 的隔离测试中，只允许本机入站，使用临时配置和两个 inline 代理来源、一个含两条域名的规则集。分别用不同名称和重复名称核对每轮两次输出、未知出口和命令退出后的内核存活。CI 使用 [回环服务](adapters/mihomo/client_test.go) 和 [虚拟时间](adapters/polling/stream_test.go)，不下载内核。华硕上的鉴权、可用接口、CPU、内存和关闭页面后的实际转发均需另验。
+
+## 只读仪表盘
+
+从仓库根目录执行以下命令。输出目录仅限本人访问。新文件可直接在本地浏览器打开，无需安装 Web 服务或加载线上资源。
+
+```sh
+umask 077
+view=$(mktemp -d)
+go run ./cmd/routepanel dashboard > "$view/RoutePanel.html"
+printf '%s\n' "$view/RoutePanel.html"
+```
+
+- **打开已有采样**　点「打开采样」→「打开文件」，选择下节的华硕 JSONL 或上文的 `snapshot` 输出。单个文件最多 8 MiB、30 帧且只能有一种来源。不会同时展示两个设备或两次采样的状态。「返回原页」恢复初始视图。遇到坏文件保留上次打开的内容。
+- **跟随采样**　支持文件选择句柄的浏览器会显示「跟随文件更新」。选择正在写入的同一份 JSONL，每两秒读取一次完整行。隐藏页面暂停，恢复后重新读取，超过 6 秒或本机时间倒退标记过期。「停止跟随」停止读取，保留快照。文件读取与外部采样进程相互独立。浏览器不支持时可等命令结束再打开文件。
+- **查看图表**　点「明细」查看每帧时间和速率，也可在图表聚焦后用方向键查看。零是观测值，横线是没有读数。最多展示最近 60 秒内的 30 帧，断线、计数回退和重启分隔窗口。小于 0.01 的正值单独标出。所有时间按查看者的本地时区显示。
+- **内核快照**　只在具备上文控制器权限的本机执行 `go run ./cmd/routepanel dashboard -port 9090 -samples 3 > "$view/kernel.html"`，读取同一观测用例的最后状态与有效窗口。也可将 `snapshot` 标准输出保存到新的 JSONL。速率用十进制 Mbps，累计字节与规则条目数保留精度。组内选择是该次读取的来源或下一层组，实际连接出口保持未知。
+- **边界**　页面禁止联网，不写浏览器持久存储。私有文件包含时间和汇总数值，仍需妥善保管。文件格式检查无法证明原始设备身份。内联脚本的 CSP 摘要随生成内容计算，不能代替对文件来源的信任。
+
+### 华硕网络地图
+
+[Mac 采样脚本](../../scripts/dev/asus-map.cjs) 只适用于已经授权的 Orca 远程标签页。先在该页自行登录，停在「网络地图」并等待读数稳定。Mac 的 `ROUTEPANEL_ASUS_HOST` 设为已核实的主机名，不含协议、路径、凭据和端口。默认只选当前标签页一次，可用 `ROUTEPANEL_ASUS_PAGE` 指定已有页面 ID。脚本使用 Orca 的绝对可执行路径，不扫描其他标签页。
+
+```sh
+umask 077
+capture=$(mktemp -d)
+printf '%s\n' "$capture/map.jsonl"
+node scripts/dev/asus-map.cjs > "$capture/map.jsonl"
+```
+
+- 限 HTTPS、指定主机与 `/index.asp`，每轮核对 Orca 返回的页面和地址。仅读取同源状态框内可见的型号、固件、CPU、RAM、接收与发送。页面不匹配、无法读取必要字段时停止。不自动导航、登录、调用插件或提交操作。每次最多 30 次，可在终端按 Ctrl+C 提前结束。
+- 支持后台型号 `RT-AX82U`、固件 `3004.388.10_2`。按页面的 KB/s 原样显示设备速率，含管理流量，其他单位留空。取数时间是 Mac 读取页面的时刻，页面自身数据可能滞后。设备字段不补全内核、节点或终端有效性。
+- **独立核对报告**　要把已有的多次观察合成单个 HTML，使用 `go run ./cmd/routepanel dashboard -asus < report.json > "$capture/comparison.html"`。这是另一种输入，接收最多 64 KiB 的单个 [deviceReport](adapters/dashboard/router.go)。`samples` 为 60 秒内递增的设备读数，`at` 为 Unix 毫秒。选填的 `plugin` 是两次 MC2 观察及第二次的运行状态，`terminal` 是带时间的用户反馈。缺一项即不显示该项。不要提交真实报告、浏览器截图、配置或密钥。
+
+### 实机对照范围
+
+2026-12-14 UTC，使用现有远程入口。华硕后台版本与 A02 指定的内核版本一致。离开 MC2 页面后，网络地图的设备读数仍有变化，两次 MC2 查看时主进程均正常，启动时间相同，守护进程显示未运行。接入设备的用户反馈国内、海外网站都能访问。未运行主动检测，未证明全程无丢包、实际代理出口或终端隐私。设备读数、插件状态和用户反馈各有独立时间。
+
+核对[原版安装包](../../docs/references/PRIMARY.md)后，跳过会写临时文件的详细状态和在链接中传递控制密钥的跨源面板。未把控制密钥交给浏览器或把适配器暴露到网络。设备本机 API 鉴权、内核流量逐项对照、资源开销和转发影响仍待验证。未部署到路由器。
+
+[桌面总览](https://www.figma.com/design/nELfoiFKIoc7X8sO98kBVR/RoutePanel?node-id=5-2)与[手机总览](https://www.figma.com/design/nELfoiFKIoc7X8sO98kBVR/RoutePanel?node-id=22-149)提供布局、图标和[令牌](../../docs/design/tokens.json)。只读阶段以核对记录、设备资源和明确的来源替代未观测到的默认出口、切换事件、计费量及写操作。手机保留曲线和可展开明细。

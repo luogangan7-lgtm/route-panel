@@ -2,7 +2,9 @@
 
 管理多条订阅，用订阅池分流，在真实路径上测带宽。面向 ASUS RT-AX82U V2 的中文管理界面。
 
-**A02 已有可执行的 [Mihomo 只读适配器](internal/telemetry/CONTRACT.md#只读命令)。** Figma 使用演示数据。尚未接入华硕管理会话、发布安装包或向设备写入。
+**A02 已有[只读仪表盘](internal/telemetry/CONTRACT.md#只读仪表盘)。** 本地打开华硕网络地图或 [Mihomo 采样](internal/telemetry/CONTRACT.md#只读命令)，核对流量、来源和时间。没有向路由器安装服务。下方 Figma 原型使用示例数据。
+
+在仓库根目录运行 `go run ./cmd/routepanel dashboard > /路径/新文件.html`，双击生成的网页，点「打开采样」。使用新的私有文件，别覆盖已有快照。Mac 上可[从已登录的网络地图采样](internal/telemetry/CONTRACT.md#华硕网络地图)。
 
 [总体架构与约束](docs/architecture/BASELINE.md) · [桌面交互](https://www.figma.com/proto/nELfoiFKIoc7X8sO98kBVR/RoutePanel?node-id=5-2&starting-point-node-id=5%3A2&scaling=scale-down&content-scaling=fixed) · [手机交互](https://www.figma.com/proto/nELfoiFKIoc7X8sO98kBVR/RoutePanel?node-id=22-149&starting-point-node-id=22%3A149&scaling=scale-down&content-scaling=fixed) · [Figma 设计源文件](https://www.figma.com/design/nELfoiFKIoc7X8sO98kBVR/RoutePanel)
 
@@ -19,6 +21,6 @@
 ## 开发入口
 
 - [项目决策](docs/adr/0001-control-plane.md) · [一手依据](docs/references/PRIMARY.md) · [开发规范](docs/engineering/DEVELOPMENT.md)
-- 在仓库根目录执行 `scripts/dev/verify`。使用 Go 1.26，零第三方模块。覆盖架构约束、领域样例、只读采集和导出交互关系。
+- 在仓库根目录执行 `scripts/dev/verify`。使用 Go 1.26 和 Node.js 22 或 24 的标准库。覆盖架构约束、领域样例、只读采集、仪表盘数据和导出交互关系。
 - `go run ./cmd/routepanel --help` 查看用法。`go test -count=1 ./internal/telemetry/... ./cmd/routepanel` 只用本机合成数据，无需设备或真实凭据。
-- 实机只读对照仍需单独确认。能力与资源要求见[交付门槛](docs/architecture/BASELINE.md#交付门槛)。
+- [设备对照的范围](internal/telemetry/CONTRACT.md#实机对照范围) · [交付门槛](docs/architecture/BASELINE.md#交付门槛)。实机内核接入与部署尚未验证。

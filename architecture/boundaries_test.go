@@ -158,10 +158,15 @@ func TestArchitecture(t *testing.T) {
 		case ".sql", ".sqlite", ".sqlite3", ".db":
 			t.Errorf("HEX-WRITER: no storage owner declared for %s", n)
 		default:
+			if path.Dir(n) == "internal/telemetry/adapters/dashboard" && slices.Contains([]string{
+				"index.html", "dashboard.css", "readings.js", "dashboard.js", "readings.test.cjs",
+			}, path.Base(n)) {
+				return nil
+			}
 			if strings.HasPrefix(n, "docs/") && slices.Contains([]string{".md", ".json", ".png"}, path.Ext(n)) {
 				return nil
 			}
-			if slices.Contains([]string{"README.md", "AGENTS.md", ".gitignore", "go.mod", "scripts/dev/verify", ".github/workflows/verify.yml"}, n) {
+			if slices.Contains([]string{"README.md", "AGENTS.md", ".gitignore", "go.mod", "scripts/dev/verify", "scripts/dev/asus-map.cjs", ".github/workflows/verify.yml"}, n) {
 				return nil
 			}
 			if p := strings.Split(n, "/"); len(p) == 3 && p[0] == "internal" && slices.Contains(contexts, p[1]) && p[2] == "CONTRACT.md" {
