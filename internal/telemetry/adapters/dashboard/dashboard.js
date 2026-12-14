@@ -161,7 +161,8 @@ function render() {
   set("down",displayRate(v.last.down));
   set("up",displayRate(v.last.up));
   set("origin",device ? "华硕网络地图" : "仅内核统计");
-  set("sampleTime",v.at ? "流量采样于 " + local(v.at,true) : "尚未采样");
+  set("sampleTime",device ? "采样端读取网络地图于 " + local(v.at,true) + "，设备读数可能滞后。" :
+    v.at ? "流量采样于 " + local(v.at,true) : "尚未采样");
   el("back").hidden = onRouter || current === original;
   el("stop").hidden = !handle;
   el("choose").hidden = !!handle;
@@ -299,7 +300,7 @@ function inspectKernel(v) {
     note("配置内节点由当前配置直接定义，无法据此判断原始订阅。");
   }
   body.append(node("h3","节点来源"));
-  detail(v.providers?.length ? v.providers.map((n,i)=>["来源 "+(i+1),n+" 个节点"]) :
+  detail(v.providers?.length ? v.providers.map((n,i)=>["来源 "+(i+1),n === null ? "未知" : n+" 个节点"]) :
     [["来源数量",v.providers ? "0" : "未知"]]);
   body.append(node("h3","策略组"));
   detail(v.groups?.length ? v.groups.map((g,i)=>["组 "+(i+1)+"　"+g.kind,g.members+" 个成员　/　"+g.choice]) :
@@ -315,10 +316,10 @@ function showPanel(name,refresh=false) {
   body.replaceChildren();
   if (name==="open") {
     set("panelTitle","打开本地采样");
-    note("选择华硕网络地图或 RoutePanel snapshot 生成的 JSONL 文件。最多 30 个读数、8 MiB。文件只在此页读取。");
+    note("选择华硕网络地图或 RoutePanel snapshot 生成的 JSONL 文件。每轮采样请新建文件，每个文件最多 30 行、8 MiB。文件只在此页读取。");
     note("只接受脱敏采样。请勿选择订阅、管理备份或原始配置。");
     el("follow").hidden = typeof window.showOpenFilePicker!=="function";
-    if (!el("follow").hidden) note("跟随模式每 2 秒读取所选文件。离开页面时暂停，停止跟随后保留最后一帧。");
+    if (!el("follow").hidden) note("跟随模式每 2 秒读取已换行的完整记录。离开页面时暂停，停止跟随后保留最后一帧。");
   } else if (name==="details") {
     set("panelTitle",d ? "设备详情" : (onRouter || v.active!==undefined) ? "连接与来源" : "策略与来源");
     if (d) inspectDevice(d);
@@ -386,9 +387,11 @@ function stopFollowing() {
   clearTimeout(timer);
   handle=null;
 }
-function fail() {
+function fail(error) {
+  const prefix = handle ? "跟随已停止。" : "";
   stopFollowing();
-  notice("未能读取采样。请检查文件格式、大小和读取权限。页面保留上次成功打开的内容。");
+  const reason = error === sampleLimitError ? sampleLimitError.message : "未能读取采样。请检查文件格式、大小和读取权限，修复后重新选择文件。";
+  notice(prefix + reason + "页面保留上次成功打开的内容。");
   render();
 }
 
@@ -400,8 +403,8 @@ async function poll(id) {
     current=next;
     render();
     timer=setTimeout(()=>poll(id),2000);
-  } catch {
-    if (id===generation) fail();
+  } catch (error) {
+    if (id===generation) fail(error);
   }
 }
 
@@ -422,9 +425,9 @@ el("file").onchange=async e=>{
     current=next;
     notice();
     render();
-  } catch {
+  } catch (error) {
     if (id===generation && panel.open) {
-      fail();
+      fail(error);
       panel.close();
     }
   } finally {

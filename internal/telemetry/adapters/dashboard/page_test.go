@@ -15,6 +15,8 @@ func TestDeviceEvidence(t *testing.T) {
 		old, change string
 	}{
 		{"", ""},
+		{`"rx":0`, `"rx":null`},
+		{`"tx":7.25`, `"tx":null`},
 		{`"tx":7.25`, `"tx":-1`},
 		{`"rx":0,`, ""},
 		{`"guard":false`, `"guard":null`},

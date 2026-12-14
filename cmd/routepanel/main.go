@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/dashboard"
+	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/merlin"
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/mihomo"
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/polling"
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
@@ -20,7 +21,9 @@ import (
 
 const usage = `用法  routepanel snapshot -port <本机控制器端口> [-samples 1..30] [-active]
       routepanel dashboard [-port <本机控制器端口> [-samples 1..30] [-active] | -asus]
-只读取 127.0.0.1，通过 ROUTEPANEL_MIHOMO_TOKEN 环境变量提供认证。
+      routepanel snapshot|dashboard -mc2 -active [-samples 1..30]
+-port 只读取 127.0.0.1。-mc2 仅用于已授权的 Linux 本机前台采集，须指定内核进程与本机地址。
+认证通过 ROUTEPANEL_MIHOMO_TOKEN 环境变量提供。每轮请新建一个私有文件。
 -active 只统计内核当前连接的实际节点、来源与数量，不发起外部探测。
 dashboard 向标准输出写入独立 HTML。无参数时在浏览器打开采样文件，-asus 从标准输入读取脱敏的华硕观测摘要。`
 
@@ -50,7 +53,7 @@ func run(ctx context.Context, args []string, token string, out, diagnostic io.Wr
 		}
 		return 0
 	}
-	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+	if len(args) == 1 && help(args[0]) || len(args) == 2 && (args[0] == "snapshot" || args[0] == "dashboard") && help(args[1]) {
 		fmt.Fprintln(out, usage)
 		return 0
 	}
@@ -72,23 +75,44 @@ func run(ctx context.Context, args []string, token string, out, diagnostic io.Wr
 	flags := flag.NewFlagSet("snapshot", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	port := flags.Int("port", 0, "")
+	mc2 := flags.Bool("mc2", false, "")
 	active := flags.Bool("active", false, "")
 	samples := flags.Int("samples", 1, "")
 	if len(args) == 0 || (!report && args[0] != "snapshot") || flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *samples < 1 || *samples > 30 {
 		fmt.Fprintln(diagnostic, usage)
 		return 2
 	}
-	client, err := mihomo.New(*port, token)
-	if err != nil {
-		fmt.Fprintln(diagnostic, usage)
-		return 2
-	}
 	if ctx.Err() != nil {
 		return 130
 	}
-	read := client.Read
-	if *active {
-		read = client.ReadActive
+	var read func(context.Context) domain.Snapshot
+	if *mc2 {
+		hasPort := false
+		flags.Visit(func(f *flag.Flag) {
+			if f.Name == "port" {
+				hasPort = true
+			}
+		})
+		if hasPort || !*active {
+			fmt.Fprintln(diagnostic, usage)
+			return 2
+		}
+		var err error
+		read, err = merlin.LocalCollector(token)
+		if err != nil {
+			fmt.Fprintln(diagnostic, "无法确认本机 MC2 的进程、控制器或授权参数。")
+			return 2
+		}
+	} else {
+		client, err := mihomo.New(*port, token)
+		if err != nil {
+			fmt.Fprintln(diagnostic, usage)
+			return 2
+		}
+		read = client.Read
+		if *active {
+			read = client.ReadActive
+		}
 	}
 	frames, stop := polling.New(read).Subscribe()
 	defer stop()
@@ -105,17 +129,39 @@ func run(ctx context.Context, args []string, token string, out, diagnostic io.Wr
 			if !ok {
 				return 1
 			}
+			var err error
 			if report {
-				if i == *samples-1 && dashboard.Kernel(out, f) != nil {
-					return 1
+				if i == *samples-1 {
+					err = dashboard.Kernel(out, f)
 				}
-			} else if err := encoder.Encode(f); err != nil {
+			} else {
+				err = encoder.Encode(f)
+			}
+			if ctx.Err() != nil {
+				return 130
+			}
+			if err != nil {
 				return 1
 			}
-			if *active && (f.Active == nil || f.Active.State != domain.Observed) || f.Controller.State != domain.Observed || f.Mode.State != domain.Observed || f.Groups.State != domain.Observed || f.Providers.State != domain.Observed || f.Rules.State != domain.Observed || f.Traffic.State != domain.Observed {
+			if !complete(f.Snapshot, *active) {
 				code = 1
 			}
 		}
 	}
 	return code
+}
+
+func help(arg string) bool { return arg == "-h" || arg == "--help" }
+
+func complete(s domain.Snapshot, active bool) bool {
+	if s.Controller.State != domain.Observed || s.Mode.State != domain.Observed || s.Groups.State != domain.Observed ||
+		s.Providers.State != domain.Observed || s.Rules.State != domain.Observed || s.Traffic.State != domain.Observed {
+		return false
+	}
+	for _, p := range *s.Providers.Value {
+		if p.Nodes == nil {
+			return false
+		}
+	}
+	return !active || s.Active != nil && s.Active.State == domain.Observed
 }

@@ -33,7 +33,7 @@ func TestOversizeSummaryRetainsRate(t *testing.T) {
 					case "groups":
 						groups = append(groups, domain.Group{ID: id, Kind: "Selector", Members: 1})
 					case "providers":
-						providers = append(providers, domain.Provider{ID: id, Nodes: 1})
+						providers = append(providers, domain.Provider{ID: id, Nodes: new(1)})
 					}
 				}
 				active := domain.Known(domain.Activity{Total: len(nodes), Nodes: nodes})

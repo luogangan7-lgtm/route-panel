@@ -48,9 +48,13 @@ func (c *Client) providers(data proxyReply) (domain.Reading[[]domain.Provider], 
 	}
 	out := make([]domain.Provider, 0, len(data.Providers))
 	owners := make(map[string]string)
+	complete := true
 	for name, p := range data.Providers {
-		if name == "" || p.Type != "Proxy" || p.Proxies == nil {
+		if name == "" || p.Type != "Proxy" {
 			return missing[[]domain.Provider]("invalid"), nil
+		}
+		if p.Proxies == nil {
+			complete = false
 		}
 		id := ""
 		switch p.VehicleType {
@@ -60,8 +64,15 @@ func (c *Client) providers(data proxyReply) (domain.Reading[[]domain.Provider], 
 				return missing[[]domain.Provider]("invalid"), nil
 			}
 			id = c.id("provider", name)
-			out = append(out, domain.Provider{ID: id, Nodes: len(p.Proxies)})
+			provider := domain.Provider{ID: id}
+			if p.Proxies != nil {
+				provider.Nodes = new(len(p.Proxies))
+			}
+			out = append(out, provider)
 		default:
+			if p.Proxies == nil {
+				return missing[[]domain.Provider]("invalid"), nil
+			}
 			return missing[[]domain.Provider]("unsupported"), nil
 		}
 		for _, node := range p.Proxies {
@@ -73,6 +84,12 @@ func (c *Client) providers(data proxyReply) (domain.Reading[[]domain.Provider], 
 			} else {
 				owners[node.Name] = id
 			}
+		}
+	}
+	if !complete {
+		// A missing list may repeat any visible node name, including a group's name.
+		for name := range owners {
+			owners[name] = ""
 		}
 	}
 	slices.SortFunc(out, func(a, b domain.Provider) int { return cmp.Compare(a.ID, b.ID) })

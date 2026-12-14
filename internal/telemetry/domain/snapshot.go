@@ -43,7 +43,7 @@ type Usage struct {
 
 type Provider struct {
 	ID    string `json:"id"`
-	Nodes int    `json:"reportedNodes"`
+	Nodes *int   `json:"reportedNodes"`
 }
 
 type Group struct {

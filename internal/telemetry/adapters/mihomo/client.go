@@ -60,13 +60,23 @@ func (c *Client) Read(parent context.Context) (s domain.Snapshot) {
 	return c.read(parent, false)
 }
 
+func ProcessChanged() domain.Snapshot {
+	s := empty("process_changed")
+	s.AtMS = time.Now().UnixMilli()
+	return s
+}
+
 // ReadActive is opt-in. An ordinary snapshot never requests connection metadata.
 func (c *Client) ReadActive(parent context.Context) domain.Snapshot {
 	return c.read(parent, true)
 }
 
 func (c *Client) read(parent context.Context, active bool) (s domain.Snapshot) {
-	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
+	budget := 4 * time.Second
+	if active {
+		budget = 2 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	defer func() { s.AtMS = time.Now().UnixMilli() }()
 	session, why := c.connect(ctx)
@@ -75,8 +85,101 @@ func (c *Client) read(parent context.Context, active bool) (s domain.Snapshot) {
 	}
 	defer session.close()
 
-	s = empty("not_observed")
+	if !active {
+		s = session.inspect(false)
+		if s.Controller.Reason != "" {
+			return s
+		}
+		if session.clipped {
+			s.Traffic = c.liveTraffic(ctx)
+		} else {
+			s.Traffic = session.traffic()
+		}
+	} else {
+		// /traffic never terminates. Its first line and the connection snapshot
+		// share a deadline but never wait for each other on the same socket.
+		rates := make(chan domain.Reading[domain.Traffic], 1)
+		go func() {
+			r := c.liveTraffic(ctx)
+			if rejected(r.Reason) {
+				cancel()
+			}
+			rates <- r
+		}()
+		s = session.inspect(true)
+		if s.Controller.Reason != "" {
+			cancel()
+		}
+		s.Traffic = <-rates
+		if s.Controller.Reason != "" {
+			return empty(s.Controller.Reason)
+		}
+	}
+	if rejected(s.Traffic.Reason) {
+		return empty(s.Traffic.Reason)
+	}
+	return s
+}
+
+func rejected(why string) bool {
+	return why == "denied" || why == "unprotected" || why == "unsupported"
+}
+
+func (c *Client) liveTraffic(ctx context.Context) domain.Reading[domain.Traffic] {
+	session, why := c.connect(ctx)
+	if why != "" {
+		return missing[domain.Traffic](why)
+	}
+	defer session.close()
+	return session.traffic()
+}
+
+func (x *exchange) traffic() domain.Reading[domain.Traffic] {
+	var t trafficReply
+	if why := x.get("/traffic", true, 1024, &t); why != "" {
+		return missing[domain.Traffic](why)
+	}
+	return t.reading()
+}
+
+func (x *exchange) inventory(s *domain.Snapshot) (proxyReply, map[string]string) {
+	var p proxyReply
+	if why := x.get("/providers/proxies", true, 512<<10, &p); why != "" {
+		s.Providers = missing[[]domain.Provider](why)
+		return proxyReply{}, nil
+	}
+	var owners map[string]string
+	s.Providers, owners = x.client.providers(p)
+	if s.Providers.State != domain.Observed {
+		return proxyReply{}, nil
+	}
+	return p, owners
+}
+
+func (session *exchange) inspect(active bool) domain.Snapshot {
+	c := session.client
+	s := empty("not_observed")
 	s.Controller = domain.Known("v1.19.35")
+	var owners map[string]string
+	if active {
+		rows, why := session.connections()
+		if why == "denied" {
+			return empty(why)
+		}
+		var providers proxyReply
+		providers, owners = session.inventory(&s)
+		if s.Providers.Reason == "denied" {
+			return empty("denied")
+		}
+		a := missing[domain.Activity](why)
+		if why == "" {
+			a = domain.Known(c.countExits(rows, providers))
+			if len(a.Value.Nodes) > 0 {
+				s.EffectiveExit = domain.Observed
+			}
+		}
+		s.Active = &a
+	}
 	var config struct{ Mode string }
 	if why := session.get("/configs", true, 64<<10, &config); why != "" {
 		if why == "denied" {
@@ -97,16 +200,11 @@ func (c *Client) read(parent context.Context, active bool) (s domain.Snapshot) {
 	if groupErr == "denied" {
 		return empty(groupErr)
 	}
-	var providers proxyReply
-	providerErr := session.get("/providers/proxies", true, 512<<10, &providers)
-	if providerErr == "denied" {
-		return empty(providerErr)
-	}
-	var owners map[string]string
-	if providerErr == "" {
-		s.Providers, owners = c.providers(providers)
-	} else {
-		s.Providers = missing[[]domain.Provider](providerErr)
+	if !active {
+		_, owners = session.inventory(&s)
+		if s.Providers.Reason == "denied" {
+			return empty("denied")
+		}
 	}
 	if groupErr == "" {
 		s.Groups = c.groups(groups, owners)
@@ -124,27 +222,6 @@ func (c *Client) read(parent context.Context, active bool) (s domain.Snapshot) {
 		s.Rules = rules.stats()
 	}
 
-	var traffic trafficReply
-	if why := session.get("/traffic", true, 1024, &traffic); why != "" {
-		if why == "denied" {
-			return empty(why)
-		}
-		s.Traffic = missing[domain.Traffic](why)
-	} else {
-		s.Traffic = traffic.reading()
-	}
-	if active {
-		// /traffic is an unbounded stream. Fetch the potentially large connection
-		// snapshot separately so a size limit cannot erase a valid rate.
-		a := c.activity(ctx, providers, s.Providers.State == domain.Observed)
-		if a.Reason == "denied" || a.Reason == "unprotected" || a.Reason == "unsupported" {
-			return empty(a.Reason)
-		}
-		s.Active = &a
-		if a.Value != nil && len(a.Value.Nodes) > 0 {
-			s.EffectiveExit = domain.Observed
-		}
-	}
 	return s
 }
 
@@ -208,15 +285,19 @@ func transportReason(ctx context.Context) string {
 }
 
 type exchange struct {
-	stop   func() bool
-	ctx    context.Context
-	conn   net.Conn
-	client *Client
-	wire   io.LimitedReader
-	reader *bufio.Reader
+	stop    func() bool
+	ctx     context.Context
+	conn    net.Conn
+	client  *Client
+	wire    io.LimitedReader
+	reader  *bufio.Reader
+	clipped bool
 }
 
 func (x *exchange) get(path string, auth bool, limit int, dst any) string {
+	if x.clipped {
+		return "disconnected"
+	}
 	req, err := http.NewRequestWithContext(x.ctx, http.MethodGet, "http://"+x.client.addr+path, nil)
 	if err != nil {
 		return "invalid"
@@ -232,6 +313,7 @@ func (x *exchange) get(path string, auth bool, limit int, dst any) string {
 	if err != nil {
 		x.conn.Close()
 		if x.wire.N == 0 {
+			x.clipped = true
 			return "too_large"
 		}
 		return transportReason(x.ctx)
@@ -242,7 +324,9 @@ func (x *exchange) get(path string, auth bool, limit int, dst any) string {
 		if resp.Close || path == "/traffic" {
 			x.conn.Close()
 		}
-		if resp.Body.Close() != nil || x.wire.N == 0 || x.reader.Buffered() != 0 {
+		err := resp.Body.Close()
+		x.clipped = x.wire.N == 0
+		if err != nil || x.clipped || x.reader.Buffered() != 0 {
 			x.conn.Close()
 		}
 	}()

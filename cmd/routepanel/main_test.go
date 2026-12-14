@@ -7,12 +7,40 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 )
+
+func TestLocalCollectorRequiresExplicitScope(t *testing.T) {
+	t.Setenv("ROUTEPANEL_MC2_PID", "")
+	for _, args := range [][]string{
+		{"snapshot", "-mc2"}, {"dashboard", "-mc2"}, {"snapshot", "-mc2", "-active"},
+		{"snapshot", "-active", "-port", "1", "-mc2"}, {"dashboard", "-mc2", "-port", "1", "-active"},
+		{"device", "-mc2", "-active"},
+	} {
+		var out, diag bytes.Buffer
+		if run(t.Context(), args, "test-only", &out, &diag) != 2 || out.Len() != 0 || strings.Contains(diag.String(), "test-only") {
+			t.Fatal("implicit or ambiguous controller", args)
+		}
+	}
+	for _, args := range [][]string{{"snapshot", "--help"}, {"dashboard", "-h"}} {
+		var out bytes.Buffer
+		if run(t.Context(), args, "", &out, io.Discard) != 0 || !strings.Contains(out.String(), "-mc2") {
+			t.Fatal("missing foreground collector help")
+		}
+	}
+}
+
+type cancelOnWrite struct{ cancel context.CancelFunc }
+
+func (w cancelOnWrite) Write(p []byte) (int, error) {
+	w.cancel()
+	return len(p), nil
+}
 
 func TestNoImplicitEndpointOrSecretOnCommandLine(t *testing.T) {
 	for _, args := range [][]string{
@@ -42,10 +70,10 @@ func TestNoImplicitEndpointOrSecretOnCommandLine(t *testing.T) {
 
 func TestSnapshotCommand(t *testing.T) {
 	for _, tc := range []struct {
-		mode string
-		exit int
-	}{{"rule", 0}, {"unknown-device-value", 1}} {
-		t.Run(tc.mode, func(t *testing.T) {
+		mode, inventory string
+		exit            int
+	}{{"rule", "[]", 0}, {"rule", "null", 1}, {"unknown-device-value", "[]", 1}} {
+		t.Run(tc.mode+"/"+tc.inventory, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.Header.Get("Authorization") == "" {
@@ -60,7 +88,9 @@ func TestSnapshotCommand(t *testing.T) {
 					fmt.Fprint(w, `{"proxies":[]}`)
 				case "/configs":
 					fmt.Fprintf(w, `{"mode":%q}`, tc.mode)
-				case "/providers/proxies", "/providers/rules":
+				case "/providers/proxies":
+					fmt.Fprintf(w, `{"providers":{"p":{"name":"p","type":"Proxy","vehicleType":"Inline","proxies":%s}}}`, tc.inventory)
+				case "/providers/rules":
 					fmt.Fprint(w, `{"providers":{}}`)
 				case "/traffic":
 					fmt.Fprintln(w, `{"up":0,"down":0,"upTotal":0,"downTotal":0}`)
@@ -79,6 +109,9 @@ func TestSnapshotCommand(t *testing.T) {
 			if strings.Contains(out.String(), "fixture-value") || strings.Contains(out.String(), "unknown-device-value") || !strings.Contains(out.String(), `"terminalPrivacy":"unknown"`) || !strings.Contains(out.String(), `"downloadBytesPerSecond":"0"`) {
 				t.Fatal("incorrect or unsafe projection")
 			}
+			if (tc.inventory == "null") != strings.Contains(out.String(), `"reportedNodes":null`) {
+				t.Fatal("unknown inventory and zero conflated")
+			}
 			out.Reset()
 			code = run(t.Context(), []string{"dashboard", "-port", u.Port()}, "fixture-value", &out, &diagnostic)
 			if code != tc.exit || diagnostic.Len() != 0 || !strings.HasPrefix(out.String(), "<!doctype html>") ||
@@ -87,6 +120,21 @@ func TestSnapshotCommand(t *testing.T) {
 				t.Fatal("dashboard did not use the sanitized observation", code)
 			}
 		})
+	}
+}
+
+func TestCancelWhileWaitingForResponse(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	var out bytes.Buffer
+	if code := run(ctx, []string{"snapshot", "-port", u.Port()}, "test-only", &out, io.Discard); code != 130 || out.Len() != 0 {
+		t.Fatal("cancellation while awaiting controller", code)
 	}
 }
 
@@ -132,6 +180,12 @@ func TestActiveOptIn(t *testing.T) {
 	}
 	port := addr.Port()
 	for _, cmd := range []string{"snapshot", "dashboard"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		code := run(ctx, []string{cmd, "-active", "-port", port}, "test-only", cancelOnWrite{cancel}, io.Discard)
+		cancel()
+		if code != 130 {
+			t.Fatal("cancellation during final write lost", cmd, code)
+		}
 		out.Reset()
 		if code := run(t.Context(), []string{cmd, "-active", "-port", port}, "test-only", &out, &diagnostic); code != 0 || !strings.Contains(out.String(), `"activeExits":{"state":"observed","value":{"total":0`) {
 			t.Fatal(cmd, code)

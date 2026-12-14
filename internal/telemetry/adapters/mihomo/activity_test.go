@@ -1,12 +1,14 @@
 package mihomo
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
@@ -16,6 +18,124 @@ const activeInventory = `{"providers":{
  "src-b":{"name":"src-b","type":"Proxy","vehicleType":"Inline","proxies":[{"name":"private-node","provider-name":"src-b","type":"Http"}]},
  "default":{"name":"default","type":"Proxy","vehicleType":"Compatible","proxies":[{"name":"DIRECT","type":"Direct"},{"name":"private-static","type":"Trojan"},{"name":"private-pool","type":"Selector"}]},
  "pool":{"type":"Proxy","vehicleType":"Compatible","proxies":[{"name":"private-static","type":"Trojan"}]}}}`
+
+const activeRow = `{"connections":[{"chains":["private-node","private-pool"],"providerChains":["src-a",""]}]}`
+
+func activeFixture(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	switch r.URL.Path {
+	case "/connections":
+		fmt.Fprint(w, activeRow)
+	case "/providers/proxies":
+		fmt.Fprint(w, activeInventory)
+	default:
+		fixture(w, r)
+	}
+}
+
+func TestActiveIndependentReadings(t *testing.T) {
+	for _, tc := range []struct {
+		blocked                 string
+		rate, count, identified bool
+	}{
+		{"/configs", true, true, true},
+		{"/group", true, true, true},
+		{"/providers/rules", true, true, true},
+		{"/providers/proxies", true, true, false},
+		{"/traffic", false, true, true},
+		{"/connections", true, false, false},
+	} {
+		t.Run(tc.blocked, func(t *testing.T) {
+			t.Parallel()
+			var blocked atomic.Bool
+			c := local(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == tc.blocked {
+					blocked.Store(true)
+					<-r.Context().Done()
+					return
+				}
+				activeFixture(w, r)
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			s := c.ReadActive(ctx)
+			if !blocked.Load() || (s.Traffic.Value != nil) != tc.rate ||
+				(s.Active != nil && s.Active.Value != nil) != tc.count ||
+				(s.EffectiveExit == domain.Observed) != tc.identified {
+				t.Fatalf("blocked %s: traffic=%v activity=%v effective=%v", tc.blocked, s.Traffic.State, s.Active, s.EffectiveExit)
+			}
+			if tc.count && (s.Active.Value.Total != 1 || tc.identified && len(s.Active.Value.Nodes) != 1 || !tc.identified && s.Active.Value.Unresolved != 1) {
+				t.Fatal(s.Active.Value)
+			}
+		})
+	}
+}
+
+func TestActiveDropsBothLanesOnDenial(t *testing.T) {
+	for _, path := range []string{"/traffic", "/connections", "/providers/proxies", "/configs", "/group", "/providers/rules"} {
+		t.Run(path, func(t *testing.T) {
+			c := local(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == path {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				activeFixture(w, r)
+			})
+			s := c.ReadActive(t.Context())
+			if s.Controller.Reason != "denied" || s.Traffic.Value != nil || s.Active != nil || s.Providers.Value != nil || s.Mode.Value != nil || s.EffectiveExit != domain.Unknown {
+				t.Fatal("partial result on revoked authorization")
+			}
+		})
+	}
+}
+
+func TestProviderChainNeedsExplicitString(t *testing.T) {
+	for _, invalid := range []string{"null", "false", "7", "{}"} {
+		t.Run(invalid, func(t *testing.T) {
+			c := local(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/connections" {
+					activeFixture(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"connections":[
+					{"chains":["private-static"],"providerChains":[""]},
+					{"chains":["DIRECT"],"providerChains":[""]},
+					{"chains":["private-static"],"providerChains":[%[1]s]},
+					{"chains":["DIRECT"],"providerChains":[%[1]s]},
+					{"chains":["private-node","private-pool"],"providerChains":["src-a",%[1]s]},
+					{"chains":["private-node",%[1]s],"providerChains":["src-a",""]}
+				]}`, invalid)
+			})
+			s := c.ReadActive(t.Context())
+			if s.Active == nil || s.Active.Value == nil {
+				t.Fatal("a bad link erased other connections")
+			}
+			a := s.Active.Value
+			if a.Total != 6 || a.Direct != 1 || a.Unresolved != 4 || len(a.Nodes) != 1 || a.Nodes[0].ProviderID != "" || a.Nodes[0].Connections != 1 {
+				t.Fatalf("misclassified connections: %+v", a)
+			}
+		})
+	}
+}
+
+func TestOversizedGroupCannotEraseActiveOrTraffic(t *testing.T) {
+	c := local(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/group" {
+			activeFixture(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, strings.Repeat(" ", 300<<10))
+	})
+	s := c.ReadActive(t.Context())
+	if s.Groups.Reason != "too_large" || s.Traffic.Value == nil || s.Traffic.Value.DownloadBPS != 123 || s.EffectiveExit != domain.Observed || s.Active == nil || s.Active.Value == nil || len(s.Active.Value.Nodes) != 1 {
+		t.Fatal("independent measurements lost after transport closed", s)
+	}
+	if s := c.Read(t.Context()); s.Groups.Reason != "too_large" || s.Traffic.Value == nil || s.Traffic.Value.DownloadBPS != 123 || s.Active != nil {
+		t.Fatal("ordinary snapshot lost its rate after transport limit", s.Traffic)
+	}
+}
 
 func TestActiveConnectionsBySource(t *testing.T) {
 	const rows = `{"connections":[

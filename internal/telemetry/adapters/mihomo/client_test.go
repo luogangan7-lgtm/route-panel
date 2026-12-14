@@ -116,7 +116,7 @@ func TestReadOnlyProjection(t *testing.T) {
 	}
 	matched := false
 	for _, p := range *s.Providers.Value {
-		if p.Nodes == 2 && p.ID == g["URLTest"].Choice.Value.ProviderID {
+		if p.Nodes != nil && *p.Nodes == 2 && p.ID == g["URLTest"].Choice.Value.ProviderID {
 			matched = true
 		}
 	}
