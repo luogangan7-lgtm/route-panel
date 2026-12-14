@@ -24,7 +24,7 @@ func installGrant(web, state string, now int64) error {
 		return err
 	}
 	anchor := filepath.Join(state, grantName)
-	_, err := grantPage(state, now, "init")
+	_, err := grantPage(state, "", now, "init")
 	if err == nil {
 		err = os.Link(anchor, filepath.Join(web, grantName))
 		if err == nil {
@@ -84,10 +84,43 @@ func validGrant(line string, now int64) bool {
 	return err == nil
 }
 
+func grantLinksMatch(web *os.Root, state string, file os.FileInfo) bool {
+	links := file.Sys().(*syscall.Stat_t).Nlink
+	if state == "" {
+		return links == 1
+	}
+	if links != 2 {
+		return false
+	}
+	dir, err := os.Lstat(state)
+	if err != nil || !PrivateDirectory(dir) {
+		return false
+	}
+	private, err := os.OpenRoot(state)
+	if err != nil {
+		return false
+	}
+	defer private.Close()
+	opened, err := private.Stat(".")
+	if err != nil || !os.SameFile(dir, opened) {
+		return false
+	}
+	publicDir, err := os.Lstat(web.Name())
+	if err != nil || !publicDir.IsDir() || os.SameFile(dir, publicDir) {
+		return false
+	}
+	anchor, err := private.Lstat(grantName)
+	if err != nil || !os.SameFile(anchor, file) {
+		return false
+	}
+	page, err := os.Lstat(filepath.Join(web.Name(), grantName))
+	return err == nil && os.SameFile(page, file)
+}
+
 // Only the protected ASP response carries the short-lived challenge. Neither
 // the prepare RPC nor the signed sample request transports it. Keep one prior
 // generation so overlapping page reads survive a five-second rotation.
-func grantPage(dir string, now int64, action string) (value string, failure error) {
+func grantPage(dir, state string, now int64, action string) (value string, failure error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return "", errViewer
@@ -124,11 +157,14 @@ func grantPage(dir string, now int64, action string) (value string, failure erro
 	}
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 ||
-		st.Sys().(*syscall.Stat_t).Nlink != 1 || int(st.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() || st.Size() > 96 {
+		int(st.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() || st.Size() > 96 || !grantLinksMatch(root, state, st) {
 		return "", errViewer
 	}
 	b, err := io.ReadAll(io.LimitReader(f, 97))
-	if err != nil || len(b) != 0 && (len(b) != 48 && len(b) != 96 || !strings.HasPrefix(string(b), "rp2.")) {
+	if err != nil || len(b) == 0 && state != "" {
+		return "", errViewer
+	}
+	if len(b) != 0 && (len(b) != 48 && len(b) != 96 || !strings.HasPrefix(string(b), "rp2.")) {
 		return "", errViewer
 	}
 	if action == "read" {
