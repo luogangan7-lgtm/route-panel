@@ -45,12 +45,55 @@ func TestRefreshRevalidation(t *testing.T) {
 	if err != nil || changed || next.Candidate() != c.Candidate() || next.IfNoneMatch(s) != `"v2"` || c.IfNoneMatch(s) != `"v1"` {
 		t.Fatal("identical 200 failed to rotate just the validator", err)
 	}
+	assertRejected(t, s, `"v2"`, next, response("other.example\n", `"v1"`))
 	raw := []byte("first.example\n")
 	r := text.Response{StatusCode: 200, Body: bytes.NewReader(raw)}
 	next, changed, err = text.Refresh(s, next.IfNoneMatch(s), next, r)
 	clear(raw)
 	if err != nil || !changed || next.Candidate().Content() != "first.example\n" || next.IfNoneMatch(s) != "" {
 		t.Fatal("new raw bytes without an ETag must replace candidate and clear old condition", err)
+	}
+}
+
+func TestRefreshValidatorHistory(t *testing.T) {
+	for name, tag := range map[string]string{"rotation": `"v2"`, "untagged": ""} {
+		t.Run(name, func(t *testing.T) {
+			s, start := seed(t, "")
+			current, _, err := text.Refresh(s, start.IfNoneMatch(s), start, response("second.example\n", tag))
+			if err != nil || current.IfNoneMatch(s) != tag {
+				t.Fatal("rotation failed", err)
+			}
+			assertRejected(t, s, tag, current, response("second.example\n", `"v1"`))
+			assertRejected(t, s, "", current.Expire(), response("third.example\n", `"v1"`))
+			back, changed, err := text.Refresh(s, tag, current, response(original, `"v1"`))
+			if err != nil || !changed || back.IfNoneMatch(s) != `"v1"` {
+				t.Fatal("original bytes must remain valid", err)
+			}
+			assertRejected(t, s, `"v1"`, back, response("third.example\n", `"v1"`))
+			if _, _, err := text.Refresh(s, "", start, response(original, `"v2"`)); err != nil {
+				t.Fatal("refresh modified an earlier snapshot", err)
+			}
+		})
+	}
+}
+
+func TestRefreshValidatorLimit(t *testing.T) {
+	s, current := seed(t, "")
+	for i := 2; i <= 1024; i++ {
+		var err error
+		current, _, err = text.Refresh(s, "", current, response(original, fmt.Sprintf(`"v%d"`, i)))
+		if err != nil {
+			t.Fatal("premature limit", i, err)
+		}
+	}
+	assertRejected(t, s, "", current, response(original, `"extra"`))
+	assertRejected(t, s, "", current, response("other.example\n", `"v1"`))
+	if _, _, err := text.Refresh(s, "", current, response(original, `"v1"`)); err != nil {
+		t.Fatal("known tag refused at the limit", err)
+	}
+	s.Revision++
+	if _, changed, err := text.Refresh(s, "", current, response("other.example\n", `"v1"`)); err != nil || !changed {
+		t.Fatal("new revision inherited old bindings", err)
 	}
 }
 

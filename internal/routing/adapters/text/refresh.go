@@ -1,6 +1,7 @@
 package text
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -34,6 +35,37 @@ type Cache struct {
 	candidate Candidate
 	etag      string
 	expired   bool
+	history   *binding
+}
+
+// Immutable links keep earlier cache snapshots independent without retaining old bodies.
+type binding struct {
+	tag, body [sha256.Size]byte
+	previous  *binding
+}
+
+func (c Cache) bind(source Source, tag string, body [sha256.Size]byte) (*binding, error) {
+	if c.source != source {
+		c.history = nil
+	}
+	if tag == "" {
+		return c.history, nil
+	}
+	key := sha256.Sum256([]byte(tag))
+	count := 0
+	for b := c.history; b != nil; b = b.previous {
+		if b.tag == key {
+			if b.body != body {
+				return nil, errors.New("conflicting rule validator")
+			}
+			return c.history, nil
+		}
+		count++
+	}
+	if count >= 1024 {
+		return nil, errors.New("rule validator limit reached")
+	}
+	return &binding{tag: key, body: body, previous: c.history}, nil
 }
 
 func (c Cache) Candidate() Candidate { return c.candidate }
@@ -101,11 +133,12 @@ func Refresh(source Source, sentETag string, current Cache, r Response) (next Ca
 		if source.TrustedSHA256 != "" && hex.EncodeToString(sum[:]) != source.TrustedSHA256 {
 			return current, false, errors.New("rule digest mismatch")
 		}
-		changed := current.candidate.Size() == 0 || current.candidate.SHA256() != sum
-		if changed && tag != "" && source == current.source && tag == current.etag {
-			return current, false, errors.New("conflicting rule validator")
+		history, err := current.bind(source, tag, sum)
+		if err != nil {
+			return current, false, err
 		}
-		return Cache{source: source, candidate: candidate, etag: tag}, changed, nil
+		changed := current.candidate.Size() == 0 || current.candidate.SHA256() != sum
+		return Cache{source: source, candidate: candidate, etag: tag, history: history}, changed, nil
 	default:
 		return current, false, errors.New("unexpected rule response status")
 	}
