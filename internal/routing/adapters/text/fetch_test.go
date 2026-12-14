@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"math/big"
@@ -141,6 +143,57 @@ func TestManualHTTPSFirstCheckIsExclusive(t *testing.T) {
 	got, changed, err = f.check(ctx, fixtureSource, fileURL, network)
 	if err != nil || changed || got.Candidate().Content() != "first.example\n" || calls.Load() != 2 {
 		t.Fatal("next check did not resume with the validated candidate")
+	}
+}
+
+func TestManualHTTPSBodyBoundary(t *testing.T) {
+	const body = "second.example\n"
+	chunk := fmt.Sprintf("Transfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n", len(body), body)
+	for _, tc := range []struct {
+		name, wire, trusted string
+		accept              bool
+	}{
+		{"close only", "\r\n" + body, "", false},
+		{"close with digest", "\r\n" + body, body, true},
+		{"close with wrong digest", "\r\n" + body, body + "third.example\n", false},
+		{"complete chunks", chunk + "0\r\n\r\n", "", true},
+		{"missing final chunk", chunk, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			network := localTLS(t, func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					w.Header().Set("ETag", `"v1"`)
+					io.WriteString(w, "first.example\n")
+					return
+				}
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error("could not write fixture response")
+					return
+				}
+				defer conn.Close()
+				io.WriteString(conn, "HTTP/1.1 200 OK\r\nConnection: close\r\n"+tc.wire)
+			})
+			var f HTTPSFile
+			s := fixtureSource
+			old, _, err := f.check(t.Context(), s, fileURL, network)
+			if err != nil {
+				t.Fatal("seed GET failed", err)
+			}
+			if tc.trusted != "" {
+				s.Revision++
+				s.TrustedSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(tc.trusted)))
+			}
+			got, changed, err := f.check(t.Context(), s, fileURL, network)
+			if tc.accept {
+				if err != nil || !changed || got.Candidate().Content() != body {
+					t.Fatal("complete body refused", err)
+				}
+			} else {
+				fetchRejected(t, got, changed, err, old)
+			}
+		})
 	}
 }
 

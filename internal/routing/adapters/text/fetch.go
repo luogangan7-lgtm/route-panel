@@ -176,8 +176,15 @@ func (n fetchNetwork) get(ctx context.Context, source Source, address string, ol
 		wire.N = 0 // Closing a rejected response must not drain more network bytes.
 		resp.Body.Close()
 	}()
-	if resp.ProtoMajor != 1 || resp.ProtoMinor > 1 || (resp.StatusCode == http.StatusOK && resp.ContentLength > MaxBytes) || len(resp.Trailer) != 0 {
+	if resp.ProtoMajor != 1 || resp.ProtoMinor > 1 || len(resp.Trailer) != 0 {
 		return old, false, errFetch
+	}
+	if resp.StatusCode == http.StatusOK {
+		// EOF alone cannot distinguish a full file from a valid prefix (RFC 9112 §6.3).
+		chunked := len(resp.TransferEncoding) == 1 && resp.TransferEncoding[0] == "chunked"
+		if resp.ContentLength > MaxBytes || (resp.ContentLength < 0 && !chunked && source.TrustedSHA256 == "") {
+			return old, false, errFetch
+		}
 	}
 	var body io.Reader = resp.Body
 	if resp.StatusCode == http.StatusNotModified {
