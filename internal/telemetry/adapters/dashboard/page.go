@@ -71,3 +71,29 @@ func writePage(w io.Writer, template, script string, data any) error {
 	_, err = replace.WriteString(w, template)
 	return err
 }
+
+func TrialPage(w io.Writer) error {
+	_, err := io.WriteString(w, "\ufeff"+`<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>访问验证 · RoutePanel</title>
+<style>`+style+`
+body { display: grid; min-height: 100vh; place-items: center; padding: var(--space-lg); }
+article { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-large);
+  max-width: 34rem; padding: clamp(20px, 6vw, 40px); }
+.brand { padding: 0; color: var(--accent); }
+.brand small { color: var(--sub); font-weight: 500; }
+h1 { margin: var(--space-gutter) 0 var(--space-sm); }
+article p { font-size: var(--type-body); line-height: 1.75; }
+article a { display: inline-block; margin-top: var(--space-gutter); color: var(--accent);
+  padding-block: var(--space-sm); text-decoration: underline; text-underline-offset: 4px; }
+</style></head><body>
+<article aria-labelledby="state">
+<div class="brand">RoutePanel <small>访问验证版</small></div>
+<h1 id="state">私有采样已关闭</h1>
+<p>本页仅用于核对华硕后台的登录保护。此版本不读取流量、节点或连接信息，也无需选择查看凭证。</p>
+<a href="/Module_Softcenter.asp">返回软件中心</a>
+</article></body></html>`)
+	return err
+}

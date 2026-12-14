@@ -1,3 +1,5 @@
+//go:build !routepanel_trial
+
 package main
 
 import (
@@ -11,7 +13,6 @@ import (
 	"syscall"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/dashboard"
-	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/merlin"
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/mihomo"
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/polling"
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
@@ -33,23 +34,18 @@ func main() {
 func run(ctx context.Context, args []string, token string, out, diagnostic io.Writer) int {
 	if len(args) == 1 {
 		switch args[0] {
-		case "init-viewer", "prepare-viewer", "check-viewer":
-			if args[0] == "init-viewer" && merlin.InitPage() ||
-				args[0] == "prepare-viewer" && merlin.PrepareViewer() ||
-				args[0] == "check-viewer" && merlin.CheckViewer() {
-				return 0
-			}
+		case "init-viewer", "prepare-viewer", "check-viewer", "remove-viewer":
 			return 1
 		}
 	}
 	if len(args) == 1 && args[0] == "device-page" {
-		if dashboard.DevicePage(out) != nil {
+		if dashboard.TrialPage(out) != nil {
 			return 1
 		}
 		return 0
 	}
 	if len(args) == 1 && args[0] == "device" {
-		if _, err := io.WriteString(out, merlin.Reply(ctx, token)); err != nil {
+		if _, err := io.WriteString(out, "rp1.locked"); err != nil {
 			return 1
 		}
 		return 0

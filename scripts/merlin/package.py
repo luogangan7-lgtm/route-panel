@@ -30,7 +30,7 @@ def build(public_file):
     verifier = "github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/merlin.viewerKey"
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(tmp) / "routepanel"
-        subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-mod=readonly",
+        subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-mod=readonly", "-tags=routepanel_trial",
                         f"-ldflags=-s -w -X {verifier}={key}", "-o", binary, "./cmd/routepanel"],
                        cwd=root, env={**env, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7"}, check=True)
         files = {"bin/routepanel": binary.read_bytes()}

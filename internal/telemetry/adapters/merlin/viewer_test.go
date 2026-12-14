@@ -110,7 +110,10 @@ func TestProtectedPageLifetimeAndOwnership(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	page("prepare") // RAM is empty after reboot.
+	if _, err := grantPage(dir, now, "prepare"); err == nil {
+		t.Fatal("a delayed prepare recreated an uninstalled page")
+	}
+	page("init")
 	if !validGrant(strings.TrimSpace(page("read")), now) {
 		t.Fatal("no challenge after reboot")
 	}
@@ -153,5 +156,93 @@ func TestUsedProofCannotReadSharedFrame(t *testing.T) {
 		if err := get(now*100000000 + 12345678); err != nil {
 			t.Fatal("expired requests never removed", err)
 		}
+	}
+}
+
+func TestTrialCleanupUsesFileIdentity(t *testing.T) {
+	for _, damage := range []string{"empty", "truncated", "missing", "replacement", "symlink", "reboot"} {
+		t.Run(damage, func(t *testing.T) {
+			dir := t.TempDir()
+			state := filepath.Join(dir, "state")
+			page := filepath.Join(dir, grantName)
+			anchor := filepath.Join(state, grantName)
+			if err := installGrant(dir, state, 1800000000); err != nil {
+				t.Fatal(err)
+			}
+			if b, err := os.ReadFile(page); err != nil || !validGrant(strings.TrimSpace(string(b)), 1800000000) {
+				t.Fatal("missing challenge")
+			}
+			switch damage {
+			case "empty", "truncated":
+				b := []byte("rp2.torn")
+				if damage == "empty" {
+					b = nil
+				}
+				if err := os.WriteFile(page, b, 0600); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if err := os.Remove(page); err != nil {
+					t.Fatal(err)
+				}
+				switch damage {
+				case "replacement", "symlink":
+					var err error
+					if damage == "symlink" {
+						err = os.Symlink(anchor, page)
+					} else {
+						err = os.WriteFile(page, []byte("foreign"), 0600)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if removeGrant(dir, state) == nil {
+						t.Fatal("foreign page accepted")
+					}
+					if _, err := os.Lstat(page); err != nil {
+						t.Fatal("foreign page removed")
+					}
+					if err := os.Remove(page); err != nil {
+						t.Fatal(err)
+					}
+				case "reboot":
+					if err := os.Remove(anchor); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Remove(state); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if err := removeGrant(dir, state); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range []string{page, state} {
+				if _, err := os.Lstat(p); !os.IsNotExist(err) {
+					t.Fatal("trial residue", p)
+				}
+			}
+		})
+	}
+}
+
+func TestTrialPublishCollision(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state")
+	page := filepath.Join(dir, grantName)
+	if err := os.WriteFile(page, []byte("foreign"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if installGrant(dir, state, 1800000000) == nil {
+		t.Fatal("overwrote existing page")
+	}
+	if _, err := os.Lstat(state); !os.IsNotExist(err) {
+		t.Fatal("partial install")
+	}
+	if removeGrant(dir, state) == nil {
+		t.Fatal("orphaned foreign page accepted")
+	}
+	if b, err := os.ReadFile(page); err != nil || string(b) != "foreign" {
+		t.Fatal("changed foreign page")
 	}
 }

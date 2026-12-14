@@ -1,3 +1,5 @@
+//go:build !routepanel_trial
+
 package main
 
 import (
@@ -140,9 +142,25 @@ func TestActiveOptIn(t *testing.T) {
 func TestUnpairedCLIWillNotAuthorize(t *testing.T) {
 	t.Setenv("ROUTEPANEL_VIEW_REQUEST", "12345678.1800000000."+strings.Repeat("0", 128))
 	var output bytes.Buffer
-	for _, action := range []string{"init-viewer", "prepare-viewer", "check-viewer"} {
+	for _, action := range []string{"init-viewer", "prepare-viewer", "check-viewer", "remove-viewer"} {
 		if got := run(t.Context(), []string{action}, "", &output, &output); got != 1 || output.Len() != 0 {
 			t.Fatal("unpaired reader must decline without output", action, got)
+		}
+	}
+}
+
+func TestDeviceDistributionHasNoSamplingPath(t *testing.T) {
+	var out bytes.Buffer
+	if run(t.Context(), []string{"device"}, "test-only", &out, &out) != 0 || out.String() != "rp1.locked" {
+		t.Error("distribution must refuse the device reader")
+	}
+	out.Reset()
+	if run(t.Context(), []string{"device-page"}, "", &out, &out) != 0 || !strings.Contains(out.String(), "私有采样已关闭") {
+		t.Error("trial page must explain the gate")
+	}
+	for _, forbidden := range []string{"<script", "<input", "fetch(", "routepanel_read.sh", "connect-src 'self'"} {
+		if strings.Contains(out.String(), forbidden) {
+			t.Error("active trial page", forbidden)
 		}
 	}
 }

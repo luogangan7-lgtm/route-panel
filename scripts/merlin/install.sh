@@ -31,7 +31,11 @@ check_payload() {
 mkdir /tmp/routepanel-install.lock || fail '安装正在进行。'
 created=
 registered=
+initialized=
 cleanup() {
+    if [ -n "$initialized" ]; then
+        /tmp/routepanel/bin/routepanel remove-viewer || echo 'RoutePanel 临时页回退失败，请核对残留。'
+    fi
     for file in $created; do rm -f "$file"; done
     for field in $registered; do dbus remove "softcenter_module_routepanel_$field" || :; done
     rmdir /tmp/routepanel-install.lock
@@ -39,7 +43,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 /tmp/routepanel/bin/routepanel init-viewer >/dev/null 2>&1 || fail '无法在内存中初始化 ARMv7 验证页。'
-created="$grant"
+initialized=1
 for file in $files; do
     (set -C; : > "$file") || fail '目标发生变化。'
     created="$file $created"
@@ -54,9 +58,10 @@ register() {
 }
 register name routepanel
 register title RoutePanel
-register description '查看内核实时流量、活动节点和来源。只读，不切换代理。'
+register description '访问验证版。私有采样已关闭，不读取流量或节点。'
 register version 0.1.0
 register install 1
 created=
 registered=
-echo 'RoutePanel 0.1.0 安装成功。无需重启或修改 MC2。'
+initialized=
+echo 'RoutePanel 0.1.0 访问验证版安装成功。私有采样已关闭。'

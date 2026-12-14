@@ -5,6 +5,7 @@ package merlin
 import "context"
 
 func InitPage() bool      { return false }
+func RemovePage() bool    { return false }
 func PrepareViewer() bool { return false }
 func CheckViewer() bool   { return false }
 

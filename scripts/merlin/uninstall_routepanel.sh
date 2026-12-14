@@ -5,17 +5,12 @@ export PATH
 [ "$#" = 0 ] || exit 1
 cd /koolshare
 @VERIFY@
-grant=/tmp/var/wwwext/routepanel-check.asp
-if [ -f "$grant" ] && [ ! -L "$grant" ] && grep -Eq '^rp2\.[0-9]{10}\.[0-9a-f]{32}$' "$grant"; then
-    rm -f "$grant"
-fi
-rm -f webs/Module_routepanel.asp scripts/routepanel_read.sh bin/routepanel res/icon-routepanel.png
-if [ -d /tmp/routepanel-live ] && [ ! -L /tmp/routepanel-live ]; then
-    rm -f /tmp/routepanel-live/frame
-    rmdir /tmp/routepanel-live 2>/dev/null || :
-fi
-for field in install version name title description; do
-    dbus remove "softcenter_module_routepanel_$field" || :
+bin/routepanel remove-viewer || { echo 'RoutePanel 验证页归属或清理失败，请核对残留。'; exit 1; }
+for field in version name title description install; do
+    dbus remove "softcenter_module_routepanel_$field" || { echo 'RoutePanel 注册清理中断，请核对。'; exit 1; }
 done
+remaining=$(dbus list softcenter_module_routepanel_) || exit 1
+[ -z "$remaining" ] || { echo 'RoutePanel 注册仍有残留，请核对。'; exit 1; }
+rm -f webs/Module_routepanel.asp scripts/routepanel_read.sh bin/routepanel res/icon-routepanel.png
 rm -f scripts/uninstall_routepanel.sh
 echo 'RoutePanel 已卸载。'

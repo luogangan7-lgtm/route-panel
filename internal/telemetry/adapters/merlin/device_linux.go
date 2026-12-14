@@ -16,11 +16,13 @@ import (
 )
 
 const grantRoot = "/tmp/var/wwwext"
+const trialState = "/tmp/routepanel-live"
 
 func validRoot() bool {
 	var fs syscall.Statfs_t
 	link, err := os.Readlink("/www/user")
-	return err == nil && link == grantRoot && syscall.Statfs(grantRoot, &fs) == nil && fs.Type == 0x01021994 // TMPFS_MAGIC
+	dir, statErr := os.Lstat(grantRoot)
+	return err == nil && link == grantRoot && statErr == nil && dir.IsDir() && syscall.Statfs(grantRoot, &fs) == nil && fs.Type == 0x01021994 // TMPFS_MAGIC
 }
 
 // InitPage runs the actual packaged ARM executable before registration.
@@ -28,8 +30,11 @@ func InitPage() bool {
 	if !validRoot() || viewerKey == "" {
 		return false
 	}
-	_, err := grantPage(grantRoot, time.Now().Unix(), "init")
-	return err == nil
+	return installGrant(grantRoot, trialState, time.Now().Unix()) == nil
+}
+
+func RemovePage() bool {
+	return validRoot() && removeGrant(grantRoot, trialState) == nil
 }
 
 func PrepareViewer() bool {
