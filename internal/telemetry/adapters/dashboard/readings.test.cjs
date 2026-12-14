@@ -69,6 +69,10 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
   open.dataset.open = "open";
   series.dataset.open = "series";
   byID("data").textContent = "null";
+  let notifyClosed = () => {};
+  byID("panel").addEventListener = (type, listener) => {
+    if (type === "close") notifyClosed = listener;
+  };
   let fileText = "", scheduled;
   const handle = {getFile:() => new Blob([fileText])};
   const document = {getElementById:byID, createElement:element, createElementNS:element,
@@ -145,10 +149,30 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
   open.onclick();
   const map = {source:"asus-map", model:"RT-AX82U", firmware:"3004.388.10_2", at:5000,
     rx:null, tx:0, used:256, total:512, free:256, cpu:[1,2,3]};
-  await byID("file").onchange({target:{files:[new Blob([lines(map)])]}});
+  // A close notification from the previous details view may arrive during this read.
+  const load = file => byID("file").onchange({target:{files:[file]}});
+  const reading = load(new Blob([lines(map)]));
+  assert.equal(byID("once").disabled, true);
+  notifyClosed();
+  await reading;
+  assert.equal(byID("panel").open, false);
   assert.equal(byID("down").textContent, "—");
   assert.equal(byID("up").textContent, "0");
   assert.match(byID("sampleTime").textContent, /读取.*设备.*滞后/);
+
+  for (const text of [lines(partialInventory()), "{"]) {
+    open.onclick();
+    const cancelled = load(new Blob([text]));
+    byID("panel").close();
+    open.onclick();
+    await cancelled;
+    notifyClosed();
+    assert.equal(byID("panel").open, true);
+    assert.equal(byID("once").disabled, false);
+    assert.equal(byID("notice").hidden, true);
+    assert.equal(byID("down").textContent, "—");
+    byID("panel").close();
+  }
 });
 
 test("follow waits for LF and rejects each completed bad record, including a blank line", async () => {
