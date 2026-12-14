@@ -137,6 +137,50 @@ func TestOversizedGroupCannotEraseActiveOrTraffic(t *testing.T) {
 	}
 }
 
+func TestOversizedClosingGroupReauthenticatesForTrafficOnly(t *testing.T) {
+	for _, denied := range []bool{false, true} {
+		t.Run(fmt.Sprintf("denied=%v", denied), func(t *testing.T) {
+			var challenges, traffic atomic.Int32
+			c := local(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/group":
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Connection", "close")
+					fmt.Fprint(w, strings.Repeat(" ", (256<<10)+1))
+					return
+				case "/version":
+					if r.Header.Get("Authorization") == "" {
+						challenges.Add(1)
+					} else if challenges.Load() == 2 && denied {
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+				case "/traffic":
+					traffic.Add(1)
+				case "/configs":
+					if challenges.Load() != 1 {
+						t.Error("repeated an earlier endpoint")
+					}
+				default:
+					t.Error("unexpected request after the group closed")
+				}
+				fixture(w, r)
+			})
+			s := c.Read(t.Context())
+			if challenges.Load() != 2 {
+				t.Fatalf("expected one fresh challenge, total %d", challenges.Load())
+			}
+			if denied {
+				if traffic.Load() != 0 || s.Controller.Reason != "denied" || s.Mode.Value != nil || s.Traffic.Value != nil {
+					t.Fatal("denial did not discard the whole snapshot")
+				}
+			} else if traffic.Load() != 1 || s.Groups.Reason != "too_large" || s.Traffic.Value == nil || s.Traffic.Value.DownloadBPS != 123 {
+				t.Fatal("independent rate lost after oversized response with Connection: close")
+			}
+		})
+	}
+}
+
 func TestActiveConnectionsBySource(t *testing.T) {
 	const rows = `{"connections":[
  {"chains":["private-node","private-pool","outer"],"providerChains":["src-a","",""],"metadata":{"host":"sensitive.invalid","sourceIP":"192.0.2.11"},"id":"connection-private"},

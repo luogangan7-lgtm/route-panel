@@ -294,7 +294,7 @@ type exchange struct {
 	clipped bool
 }
 
-func (x *exchange) get(path string, auth bool, limit int, dst any) string {
+func (x *exchange) get(path string, auth bool, limit int, dst any) (reason string) {
 	if x.clipped {
 		return "disconnected"
 	}
@@ -325,8 +325,9 @@ func (x *exchange) get(path string, auth bool, limit int, dst any) string {
 			x.conn.Close()
 		}
 		err := resp.Body.Close()
-		x.clipped = x.wire.N == 0
-		if err != nil || x.clipped || x.reader.Buffered() != 0 {
+		unusable := resp.Close || err != nil || x.reader.Buffered() != 0
+		x.clipped = x.wire.N == 0 || (reason == "too_large" && unusable)
+		if unusable || x.clipped {
 			x.conn.Close()
 		}
 	}()
