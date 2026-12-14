@@ -54,7 +54,7 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
       children:[], dataset:{}, style:{}, parentElement:{dataset:{}},
       append(...nodes) { this.children.push(...nodes); },
       replaceChildren(...nodes) { this.children = nodes; },
-      showModal() { this.open = true; }, close() { this.open = false; },
+      showModal() { this.open = true; document.activeElement = byID("close"); }, close() { this.open = false; },
       querySelector:element, setAttribute() {}, addEventListener() {}
     };
   }
@@ -64,15 +64,15 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
     return elements.get(id);
   }
   const contents = e => [e.textContent ?? "", ...e.children.map(contents)].join(" ").trim();
-  const details = byID("details"), open = byID("open"), series = byID("series");
+  const details = byID("details"), open = byID("choose"), series = byID("series");
   details.dataset.open = "details";
   open.dataset.open = "open";
   series.dataset.open = "series";
   byID("data").textContent = "null";
-  let fileText = lines(partialInventory()) + "\n", scheduled;
+  let fileText = "", scheduled;
   const handle = {getFile:() => new Blob([fileText])};
   const document = {getElementById:byID, createElement:element, createElementNS:element,
-    querySelectorAll:() => [details, open, series], addEventListener() {}};
+    querySelectorAll:() => [details, open, series, byID("explore").parentElement], addEventListener() {}};
   runInNewContext(["readings.js", "dashboard.js"].map(name => readFileSync(__dirname+"/"+name,"utf8")).join("\n"), {
     document, window:{showOpenFilePicker:async () => [handle], addEventListener() {}},
     ResizeObserver:class { observe() {} }, setTimeout(fn) { scheduled = fn; }, clearTimeout() { scheduled = undefined; }
@@ -81,6 +81,28 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
   assert.match(contents(byID("panelBody")), /新建.*文件/);
   await byID("follow").onclick();
   await new Promise(setImmediate);
+  assert.equal(byID("choose").hidden, true);
+  assert.equal(byID("explore").textContent, "打开本地采样");
+  byID("explore").parentElement.onclick();
+  assert.equal(byID("panelTitle").textContent, "打开本地采样");
+  document.activeElement = byID("follow");
+  fileText = lines(partialInventory()) + "\n";
+  await scheduled();
+  assert.equal(byID("down").textContent, "1");
+  assert.equal(byID("notice").hidden, true);
+  fileText += "{\n";
+  await scheduled();
+  assert.equal(scheduled, undefined);
+  assert.equal(byID("down").textContent, "1");
+  assert.equal(byID("panel").open, true);
+  assert.match(contents(byID("panelBody")), /跟随已停止.*修复.*重新选择/);
+  assert.equal(byID("fileButtons").hidden, false);
+  assert.equal(document.activeElement, byID("follow"));
+  fileText = lines(partialInventory()) + "\n";
+  await byID("follow").onclick();
+  await new Promise(setImmediate);
+  assert.equal(byID("panel").open, false);
+  assert.equal(byID("notice").hidden, true);
   assert.equal(byID("down").textContent, "1");
   assert.equal(byID("up").textContent, "0");
   details.onclick();

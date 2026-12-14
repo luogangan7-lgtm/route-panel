@@ -167,7 +167,7 @@ function render() {
   el("stop").hidden = !handle;
   el("choose").hidden = !!handle;
   if (!onRouter) refreshBadge();
-  if (panel.open && panel.dataset.view!=="open") showPanel(panel.dataset.view,true);
+  if (panel.open && (panel.dataset.view!=="open" || !el("notice").hidden)) showPanel(panel.dataset.view,true);
   draw();
 }
 
@@ -314,7 +314,7 @@ function showPanel(name,refresh=false) {
   panel.dataset.view=name;
   el("fileButtons").hidden = name!=="open";
   body.replaceChildren();
-  if (name!=="open" && !el("notice").hidden) note(el("notice").textContent);
+  if (!el("notice").hidden) note(el("notice").textContent);
   if (name==="open") {
     set("panelTitle","打开本地采样");
     note("选择华硕网络地图或 RoutePanel snapshot 生成的 JSONL 文件。每轮采样请新建文件，每个文件最多 30 行、8 MiB。文件只在此页读取。");

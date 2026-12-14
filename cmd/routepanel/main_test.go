@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
 
 func TestLocalCollectorRequiresExplicitScope(t *testing.T) {
@@ -135,6 +137,24 @@ func TestCancelWhileWaitingForResponse(t *testing.T) {
 	var out bytes.Buffer
 	if code := run(ctx, []string{"snapshot", "-port", u.Port()}, "test-only", &out, io.Discard); code != 130 || out.Len() != 0 {
 		t.Fatal("cancellation while awaiting controller", code)
+	}
+}
+
+func TestDashboardStopsBeforeRequestedSample(t *testing.T) {
+	for _, tc := range []struct{ reason, message string }{
+		{"denied", "控制器拒绝读取，采样已停止。未生成仪表盘。"},
+		{"process_changed", "内核进程已变更，采样已停止。未生成仪表盘。"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			read := func(context.Context) domain.Snapshot {
+				return domain.Snapshot{Controller: domain.Reading[string]{State: domain.Unavailable, Reason: tc.reason}}
+			}
+			var out, diagnostic bytes.Buffer
+			code := collectSamples(t.Context(), read, 2, true, false, &out, &diagnostic)
+			if code != 1 || out.Len() != 0 || diagnostic.String() != tc.message+"\n" {
+				t.Fatalf("code %d, HTML bytes %d, diagnostic %q", code, out.Len(), diagnostic.String())
+			}
+		})
 	}
 }
 
