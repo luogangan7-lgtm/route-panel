@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/../.."
+export GOWORK=off GOTOOLCHAIN=local
+unformatted=$(gofmt -l architecture internal)
+if [ -d cmd ]; then
+  more=$(gofmt -l cmd)
+  unformatted="$unformatted$more"
+fi
+if [ -n "$unformatted" ]; then
+  printf 'gofmt required\n%s\n' "$unformatted" >&2
+  exit 1
+fi
+go vet ./...
+go test -count=1 ./...
