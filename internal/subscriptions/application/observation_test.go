@@ -113,7 +113,8 @@ func TestRefreshFailureAndRecoveryKeepQuotaWithItsReading(t *testing.T) {
 	failed := func(at int64) {
 		t.Helper()
 		p, err := state.Refresh(target, at, nil, nil, reader)
-		if err != ErrUnavailableCatalog || state.LastFailure != ErrUnavailableCatalog || state.LastAttemptUnixMilli != at {
+		if err != ErrUnavailableCatalog || state.LastAttemptError() != err || state.LastFailure != err ||
+			state.LastFailureUnixMilli != at || state.LastAttemptUnixMilli != at {
 			t.Fatal("reader failure must only expose the fixed unavailable result")
 		}
 		assertNoPreview(t, p)
@@ -148,9 +149,17 @@ func TestRefreshFailureAndRecoveryKeepQuotaWithItsReading(t *testing.T) {
 	reader.reading = SourceReading{Catalog: SourceCatalog{"travel", 2, []domain.NodeID{"t2"}}, ObservedUnixMilli: 28}
 	_, err := state.Refresh(target, 30, nil, nil, reader)
 	next, ok := state.LastSuccess()
-	if err != nil || !ok || state.LastFailure != nil || state.LastAttemptUnixMilli != 30 || state.LastSuccessUnixMilli != 30 ||
+	if state.LastFailure != ErrUnavailableCatalog || state.LastFailureUnixMilli != 25 {
+		t.Fatal("recovery erased the most recent sanitized failure")
+	}
+	if err != nil || !ok || state.LastAttemptError() != nil || state.LastAttemptUnixMilli != 30 || state.LastSuccessUnixMilli != 30 ||
 		next.Catalog.Revision != 2 || next.Provider != (SubscriptionUsage{}) || next.Local != (SubscriptionUsage{}) || next.UnexpiredAt(30) {
 		t.Fatalf("new revision carried old quota or expiry: %+v, %v", next, err)
+	}
+	reader.reading = SourceReading{Catalog: SourceCatalog{Source: "travel", Revision: 3}, ObservedUnixMilli: 31}
+	if _, err := state.Refresh(target, 32, nil, nil, reader); err != ErrEmptyCatalog || state.LastFailure != err ||
+		state.LastFailureUnixMilli != 32 || state.LastAttemptError() != err || state.LastSuccessUnixMilli != 30 {
+		t.Fatal("a later failure should replace only the failed check")
 	}
 }
 

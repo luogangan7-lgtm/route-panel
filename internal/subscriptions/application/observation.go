@@ -34,8 +34,17 @@ type SubscriptionReader interface {
 type SourceObservation struct {
 	Source                                     domain.SourceID
 	LastAttemptUnixMilli, LastSuccessUnixMilli int64
+	LastFailureUnixMilli                       int64
 	LastFailure                                error
 	lastSuccess                                SourceReading
+}
+
+// LastAttemptError clears on recovery without losing the last failed check.
+func (o SourceObservation) LastAttemptError() error {
+	if o.LastFailureUnixMilli == o.LastAttemptUnixMilli {
+		return o.LastFailure
+	}
+	return nil
 }
 
 func (o SourceObservation) LastSuccess() (SourceReading, bool) {
@@ -88,8 +97,9 @@ func (o *SourceObservation) Refresh(target SourceRevision, atUnixMilli int64, ac
 	}
 	o.Source = target.Source
 	o.LastAttemptUnixMilli = atUnixMilli
-	o.LastFailure = err
-	if err == nil {
+	if err != nil {
+		o.LastFailure, o.LastFailureUnixMilli = err, atUnixMilli
+	} else {
 		reading.Catalog.Nodes = slices.Clone(reading.Catalog.Nodes)
 		o.lastSuccess = reading
 		o.LastSuccessUnixMilli = atUnixMilli
