@@ -229,7 +229,7 @@ func TestFileRefreshSameRevisionReplacement(t *testing.T) {
 	}
 }
 
-func TestFileRefreshUnavailableDuringCheckOrAfterExpiry(t *testing.T) {
+func TestFileRefreshUnavailableDuringCheck(t *testing.T) {
 	var calls atomic.Int32
 	started := make(chan struct{})
 	network := localTLS(t, func(w http.ResponseWriter, r *http.Request) {
@@ -277,13 +277,64 @@ func TestFileRefreshUnavailableDuringCheckOrAfterExpiry(t *testing.T) {
 	if err := <-finished; err == nil || f.cache != old || calls.Load() != 2 {
 		t.Fatal("canceled check changed cache or retried")
 	}
-	f.mu.Lock()
-	f.cache = f.cache.Expire()
-	f.mu.Unlock()
+}
+
+func TestFileRefreshExpiryInvalidatesPreview(t *testing.T) {
+	var calls atomic.Int32
+	network := localTLS(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-None-Match") != "" {
+			t.Error("expired validator sent")
+		}
+		w.Header().Set("ETag", `"one"`)
+		if calls.Add(1) == 2 {
+			io.WriteString(w, "conflict.example")
+			return
+		}
+		io.WriteString(w, "first.example")
+	})
+	var f HTTPSFile
+	s := fixtureSource
+	p, c := refreshFixture()
+	old, _, err := f.check(t.Context(), s, fileURL, network)
+	if err != nil || old.IfNoneMatch(s) == "" {
+		t.Fatal("missing initial validator", err)
+	}
+	plan, err := f.Preview(s, fileURL, p, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Expire()
 	if _, err := f.Preview(s, fileURL, p, c); err == nil {
 		t.Error("preview used expired cache")
 	}
-	if _, _, err := f.Confirm(plan, s, fileURL, p, c); err == nil {
+	if file, order, err := f.Confirm(plan, s, fileURL, p, c); err == nil || file != (Candidate{}) || order.BaseVersion() != 0 {
 		t.Error("confirmation used expired cache")
+	}
+	if kept, changed, err := f.check(t.Context(), s, fileURL, network); err == nil || changed || kept != old.Expire() {
+		t.Fatal("expiry lost content or tag history")
+	}
+	if _, changed, err := f.check(t.Context(), s, fileURL, network); err != nil || changed {
+		t.Fatal("identical fresh bytes", err)
+	}
+	if _, _, err := f.Confirm(plan, s, fileURL, p, c); err == nil {
+		t.Fatal("rechecking identical bytes revived an expired preview")
+	}
+	fresh, err := f.Preview(s, fileURL, p, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file, _, err := f.Confirm(fresh, s, fileURL, p, c); err != nil || file != old.Candidate() || calls.Load() != 3 {
+		t.Fatal("fresh preview failed or caused an extra GET", err)
+	}
+}
+
+func TestFileExpiryDuringCheck(t *testing.T) {
+	var f HTTPSFile
+	network := localTLS(t, func(w http.ResponseWriter, _ *http.Request) {
+		f.Expire()
+		io.WriteString(w, "late.example")
+	})
+	if got, changed, err := f.check(t.Context(), fixtureSource, fileURL, network); err == nil || changed || got.Candidate() != (Candidate{}) {
+		t.Fatal("in-flight response defeated expiry")
 	}
 }
