@@ -53,13 +53,13 @@ const (
 )
 
 type WindowResult struct {
-	Plan                         WindowPlan
-	Status                       WindowStatus
-	Stop                         StopReason
-	BudgetUsed                   uint64
-	Elapsed                      time.Duration
-	Streams                      int
-	ReceivedBytes, BitsPerSecond *uint64
+	Plan                           WindowPlan
+	Status                         WindowStatus
+	Stop                           StopReason
+	BudgetUsed                     uint64
+	Elapsed                        time.Duration
+	Streams, PeakConcurrentStreams int
+	ReceivedBytes, BitsPerSecond   *uint64
 }
 
 // AccountWindow evaluates one synthetic trace ordered by monotonic observation time.
@@ -80,6 +80,7 @@ func AccountWindow(p WindowPlan, events []TransferEvent, finishedAt time.Duratio
 
 	r := WindowResult{Plan: p}
 	streams := make(map[string]struct{})
+	var edges []streamEdge
 	var measured, warmup []PayloadRange
 	var previous time.Duration
 	var incomplete bool
@@ -121,6 +122,9 @@ func AccountWindow(p WindowPlan, events []TransferEvent, finishedAt time.Duratio
 		switch {
 		case e.From >= p.MeasureFrom:
 			streams[e.Stream] = struct{}{}
+			if e.From < e.At {
+				edges = append(edges, streamEdge{e.From, e.Stream, 1}, streamEdge{e.At, e.Stream, -1})
+			}
 			if b == nil {
 				incomplete = true
 			} else {
@@ -142,6 +146,7 @@ func AccountWindow(p WindowPlan, events []TransferEvent, finishedAt time.Duratio
 		r.Stop, end = Expired, p.Deadline
 	}
 	r.Streams = len(streams)
+	r.PeakConcurrentStreams = peakStreams(edges)
 	r.Elapsed = max(0, end-p.MeasureFrom)
 	if len(measured) != 0 && r.Elapsed > 0 {
 		received := uniqueBytes(append(measured, warmup...)) - uniqueBytes(warmup)
@@ -152,7 +157,7 @@ func AccountWindow(p WindowPlan, events []TransferEvent, finishedAt time.Duratio
 		r.Status = Stopped
 	case r.Elapsed == 0:
 		r.Status = NoWindow
-	case r.Elapsed < p.MinimumDuration || r.ReceivedBytes == nil || incomplete:
+	case r.Elapsed < p.MinimumDuration || r.ReceivedBytes == nil || incomplete || r.PeakConcurrentStreams == 0:
 		r.Status = InsufficientSample
 	case p.Mode == "preflight":
 		r.Status = PreflightOnly
@@ -164,6 +169,35 @@ func AccountWindow(p WindowPlan, events []TransferEvent, finishedAt time.Duratio
 		r.Status, r.BitsPerSecond = ValidRate, &rate
 	}
 	return r, nil
+}
+
+type streamEdge struct {
+	at     time.Duration
+	stream string
+	delta  int
+}
+
+func peakStreams(edges []streamEdge) int {
+	slices.SortFunc(edges, func(a, b streamEdge) int {
+		switch {
+		case a.at < b.at:
+			return -1
+		case a.at > b.at:
+			return 1
+		default:
+			return a.delta - b.delta // End before start on touching intervals.
+		}
+	})
+	active := make(map[string]int)
+	peak := 0
+	for _, e := range edges {
+		active[e.stream] += e.delta
+		if active[e.stream] == 0 {
+			delete(active, e.stream)
+		}
+		peak = max(peak, len(active))
+	}
+	return peak
 }
 
 func uniqueBytes(ranges []PayloadRange) uint64 {

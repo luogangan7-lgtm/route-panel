@@ -34,6 +34,46 @@ func account(t *testing.T, p WindowPlan, events []TransferEvent, end time.Durati
 
 func amount(p *uint64, want uint64) bool { return p != nil && *p == want }
 
+func TestPeakConcurrentStreams(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		start time.Duration
+		peak  int
+	}{
+		{"sequential", 4 * sec, 1},
+		{"touching", 3 * sec, 1},
+		{"overlap", 3*sec - 1, 2},
+		{"same start", 2 * sec, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := []TransferEvent{
+				transfer(2*sec, 3*sec, "a", 10, 0, 10),
+				transfer(tc.start, 5*sec, "b", 10, 10, 10),
+			}
+			r := account(t, plan(), events, 6*sec)
+			if r.Status != ValidRate || r.Streams != 2 || r.PeakConcurrentStreams != tc.peak || !amount(r.BitsPerSecond, 40) {
+				t.Fatalf("participating %d peak %d want %d status %s", r.Streams, r.PeakConcurrentStreams, tc.peak, r.Status)
+			}
+		})
+	}
+	events := []TransferEvent{
+		transfer(0, sec, "warm", 5, 0, 5),
+		transfer(2*sec, 3*sec, "a", 10, 5, 10),
+		transfer(2*sec, 4*sec, "a", 10, 5, 10),
+		transfer(3*sec, 4*sec, "b", 10, 15, 10),
+		transfer(4*sec, 4*sec, "b", 10, 15, 10),
+		transfer(2*sec, 5*sec, "c", 10, 25, 10),
+	}
+	r := account(t, plan(), events, 6*sec)
+	if r.PeakConcurrentStreams != 3 || r.Streams != 3 || !amount(r.ReceivedBytes, 30) {
+		t.Fatalf("overlapping retries: %+v", r)
+	}
+	events[3].From = 2 * sec
+	if r := account(t, plan(), events, 6*sec); r.PeakConcurrentStreams != 3 {
+		t.Fatalf("counted one stream twice: %+v", r)
+	}
+}
+
 func TestSharedWindow(t *testing.T) {
 	p := plan()
 	events := []TransferEvent{
@@ -94,6 +134,7 @@ func TestWindowEvidence(t *testing.T) {
 	}{
 		{"warmup only", []TransferEvent{transfer(0, sec, "w", 20, 0, 20)}, 2 * sec, NoWindow},
 		{"no receiver evidence", nil, 6 * sec, InsufficientSample},
+		{"point receipt alone", []TransferEvent{transfer(3*sec, 3*sec, "a", 10, 0, 10)}, 6 * sec, InsufficientSample},
 		{"short interval", []TransferEvent{good}, 6*sec - 1, InsufficientSample},
 		{"upload without receipt", []TransferEvent{unconfirmed}, 6 * sec, InsufficientSample},
 		{"partial upload evidence", []TransferEvent{unconfirmed, good}, 6 * sec, InsufficientSample},
