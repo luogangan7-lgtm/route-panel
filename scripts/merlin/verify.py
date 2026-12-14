@@ -80,12 +80,20 @@ esac""")
 case "$1:$2" in
  get:merlinclash_version) echo 1.3.1.A32;;
  list:softcenter_module_routepanel_) ls -A "$REG";;
+ list:softcenter_module_routepanel_*) if [ -f "$REG/$2" ]; then echo "$2"; fi;;
  list:routepanel) if [ "$FAULT" = foreign ]; then echo routepanel_external; fi;;
- get:softcenter_module_routepanel_*) cat "$REG/$2";;
+ get:softcenter_module_routepanel_*)
+   if [ "$FAULT:$2" = partial:softcenter_module_routepanel_title ] && [ -d "$STATE" ]; then exit 1; fi
+   cat "$REG/$2";;
  set:softcenter_module_routepanel_*=*)
    [ "$FAULT" != "${2%%=*}" ] || exit 1
    printf "%s" "${2#*=}" > "$REG/${2%%=*}";;
- remove:softcenter_module_routepanel_*) [ "$FAULT" != "$2" ] && rm -f "$REG/$2";;
+ remove:softcenter_module_routepanel_*)
+   if [ "$FAULT:$2" = partial:softcenter_module_routepanel_name ]; then
+     test -f "$REG/$2" && touch "$REG/../remove-failed"
+     exit 1
+   fi
+   [ "$FAULT" != "$2" ] && rm -f "$REG/$2";;
  *) exit 1;;
 esac""")
 
@@ -103,6 +111,13 @@ esac""")
     uninstall = root / "scripts/uninstall_routepanel.sh"
     read = root / "scripts/routepanel_read.sh"
     page = root / "webs/Module_routepanel.asp"
+    stub("bin/rm", """if [ "$FAULT" = file ]; then
+  for f do
+    if [ "$f" = webs/Module_routepanel.asp ]; then /bin/rm -f "$f"; exit 1; fi
+  done
+fi
+exec /bin/rm "$@"
+""")
     other = root / "init.d/S99other"
     other.parent.mkdir()
     other.symlink_to("other-missing")
@@ -133,6 +148,7 @@ esac""")
     assert all((root / name).read_bytes() == (stage / name).read_bytes() for name in payload)
     assert (registry / "softcenter_module_routepanel_install").read_text() == "1"
     run(install, ok=False)
+    assert all((root / name).is_file() for name in payload) and grant.exists()
     run(read, "12345678", "unexpected", ok=False)
     run(read, "12345678", "sample", ok=False)
     run(read, "12345678", "sample", "1800000000", "x" * 128, ok=False)
@@ -169,6 +185,36 @@ esac""")
     run(uninstall)
     assert not grant.exists() and not state.exists() and not list(registry.iterdir())
     assert not any((root / name).exists() for name in payload)
+    run(install, ok=False, fault="partial")
+    assert (tmp / "remove-failed").exists()
+    assert (registry / "softcenter_module_routepanel_name").read_text() == "routepanel"
+    assert uninstall.is_file(), "registration residue without a cleanup path"
+    # An identical archive resumes cleanup only. Vendor must not register it.
+    script = uninstall.read_bytes()
+    uninstall.write_bytes(b"not this release")
+    run(install, ok=False)
+    assert uninstall.read_bytes() == b"not this release" and list(registry.iterdir())
+    uninstall.write_bytes(script)
+    run(install, ok=False)
+    assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
+    assert not grant.exists() and not state.exists()
+    run(install)
+    run(uninstall, ok=False, fault="file")
+    assert not page.exists() and uninstall.is_file()
+    assert (registry / "softcenter_module_routepanel_install").is_file(), "lost uninstall entry"
+    assert (registry / "softcenter_module_routepanel_install").read_text() == "1"
+    page.symlink_to("missing")
+    run(uninstall, ok=False)
+    assert page.is_symlink() and uninstall.is_file()
+    page.unlink()
+    run(uninstall)
+    assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
+    assert not grant.exists() and not state.exists()
+    run(install)
+    run(uninstall, ok=False, fault="file")
+    run(install, ok=False)
+    assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
+    assert (root / "bin/clash").is_file() and (root / "scripts/base.sh").is_file()
     print("Merlin ARM package, locked reads, rollback and uninstall OK", digest(archive), len(archive))
 
 

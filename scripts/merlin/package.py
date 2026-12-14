@@ -41,7 +41,9 @@ def build(public_file):
     files["scripts/routepanel_read.sh"] = (source / "routepanel_read.sh").read_bytes()
     for path in ("scripts/uninstall_routepanel.sh", "install.sh"):
         checks = (source / "verify.sh").read_text()
-        checks += "\n".join(f"verify {digest(data)} {name}" for name, data in files.items())
+        checks += "\ncheck_payload() {\n"
+        checks += "".join(f'    verify {digest(data)} {name} "$1"\n' for name, data in files.items())
+        checks += "}"
         script = (source / Path(path).name).read_text()
         if script.count("@VERIFY@") != 1:
             raise ValueError("verification block missing")
