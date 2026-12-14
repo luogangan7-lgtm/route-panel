@@ -114,11 +114,16 @@ func run(ctx context.Context, args []string, token string, out, diagnostic io.Wr
 			read = client.ReadActive
 		}
 	}
+	return collectSamples(ctx, read, *samples, report, *active, out, diagnostic)
+}
+
+func collectSamples(ctx context.Context, read func(context.Context) domain.Snapshot, samples int, report, active bool, out, diagnostic io.Writer) int {
 	frames, stop := polling.New(read).Subscribe()
 	defer stop()
 	encoder := json.NewEncoder(out)
 	code := 0
-	for i := range *samples {
+	var lastDashboardReason string
+	for i := range samples {
 		select {
 		case <-ctx.Done():
 			return 130
@@ -127,11 +132,24 @@ func run(ctx context.Context, args []string, token string, out, diagnostic io.Wr
 				return 130
 			}
 			if !ok {
+				if report {
+					message := "采样提前停止，未生成仪表盘。"
+					switch lastDashboardReason {
+					case "denied":
+						message = "控制器拒绝读取，采样已停止。未生成仪表盘。"
+					case "unprotected":
+						message = "无法确认控制器的认证保护，采样已停止。未生成仪表盘。"
+					case "process_changed":
+						message = "内核进程已变更，采样已停止。未生成仪表盘。"
+					}
+					fmt.Fprintln(diagnostic, message)
+				}
 				return 1
 			}
 			var err error
 			if report {
-				if i == *samples-1 {
+				lastDashboardReason = f.Controller.Reason
+				if i == samples-1 {
 					err = dashboard.Kernel(out, f)
 				}
 			} else {
@@ -143,7 +161,7 @@ func run(ctx context.Context, args []string, token string, out, diagnostic io.Wr
 			if err != nil {
 				return 1
 			}
-			if !complete(f.Snapshot, *active) {
+			if !complete(f.Snapshot, active) {
 				code = 1
 			}
 		}

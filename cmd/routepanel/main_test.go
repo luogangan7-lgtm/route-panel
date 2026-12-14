@@ -13,6 +13,9 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
+
+	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
 
 func TestLocalCollectorRequiresExplicitScope(t *testing.T) {
@@ -136,6 +139,48 @@ func TestCancelWhileWaitingForResponse(t *testing.T) {
 	if code := run(ctx, []string{"snapshot", "-port", u.Port()}, "test-only", &out, io.Discard); code != 130 || out.Len() != 0 {
 		t.Fatal("cancellation while awaiting controller", code)
 	}
+}
+
+func TestDashboardStopsBeforeRequestedSample(t *testing.T) {
+	for _, tc := range []struct{ reason, message string }{
+		{"denied", "控制器拒绝读取，采样已停止。未生成仪表盘。"},
+		{"unprotected", "无法确认控制器的认证保护，采样已停止。未生成仪表盘。"},
+		{"unsupported", "采样提前停止，未生成仪表盘。"},
+		{"process_changed", "内核进程已变更，采样已停止。未生成仪表盘。"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			read := func(context.Context) domain.Snapshot {
+				return domain.Snapshot{Controller: domain.Reading[string]{State: domain.Unavailable, Reason: tc.reason}}
+			}
+			var out, diagnostic bytes.Buffer
+			code := collectSamples(t.Context(), read, 2, true, false, &out, &diagnostic)
+			if code != 1 || out.Len() != 0 || diagnostic.String() != tc.message+"\n" {
+				t.Fatalf("code %d, HTML bytes %d, diagnostic %q", code, out.Len(), diagnostic.String())
+			}
+		})
+	}
+}
+
+func TestDashboardLosesProtectionAfterSuccess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reads := 0
+		read := func(context.Context) domain.Snapshot {
+			reads++
+			if reads == 1 {
+				return domain.Snapshot{
+					Controller: domain.Known("v1.19.35"), Mode: domain.Known("rule"),
+					Groups: domain.Known([]domain.Group{}), Providers: domain.Known([]domain.Provider{}),
+					Rules: domain.Known(domain.RuleStats{}), Traffic: domain.Known(domain.Traffic{}),
+				}
+			}
+			return domain.Snapshot{Controller: domain.Reading[string]{State: domain.Unavailable, Reason: "unprotected"}}
+		}
+		var out, diagnostic bytes.Buffer
+		code := collectSamples(t.Context(), read, 3, true, false, &out, &diagnostic)
+		if reads != 2 || code != 1 || out.Len() != 0 || diagnostic.String() != "无法确认控制器的认证保护，采样已停止。未生成仪表盘。\n" {
+			t.Fatalf("reads %d, code %d, HTML bytes %d, diagnostic %q", reads, code, out.Len(), diagnostic.String())
+		}
+	})
 }
 
 func TestDashboardWithoutController(t *testing.T) {
