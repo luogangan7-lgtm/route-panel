@@ -55,15 +55,20 @@ func (s *Stream) run(ctx context.Context) {
 		if !s.publish(ctx, f) {
 			return
 		}
-		if f.Controller.State == domain.Observed && f.Traffic.State == domain.Observed {
+		healthy := f.Controller.State == domain.Observed && f.Traffic.State == domain.Observed
+		if healthy {
 			delay = period
 		} else {
 			delay = min(30*time.Second, delay*2)
 		}
+		wait := delay - time.Since(start)
+		if !healthy {
+			wait = max(period, wait)
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(delay - time.Since(start)):
+		case <-time.After(wait):
 		}
 	}
 }

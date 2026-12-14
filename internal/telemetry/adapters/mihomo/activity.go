@@ -1,7 +1,6 @@
 package mihomo
 
 import (
-	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -9,9 +8,27 @@ import (
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
 
-// Decode just the chain fields. A connection ID, destination or device must
-// never become part of a Frame or a diagnostic.
-type connection struct{ Chains, ProviderChains []string }
+type connection struct{ Chains, ProviderChains chain }
+type chain []string
+
+func (c *chain) UnmarshalJSON(b []byte) error {
+	// #10: an explicit "" identifies a configured node. JSON null is not "".
+	*c = nil
+	var links []*string
+	if json.Unmarshal(b, &links) != nil {
+		return nil
+	}
+	values := make(chain, len(links))
+	for i, link := range links {
+		if link == nil {
+			return nil
+		}
+		values[i] = *link
+	}
+	*c = values
+	return nil
+}
+
 type connectionList struct {
 	present bool
 	rows    []connection
@@ -23,27 +40,18 @@ func (l *connectionList) UnmarshalJSON(b []byte) error {
 	return json.Unmarshal(b, &l.rows)
 }
 
-func (c *Client) activity(ctx context.Context, providers proxyReply, inventoryOK bool) domain.Reading[domain.Activity] {
-	x, why := c.connect(ctx)
-	if why != "" {
-		return missing[domain.Activity](why)
-	}
-	defer x.close()
+func (x *exchange) connections() ([]connection, string) {
 	var r struct{ Connections connectionList }
-	if why = x.get("/connections", true, 1<<20, &r); why != "" {
-		return missing[domain.Activity](why)
+	if why := x.get("/connections", true, 1<<20, &r); why != "" {
+		return nil, why
 	}
 	if !r.Connections.present {
-		return missing[domain.Activity]("invalid")
+		return nil, "invalid"
 	}
-	rows := r.Connections.rows
-	if len(rows) > 4096 {
-		return missing[domain.Activity]("too_large")
+	if len(r.Connections.rows) > 4096 {
+		return nil, "too_large"
 	}
-	if !inventoryOK {
-		providers = proxyReply{}
-	}
-	return domain.Known(c.countExits(rows, providers))
+	return r.Connections.rows, ""
 }
 
 type pathKey struct{ source, node string }

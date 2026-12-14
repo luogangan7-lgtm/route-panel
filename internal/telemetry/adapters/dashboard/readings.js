@@ -94,7 +94,7 @@ const groupKinds = new Map([
 ]);
 const modes = new Map([["rule", "规则模式"], ["global", "全局模式"], ["direct", "直连模式"]]);
 
-function activeView(input, sources, ids) {
+function activeView(input, providers, ids) {
   if (input === undefined) return undefined;
   const a = observed(input);
   if (!a) return null;
@@ -110,7 +110,7 @@ function activeView(input, sources, ids) {
     let source = "配置内节点";
     if (n.providerId !== undefined) {
       const i = ids.get(n.providerId);
-      check(i && index <= integer(sources[i - 1].reportedNodes));
+      check(i && providers[i - 1] !== null && index <= providers[i - 1]);
       source = "来源 " + i;
     }
     proxy += count;
@@ -129,20 +129,22 @@ function kernelView(f, points) {
   check(mode === null || modes.has(mode));
   const sources = observed(f.proxyProviders), groups = observed(f.groups);
   const sourceIDs = indexOfIDs(sources), groupIDs = indexOfIDs(groups);
+  const providers = sources?.map(p => p.reportedNodes === null ? null : integer(p.reportedNodes));
   return {
     at, points, last: points.at(-1), version, mode: modes.get(mode),
-    active: activeView(f.activeExits, sources, sourceIDs),
+    active: activeView(f.activeExits, providers, sourceIDs),
     rules: rules === null ? null : {sets: integer(rules.sets), entries: counter(rules.reportedEntries)},
-    providers: sources?.map(p => integer(p.reportedNodes)),
+    providers,
     groups: groups?.map(g => {
       check(groupKinds.has(g.kind));
       const pick = observed(g.reportedSelection);
       let choice = "未知";
       if (pick && g.kind !== "LoadBalance") {
+        const provider = sourceIDs.get(pick.providerId);
         if (groupIDs.has(pick.groupId) && g.id !== pick.groupId && !pick.providerId && !pick.nodeId) {
           choice = "策略组 " + groupIDs.get(pick.groupId);
-        } else if (!pick.groupId && sourceIDs.has(pick.providerId) && typeof pick.nodeId === "string" && /^[a-f0-9]{24}$/.test(pick.nodeId)) {
-          choice = "来源 " + sourceIDs.get(pick.providerId);
+        } else if (!pick.groupId && provider && providers[provider - 1] !== null && typeof pick.nodeId === "string" && /^[a-f0-9]{24}$/.test(pick.nodeId)) {
+          choice = "来源 " + provider;
         }
       }
       return {kind: groupKinds.get(g.kind), members: integer(g.reportedMembers), choice};
@@ -150,12 +152,16 @@ function kernelView(f, points) {
   };
 }
 
+const sampleLimitError = new Error("每个文件最多 30 行。请为下一轮采样新建文件并重新选择。");
+
 function parseSamples(text) {
-  const lines = text.trim().split("\n", 31);
-  check(lines.length <= 30);
+  const records = text.endsWith("\n") ? text.slice(0, -1) : text;
+  const lines = records.split("\n", 31);
+  if (lines.length > 30) throw sampleLimitError;
+  lines[0] = lines[0].trimStart();
   if (JSON.parse(lines[0])?.source === "asus-map") return mapWindow(lines);
   const points = [];
-  let last, boot;
+  let view, boot;
   for (const line of lines) {
     const f = JSON.parse(line);
     const at = integer(f.evidenceAtMs);
@@ -171,10 +177,10 @@ function parseSamples(text) {
     ))) points.length = 0;
     while (points.length && at - points[0].at >= 60000) points.shift();
     if (version) points.push(p);
-    last = f;
+    view = kernelView(f, points);
     boot = f.bootId;
   }
-  return kernelView(last, points);
+  return view;
 }
 
 async function readLocal(file, following) {

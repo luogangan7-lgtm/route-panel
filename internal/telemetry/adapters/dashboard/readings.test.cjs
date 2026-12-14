@@ -15,6 +15,134 @@ function frame(at, bytes = "0") {
 }
 const lines = (...data) => data.map(x=>JSON.stringify(x)).join("\n");
 
+function partialInventory() {
+  const unknown = "a".repeat(24), known = "b".repeat(24), empty = "c".repeat(24);
+  const nodeId = "d".repeat(24);
+  return {...frame(100, "125000"),
+    proxyProviders: got([{id:unknown, reportedNodes:null}, {id:known, reportedNodes:2}, {id:empty, reportedNodes:0}]),
+    groups: got([{id:empty, kind:"Selector", reportedMembers:1, reportedSelection:got({providerId:unknown, nodeId})}]),
+    activeExits: got({total:4, direct:1, unresolved:1, nodes:[{nodeId, providerId:known, index:2, connections:2}]})
+  };
+}
+
+test("only an explicit null marks a missing provider inventory", () => {
+  const f = partialInventory();
+  const v = parseSamples(lines(f));
+  assert.deepEqual(v.providers, [null, 2, 0]);
+  assert.equal(v.groups[0].choice, "未知");
+  assert.equal(v.active.nodes[0].source, "来源 2");
+  assert.deepEqual([v.active.total, v.active.proxy, v.active.direct, v.active.unresolved], [4, 2, 1, 1]);
+  assert.deepEqual([v.last.down, v.last.up], [1, 0]);
+  const source = f.proxyProviders.value[0];
+  for (const value of [undefined, -1, 0.5, "0", false]) {
+    source.reportedNodes = value;
+    assert.throws(() => parseSamples(lines(f)));
+  }
+});
+
+test("a node cannot be bound to a provider with an unknown inventory", () => {
+  const f = partialInventory();
+  f.activeExits.value.nodes[0].providerId = f.proxyProviders.value[0].id;
+  assert.throws(() => parseSamples(lines(f)));
+});
+
+test("dashboard refreshes open details on loss, preserves good data on file errors and explains page time", async () => {
+  const {readFileSync} = require("node:fs");
+  const {runInNewContext} = require("node:vm");
+  function element() {
+    return {
+      children:[], dataset:{}, style:{}, parentElement:{dataset:{}},
+      append(...nodes) { this.children.push(...nodes); },
+      replaceChildren(...nodes) { this.children = nodes; },
+      showModal() { this.open = true; }, close() { this.open = false; },
+      querySelector:element, setAttribute() {}, addEventListener() {}
+    };
+  }
+  const elements = new Map();
+  function byID(id) {
+    if (!elements.has(id)) elements.set(id, element());
+    return elements.get(id);
+  }
+  const contents = e => [e.textContent ?? "", ...e.children.map(contents)].join(" ").trim();
+  const details = byID("details"), open = byID("open"), series = byID("series");
+  details.dataset.open = "details";
+  open.dataset.open = "open";
+  series.dataset.open = "series";
+  byID("data").textContent = "null";
+  let fileText = lines(partialInventory()) + "\n", scheduled;
+  const handle = {getFile:() => new Blob([fileText])};
+  const document = {getElementById:byID, createElement:element, createElementNS:element,
+    querySelectorAll:() => [details, open, series], addEventListener() {}};
+  runInNewContext(["readings.js", "dashboard.js"].map(name => readFileSync(__dirname+"/"+name,"utf8")).join("\n"), {
+    document, window:{showOpenFilePicker:async () => [handle], addEventListener() {}},
+    ResizeObserver:class { observe() {} }, setTimeout(fn) { scheduled = fn; }, clearTimeout() { scheduled = undefined; }
+  });
+  open.onclick();
+  assert.match(contents(byID("panelBody")), /新建.*文件/);
+  await byID("follow").onclick();
+  await new Promise(setImmediate);
+  assert.equal(byID("down").textContent, "1");
+  assert.equal(byID("up").textContent, "0");
+  details.onclick();
+  assert.match(contents(byID("panelBody")), /来源 1 未知.*来源 2 2 个节点.*来源 3 0 个节点/);
+  const lost = (at, reason) => ({...frame(at), controllerVersion:{state:"unavailable",reason},
+    mode:missing, groups:missing, proxyProviders:missing, ruleProviders:missing, kernelTraffic:missing});
+  fileText += lines(lost(2100,"process_changed")) + "\n";
+  await scheduled();
+  assert.equal(byID("panel").open, true);
+  assert.match(contents(byID("panelBody")), /内核 不可用/);
+  assert.doesNotMatch(contents(byID("panelBody")), /来源 2|节点 02|活动连接 4 条/);
+  fileText = lines(partialInventory()) + "\n";
+  await scheduled();
+  assert.match(contents(byID("panelBody")), /节点 02/);
+  byID("panel").close();
+  series.onclick();
+  assert.match(contents(byID("panelBody")), /9,007,199,254,740,993 B/);
+  fileText += lines(lost(2100,"denied")) + "\n";
+  await scheduled();
+  assert.equal(byID("panel").open, true);
+  assert.match(contents(byID("panelBody")), /没有取得可显示的流量样本/);
+  assert.doesNotMatch(contents(byID("panelBody")), /9,007,199,254,740,993|本机时间/);
+  byID("panel").close();
+  fileText = lines(partialInventory()) + "\n";
+  fileText += "{";
+  await scheduled();
+  assert.equal(byID("notice").hidden, true);
+  details.onclick();
+  fileText += "\n";
+  await scheduled();
+  assert.equal(scheduled, undefined);
+  assert.equal(byID("stop").hidden, true);
+  assert.equal(byID("down").textContent, "1");
+  assert.match(byID("notice").textContent, /跟随.*停止/);
+  assert.match(byID("notice").textContent, /修复.*重新选择/);
+  assert.equal(byID("panel").open, true);
+  assert.match(contents(byID("panelBody")), /跟随已停止.*修复.*重新选择/);
+  assert.match(contents(byID("panelBody")), /节点 02/);
+  byID("panel").close();
+  open.onclick();
+  const map = {source:"asus-map", model:"RT-AX82U", firmware:"3004.388.10_2", at:5000,
+    rx:null, tx:0, used:256, total:512, free:256, cpu:[1,2,3]};
+  await byID("file").onchange({target:{files:[new Blob([lines(map)])]}});
+  assert.equal(byID("down").textContent, "—");
+  assert.equal(byID("up").textContent, "0");
+  assert.match(byID("sampleTime").textContent, /读取.*设备.*滞后/);
+});
+
+test("follow waits for LF and rejects each completed bad record, including a blank line", async () => {
+  const first = lines(frame(1)), second = lines(frame(2001));
+  const read = text => readLocal(new Blob([text]), true);
+  assert.equal(await read(first), null);
+  assert.equal((await read(first + "\r\n" + second)).at, 1);
+  assert.equal((await read(first + "\r\n" + second + "\n")).at, 2001);
+  for (const tail of ["{\n", " \n", "\n"]) await assert.rejects(() => read(first + "\n" + tail));
+  const invalid = {...frame(1001), proxyProviders:got([{id:"a".repeat(24)}])};
+  await assert.rejects(() => read(lines(frame(1), invalid, frame(2001)) + "\n"));
+  const full = lines(...Array.from({length:30}, (_, i) => frame(i + 1))) + "\n";
+  assert.equal((await read(full + second)).points.length, 30);
+  await assert.rejects(() => read(full + second + "\n"), /30.*新建/);
+});
+
 test("measured zero, break and decimal byte counters", () => {
   const r = parseSamples(lines(frame(1),{...frame(2001),kernelTraffic:missing},frame(4001,"125000")));
   assert.deepEqual(r.points.map(p=>p.down),[0,null,1]);

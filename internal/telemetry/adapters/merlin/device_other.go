@@ -2,7 +2,15 @@
 
 package merlin
 
-import "context"
+import (
+	"context"
+
+	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
+)
+
+func LocalCollector(string) (func(context.Context) domain.Snapshot, error) {
+	return nil, errDevice
+}
 
 func InitPage() bool      { return false }
 func LockInstall() bool   { return false }

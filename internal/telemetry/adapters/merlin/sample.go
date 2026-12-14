@@ -47,6 +47,11 @@ type state struct {
 	Used    []int64
 }
 
+func bootLabel(seed [32]byte) string {
+	sum := sha256.Sum256(seed[:])
+	return hex.EncodeToString(sum[:12])
+}
+
 // Software-center RPCs run in separate processes. One private tmpfs file
 // shares a single redacted frame and a random ID namespace for this core.
 func sample(dir string, now, ticket int64, running func() (string, error), read func([32]byte) (domain.Snapshot, error)) (domain.Snapshot, error) {
@@ -115,8 +120,7 @@ func sample(dir string, now, ticket int64, running func() (string, error), read 
 	if after, err := running(); err != nil || after != id {
 		return zero, errDevice
 	}
-	sum := sha256.Sum256(s.Salt[:])
-	s.Frame.BootID = hex.EncodeToString(sum[:12])
+	s.Frame.BootID = bootLabel(s.Salt)
 	if err := fitFrame(&s.Frame); err != nil {
 		return zero, errDevice
 	}

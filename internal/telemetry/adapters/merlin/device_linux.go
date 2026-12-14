@@ -2,6 +2,7 @@ package merlin
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -72,6 +73,65 @@ func CheckViewer() bool {
 	return err == nil
 }
 
+func coreInstance(pid string) (string, error) {
+	id, err := strconv.Atoi(pid)
+	if err != nil || id < 2 || strconv.Itoa(id) != pid {
+		return "", errDevice
+	}
+	b, err := os.ReadFile("/proc/" + pid + "/stat")
+	fields := strings.Fields(string(b))
+	if err != nil || len(fields) < 22 || fields[0] != pid || fields[1] != "(clash)" || fields[2] == "Z" {
+		return "", errDevice
+	}
+	if _, err := strconv.ParseUint(fields[21], 10, 64); err != nil {
+		return "", errDevice
+	}
+	return pid + "-" + fields[21], nil
+}
+
+func localClient(token string, seed [32]byte) (*mihomo.Client, error) {
+	return mihomo.NewDevice(os.Getenv("ROUTEPANEL_MC2_ENDPOINT"), os.Getenv("ROUTEPANEL_LAN"), token, seed)
+}
+
+func observe(ctx context.Context, client *mihomo.Client) domain.Snapshot {
+	frame := client.ReadActive(ctx)
+	var u syscall.Rusage
+	if frame.Controller.State == domain.Observed && syscall.Getrusage(syscall.RUSAGE_SELF, &u) == nil && u.Maxrss > 0 {
+		frame.Collector = &domain.Usage{PeakRSSKiB: int64(u.Maxrss), CPUUs: (u.Utime.Nano() + u.Stime.Nano()) / 1000}
+	}
+	return frame
+}
+
+// LocalCollector runs in an administrator's foreground process only. It never
+// reads a web ticket, writes a frame file, or follows a replacement core.
+func LocalCollector(token string) (func(context.Context) domain.Snapshot, error) {
+	pid := os.Getenv("ROUTEPANEL_MC2_PID")
+	start, err := coreInstance(pid)
+	if err != nil {
+		return nil, err
+	}
+	var seed [32]byte
+	rand.Read(seed[:])
+	client, err := localClient(token, seed)
+	if err != nil {
+		return nil, err
+	}
+	boot := bootLabel(seed)
+	return func(ctx context.Context) domain.Snapshot {
+		if before, err := coreInstance(pid); err != nil || before != start {
+			return mihomo.ProcessChanged()
+		}
+		s := observe(ctx, client)
+		if after, err := coreInstance(pid); err != nil || after != start {
+			return mihomo.ProcessChanged()
+		}
+		if s.Controller.State == domain.Observed {
+			s.BootID = boot
+		}
+		return s
+	}, nil
+}
+
 // Reply is for the fixed, same-device software-center method. The client cannot
 // supply a URL, port, PID, config file or any arguments for the controller.
 func Reply(ctx context.Context, token string) string {
@@ -81,29 +141,18 @@ func Reply(ctx context.Context, token string) string {
 		return "rp1.viewer"
 	}
 	pid := os.Getenv("ROUTEPANEL_MC2_PID")
-	id, err := strconv.Atoi(pid)
-	if err != nil || id < 2 || strconv.Itoa(id) != pid || token == "" {
+	if token == "" {
 		return "rp1.offline"
 	}
 	instance := func() (string, error) {
-		b, err := os.ReadFile("/proc/" + pid + "/stat")
-		fields := strings.Fields(string(b))
-		if err != nil || len(fields) < 22 || fields[1] != "(clash)" || fields[2] == "Z" {
-			return "", errDevice
-		}
-		return pid + "-" + fields[21], nil
+		return coreInstance(pid)
 	}
 	s, err := sample("/tmp/routepanel-live", now.UnixMilli(), ticket, instance, func(seed [32]byte) (domain.Snapshot, error) {
-		client, err := mihomo.NewDevice(os.Getenv("ROUTEPANEL_MC2_ENDPOINT"), os.Getenv("ROUTEPANEL_LAN"), token, seed)
+		client, err := localClient(token, seed)
 		if err != nil {
 			return domain.Snapshot{}, errDevice
 		}
-		frame := client.ReadActive(ctx)
-		var u syscall.Rusage
-		if syscall.Getrusage(syscall.RUSAGE_SELF, &u) == nil && u.Maxrss > 0 {
-			frame.Collector = &domain.Usage{PeakRSSKiB: int64(u.Maxrss), CPUUs: (u.Utime.Nano() + u.Stime.Nano()) / 1000}
-		}
-		return frame, nil
+		return observe(ctx, client), nil
 	})
 	if errors.Is(err, ErrBusy) {
 		return "rp1.busy"

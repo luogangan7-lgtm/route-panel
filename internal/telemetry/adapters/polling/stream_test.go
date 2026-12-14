@@ -98,3 +98,31 @@ func TestLeaveDiscardsQueuedObservation(t *testing.T) {
 		}
 	})
 }
+
+func TestSlowFailureKeepsQuietPeriod(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		s := New(func(ctx context.Context) domain.Snapshot {
+			calls.Add(1)
+			select {
+			case <-time.After(4 * time.Second):
+			case <-ctx.Done():
+			}
+			return domain.Snapshot{Controller: domain.Reading[string]{State: domain.Unavailable, Reason: "timeout"}}
+		})
+		ch, stop := s.Subscribe()
+		<-ch
+		time.Sleep(1999 * time.Millisecond)
+		synctest.Wait()
+		if calls.Load() != 1 {
+			stop()
+			t.Fatal("read restarted immediately after a slow failure")
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		stop()
+		if calls.Load() != 2 {
+			t.Fatal("expected one retry after quiet period")
+		}
+	})
+}
