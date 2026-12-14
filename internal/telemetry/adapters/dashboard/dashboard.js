@@ -167,7 +167,7 @@ function render() {
   el("stop").hidden = !handle;
   el("choose").hidden = !!handle;
   if (!onRouter) refreshBadge();
-  if (onRouter && panel.open) showPanel(panel.dataset.view,true);
+  if (panel.open && panel.dataset.view!=="open") showPanel(panel.dataset.view,true);
   draw();
 }
 

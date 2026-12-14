@@ -46,7 +46,7 @@ test("a node cannot be bound to a provider with an unknown inventory", () => {
   assert.throws(() => parseSamples(lines(f)));
 });
 
-test("dashboard shows missing inventory, preserves the last frame on follow failure and explains page time", async () => {
+test("dashboard refreshes open details on loss, preserves good data on file errors and explains page time", async () => {
   const {readFileSync} = require("node:fs");
   const {runInNewContext} = require("node:vm");
   function element() {
@@ -64,14 +64,15 @@ test("dashboard shows missing inventory, preserves the last frame on follow fail
     return elements.get(id);
   }
   const contents = e => [e.textContent ?? "", ...e.children.map(contents)].join(" ").trim();
-  const details = byID("details"), open = byID("open");
+  const details = byID("details"), open = byID("open"), series = byID("series");
   details.dataset.open = "details";
   open.dataset.open = "open";
+  series.dataset.open = "series";
   byID("data").textContent = "null";
   let fileText = lines(partialInventory()) + "\n", scheduled;
   const handle = {getFile:() => new Blob([fileText])};
   const document = {getElementById:byID, createElement:element, createElementNS:element,
-    querySelectorAll:() => [details, open], addEventListener() {}};
+    querySelectorAll:() => [details, open, series], addEventListener() {}};
   runInNewContext(["readings.js", "dashboard.js"].map(name => readFileSync(__dirname+"/"+name,"utf8")).join("\n"), {
     document, window:{showOpenFilePicker:async () => [handle], addEventListener() {}},
     ResizeObserver:class { observe() {} }, setTimeout(fn) { scheduled = fn; }, clearTimeout() { scheduled = undefined; }
@@ -84,7 +85,26 @@ test("dashboard shows missing inventory, preserves the last frame on follow fail
   assert.equal(byID("up").textContent, "0");
   details.onclick();
   assert.match(contents(byID("panelBody")), /来源 1 未知.*来源 2 2 个节点.*来源 3 0 个节点/);
+  const lost = (at, reason) => ({...frame(at), controllerVersion:{state:"unavailable",reason},
+    mode:missing, groups:missing, proxyProviders:missing, ruleProviders:missing, kernelTraffic:missing});
+  fileText += lines(lost(2100,"process_changed")) + "\n";
+  await scheduled();
+  assert.equal(byID("panel").open, true);
+  assert.match(contents(byID("panelBody")), /内核 不可用/);
+  assert.doesNotMatch(contents(byID("panelBody")), /来源 2|节点 02|活动连接 4 条/);
+  fileText = lines(partialInventory()) + "\n";
+  await scheduled();
+  assert.match(contents(byID("panelBody")), /节点 02/);
   byID("panel").close();
+  series.onclick();
+  assert.match(contents(byID("panelBody")), /9,007,199,254,740,993 B/);
+  fileText += lines(lost(2100,"denied")) + "\n";
+  await scheduled();
+  assert.equal(byID("panel").open, true);
+  assert.match(contents(byID("panelBody")), /没有取得可显示的流量样本/);
+  assert.doesNotMatch(contents(byID("panelBody")), /9,007,199,254,740,993|本机时间/);
+  byID("panel").close();
+  fileText = lines(partialInventory()) + "\n";
   fileText += "{";
   await scheduled();
   assert.equal(byID("notice").hidden, true);
