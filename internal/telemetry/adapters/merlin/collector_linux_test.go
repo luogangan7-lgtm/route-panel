@@ -22,6 +22,11 @@ func TestLocalCollectorPinnedLifetime(t *testing.T) {
 	if err := os.Symlink("/bin/sleep", path); err != nil {
 		t.Fatal(err)
 	}
+	if output, err := exec.CommandContext(t.Context(), path, "0").CombinedOutput(); err != nil {
+		canonical := exec.CommandContext(t.Context(), path, "0")
+		canonical.Args[0] = "sleep"
+		t.Fatalf("temporary sleep alias: %v, %.120q, original argv[0]: %v", err, output, canonical.Run())
+	}
 	core := exec.CommandContext(t.Context(), path, "60")
 	if err := core.Start(); err != nil {
 		t.Fatal(err)
