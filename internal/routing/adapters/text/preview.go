@@ -49,7 +49,7 @@ func (f *HTTPSFile) plan(approved Source, address string, policy domain.PolicyRe
 
 	// Bind even unused pool entries without retaining their IDs or the address.
 	scope := sha256.New()
-	fmt.Fprintf(scope, "%x:%s:%d:", bound, source.TrustedSHA256, f.epoch)
+	fmt.Fprintf(scope, "%x:%s:%s:", bound, source.TrustedSHA256, f.epoch)
 	for _, id := range slices.Sorted(maps.Keys(policy.Pools)) {
 		fmt.Fprintf(scope, "%q:%t;", id, policy.Pools[id])
 	}

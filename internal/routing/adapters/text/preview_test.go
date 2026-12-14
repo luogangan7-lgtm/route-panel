@@ -229,6 +229,74 @@ func TestFileRefreshSameRevisionReplacement(t *testing.T) {
 	}
 }
 
+func TestFileRefreshCandidateLifetime(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		replace     bool
+		newInstance bool
+	}{
+		{name: "same bytes remain current"},
+		{name: "replacement then original bytes", replace: true},
+		{name: "recreated cache", newInstance: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			network := localTLS(t, func(w http.ResponseWriter, _ *http.Request) {
+				if calls.Add(1) == 2 && tc.replace {
+					w.Header().Set("ETag", `"b"`)
+					io.WriteString(w, "second.example")
+					return
+				}
+				w.Header().Set("ETag", `"a"`)
+				io.WriteString(w, "first.example")
+			})
+			f := new(HTTPSFile)
+			s := fixtureSource
+			p, c := refreshFixture()
+			check := func(wantChanged bool) Candidate {
+				t.Helper()
+				cache, changed, err := f.check(t.Context(), s, fileURL, network)
+				if err != nil || changed != wantChanged {
+					t.Fatal("unexpected refresh", changed, err)
+				}
+				return cache.Candidate()
+			}
+			first := check(true)
+			plan, err := f.Preview(s, fileURL, p, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.replace {
+				check(true)
+			}
+			if tc.newInstance {
+				f = new(HTTPSFile)
+			}
+			lost := tc.replace || tc.newInstance
+			if check(lost) != first {
+				t.Fatal("expected original bytes")
+			}
+			requests := calls.Load()
+			file, order, err := f.Confirm(plan, s, fileURL, p, c)
+			if lost {
+				if err == nil || file != (Candidate{}) || order.BaseVersion() != 0 {
+					t.Error("original preview revived after candidate loss")
+				}
+			} else if err != nil || file != first || order.BaseVersion() != p.Version {
+				t.Error("unchanged candidate lost its preview")
+			}
+			fresh, err := f.Preview(s, fileURL, p, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			file, order, err = f.Confirm(fresh, s, fileURL, p, c)
+			if err != nil || file != first || order.BaseVersion() != p.Version || calls.Load() != requests {
+				t.Fatal("fresh preview lost the accepted bytes or refetched")
+			}
+		})
+	}
+}
+
 func TestFileRefreshUnavailableDuringCheck(t *testing.T) {
 	var calls atomic.Int32
 	started := make(chan struct{})
