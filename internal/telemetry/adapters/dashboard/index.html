@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{{digest}}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>网络总览 · RoutePanel</title>
+<style>{{style}}</style>
+</head>
+<body>
+<aside>
+  <div class="brand">
+    <svg viewBox="0 0 36 36" width="36" height="36" aria-hidden="true">
+      <rect width="36" height="36" rx="10" fill="var(--accent)"/>
+      <path d="M7 22H13L20 10H29" stroke="var(--paper)"/><path d="M7 28H15L22 16H29" stroke="var(--signal)"/>
+    </svg>RoutePanel
+  </div>
+  <div class="device"><small id="sourceTitle"></small><strong id="device"></strong><span id="source"></span></div>
+  <nav aria-label="只读视图">
+    <a href="#overview" aria-current="page"><svg aria-hidden="true" viewBox="0 0 19.6 19.6"><path d="M0.8 0.8H7.8V7.8H0.8V0.8ZM11.8 0.8H18.8V7.8H11.8V0.8ZM0.8 11.8H7.8V18.8H0.8V11.8ZM11.8 11.8H18.8V18.8H11.8V11.8Z"/></svg>网络总览</a>
+    <button data-open="details"><svg aria-hidden="true" viewBox="0 0 20.6 19.6"><path d="M6.8 9.8H10.8M10.8 9.8V3.8H13.8M10.8 9.8V15.8H13.8M0.8 6.8H6.8V12.8H0.8V6.8ZM13.8 0.8H19.8V6.8H13.8V0.8ZM13.8 12.8H19.8V18.8H13.8V12.8Z"/></svg><span id="navDetails">运行详情</span></button>
+    <button data-open="series"><svg aria-hidden="true" viewBox="0 0 21.6 14.6"><path d="M0.8 13.8V9.8C0.8 -2.2 20.8 -2.2 20.8 9.8V13.8M10.8 10.8L15.8 4.8M8.8 13.8H12.8"/></svg>流量明细</button>
+    <button data-open="checks"><svg aria-hidden="true" viewBox="0 0 17.6 21.6"><path d="M4.8 9.8L7.8 12.8L12.8 7.8M8.8 0.8L16.8 3.8V10.8C16.8 14.1333 14.1333 17.4667 8.8 20.8C3.46667 17.4667 0.8 14.1333 0.8 10.8V3.8L8.8 0.8Z"/></svg>分流与隐私</button>
+    <button data-open="about"><svg aria-hidden="true" viewBox="0 0 16.6 19.6"><path d="M4.8 5.8H11.8M4.8 9.8H11.8M4.8 13.8H8.8M0.8 0.8H15.8V18.8H0.8V0.8Z"/></svg>采样说明</button>
+  </nav>
+  <div class="version"><strong id="versionTitle"></strong><span id="version"></span><span id="firmware"></span></div>
+</aside>
+<main id="overview">
+  <header>
+    <div><h1>网络总览</h1><p id="byline"></p></div>
+    <div class="actions">
+      <span class="tag" id="badge"></span>
+      <button id="back" hidden>返回原页</button>
+      <button id="stop" hidden>停止跟随</button>
+      <button id="choose" data-open="open">打开采样</button>
+    </div>
+  </header>
+  <p id="notice" role="status" hidden></p>
+  <div class="top">
+    <section id="hero" aria-labelledby="heroTitle">
+      <div class="spread"><h2 id="heroTitle"></h2><span class="tag" id="health"></span></div>
+      <svg class="pattern" aria-hidden="true" viewBox="0 0 151 74">
+        <path d="M1 45H38L63 1H122" opacity=".16"/><path d="M10 54H47L72 10H131" opacity=".28"/>
+        <path d="M19 63H56L81 19H140" opacity=".4"/><path d="M28 72H65L90 28H149" opacity=".52"/>
+      </svg>
+      <strong id="headline"></strong>
+      <p id="summary"></p>
+      <dl id="metrics"></dl>
+      <button class="primary" data-open="details"><span id="explore"></span><span aria-hidden="true">→</span></button>
+    </section>
+    <section id="traffic" aria-labelledby="chartTitle">
+      <div class="spread"><h2 id="chartTitle"></h2><small id="unit"></small></div>
+      <div class="rates">
+        <div><span class="dot" id="rx"></span><strong id="down"></strong></div>
+        <div><span class="dot" id="tx"></span><strong id="up"></strong></div>
+        <button class="link" data-open="series">明细 <span aria-hidden="true">→</span></button>
+      </div>
+      <div id="plot">
+        <svg id="chart" role="img" aria-label="采样速率曲线，具体数值可在流量明细查看"></svg>
+        <div id="tip" hidden></div>
+        <input type="range" id="cursor" min="0" step="1" aria-label="逐点查看读数" hidden>
+        <span id="noData" hidden></span>
+      </div>
+    </section>
+  </div>
+  <div class="bottom">
+    <section class="history">
+      <div class="spread"><h2 id="eventTitle"></h2><button class="link" data-open="about">采样说明</button></div>
+      <ol id="events"></ol>
+      <footer class="spread"><span id="origin"></span><span id="sampleTime"></span></footer>
+    </section>
+    <div class="stack">
+      <section id="resource">
+        <div class="spread"><h2 id="resourceTitle"></h2><button class="link" data-open="details">查看详情 <span aria-hidden="true">→</span></button></div>
+        <div id="resourceBody"></div>
+      </section>
+      <section class="checks">
+        <h2>分流与隐私</h2>
+        <button data-open="checks">分流规则<span id="rules"></span><svg aria-hidden="true" viewBox="0 0 6.7 11.7"><path d="M0.85 0.85L5.85 5.85L0.85 10.85"/></svg></button>
+        <button data-open="checks">DNS 与 WebRTC<span class="tag warn">未检测</span><svg aria-hidden="true" viewBox="0 0 6.7 11.7"><path d="M0.85 0.85L5.85 5.85L0.85 10.85"/></svg></button>
+      </section>
+    </div>
+  </div>
+</main>
+<dialog id="panel" aria-labelledby="panelTitle">
+  <div class="spread"><h2 id="panelTitle"></h2><button id="close" aria-label="关闭">×</button></div>
+  <div id="panelBody"></div>
+  <div id="fileButtons" hidden>
+    <button id="once">打开文件</button>
+    <button id="follow" class="primary">跟随文件更新</button>
+    <input id="file" type="file" accept=".jsonl,.ndjson,.json,application/json" hidden>
+  </div>
+</dialog>
+<noscript>请在支持 JavaScript 的浏览器中打开，采样只在本机处理。</noscript>
+<script type="application/json" id="data">{{data}}</script>
+<script>{{script}}</script>
+</body>
+</html>

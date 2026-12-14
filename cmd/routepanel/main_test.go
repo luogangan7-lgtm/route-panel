@@ -18,6 +18,8 @@ func TestNoImplicitEndpointOrSecretOnCommandLine(t *testing.T) {
 		{"snapshot", "-port", "9090", "-token", "hidden-value"},
 		{"snapshot", "-port", "9090", "-samples", "31"}, {"snapshot", "-port", "9090", "-samples", "0"},
 		{"snapshot", "-port", "9090", "unexpected"}, {"apply", "-port", "9090"},
+		{"dashboard", "-port", "0"}, {"dashboard", "-samples", "3"},
+		{"dashboard", "-asus", "-port", "9090"}, {"dashboard", "-token", "hidden-value"},
 	} {
 		var out, diagnostic bytes.Buffer
 		if code := run(t.Context(), args, "hidden-value", &out, &diagnostic); code != 2 || out.Len() != 0 || strings.Contains(diagnostic.String(), "hidden-value") {
@@ -75,6 +77,22 @@ func TestSnapshotCommand(t *testing.T) {
 			if strings.Contains(out.String(), "fixture-value") || strings.Contains(out.String(), "unknown-device-value") || !strings.Contains(out.String(), `"terminalPrivacy":"unknown"`) || !strings.Contains(out.String(), `"downloadBytesPerSecond":"0"`) {
 				t.Fatal("incorrect or unsafe projection")
 			}
+			out.Reset()
+			code = run(t.Context(), []string{"dashboard", "-port", u.Port()}, "fixture-value", &out, &diagnostic)
+			if code != tc.exit || diagnostic.Len() != 0 || !strings.HasPrefix(out.String(), "<!doctype html>") ||
+				strings.Contains(out.String(), "fixture-value") || strings.Contains(out.String(), "unknown-device-value") ||
+				!strings.Contains(out.String(), `"window":[{"at":`) || !strings.Contains(out.String(), `"uploadBytesPerSecond":"0"`) {
+				t.Fatal("dashboard did not use the sanitized observation", code)
+			}
 		})
+	}
+}
+
+func TestDashboardWithoutController(t *testing.T) {
+	var out, diagnostic bytes.Buffer
+	if code := run(t.Context(), []string{"dashboard"}, "hidden-value", &out, &diagnostic); code != 0 ||
+		diagnostic.Len() != 0 || strings.Contains(out.String(), "hidden-value") ||
+		!strings.Contains(out.String(), `id="data">null</script>`) {
+		t.Fatal("empty viewer requires no credentials or default device")
 	}
 }

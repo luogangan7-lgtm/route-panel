@@ -13,3 +13,6 @@ if [ -n "$unformatted" ]; then
 fi
 go vet ./...
 go test -count=1 ./...
+node --check internal/telemetry/adapters/dashboard/dashboard.js
+node --check scripts/dev/asus-map.cjs
+node --test internal/telemetry/adapters/dashboard/readings.test.cjs
