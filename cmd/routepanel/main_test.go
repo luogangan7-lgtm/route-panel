@@ -183,6 +183,19 @@ func TestDashboardLosesProtectionAfterSuccess(t *testing.T) {
 	})
 }
 
+func TestCancelWhileWritingEarlyStopDiagnostic(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	read := func(context.Context) domain.Snapshot {
+		return domain.Snapshot{Controller: domain.Reading[string]{State: domain.Unavailable, Reason: "denied"}}
+	}
+	var out, diagnostic bytes.Buffer
+	code := collectSamples(ctx, read, 2, true, false, &out, io.MultiWriter(&diagnostic, cancelOnWrite{cancel}))
+	if code != 130 || out.Len() != 0 || diagnostic.String() != "控制器拒绝读取，采样已停止。未生成仪表盘。\n" {
+		t.Fatalf("code %d, HTML bytes %d, diagnostic %q", code, out.Len(), diagnostic.String())
+	}
+}
+
 func TestDashboardWithoutController(t *testing.T) {
 	var out, diagnostic bytes.Buffer
 	if code := run(t.Context(), []string{"dashboard"}, "hidden-value", &out, &diagnostic); code != 0 ||

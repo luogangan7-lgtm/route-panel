@@ -117,7 +117,14 @@ function activeView(input, providers, ids) {
     return {name: "节点 " + String(index).padStart(2,"0"), source, count, code:n.nodeId.slice(0,8)};
   });
   check(total === proxy + direct + unresolved);
-  return {total, proxy, direct, unresolved, nodes};
+  const view = {total, proxy, direct, unresolved, nodes};
+  const reasons = a.unresolvedReasons;
+  if (reasons !== undefined) {
+    const incompleteChain = integer(reasons?.incompleteChain), unmatchedInventory = integer(reasons?.unmatchedInventory);
+    check(unresolved > 0 && incompleteChain + unmatchedInventory === unresolved);
+    view.unresolvedReasons = {incompleteChain, unmatchedInventory};
+  }
+  return view;
 }
 
 function kernelView(f, points) {

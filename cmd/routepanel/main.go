@@ -144,6 +144,9 @@ func collectSamples(ctx context.Context, read func(context.Context) domain.Snaps
 					}
 					fmt.Fprintln(diagnostic, message)
 				}
+				if ctx.Err() != nil {
+					return 130
+				}
 				return 1
 			}
 			var err error

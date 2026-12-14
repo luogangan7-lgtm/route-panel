@@ -98,6 +98,7 @@ func (c *Client) countExits(rows []connection, providers proxyReply) domain.Acti
 	for _, r := range rows {
 		if len(r.Chains) == 0 || len(r.Chains) != len(r.ProviderChains) || r.Chains[0] == "" {
 			result.Unresolved++
+			result.UnresolvedReasons.IncompleteChain++
 			continue
 		}
 		// Mihomo Chain.Last is index 0. Later entries are wrappers, not selectors to resolve now.
@@ -105,6 +106,7 @@ func (c *Client) countExits(rows []connection, providers proxyReply) domain.Acti
 		switch inventory[k].kind {
 		case "":
 			result.Unresolved++
+			result.UnresolvedReasons.UnmatchedInventory++
 		case "Direct":
 			result.Direct++
 		default:
