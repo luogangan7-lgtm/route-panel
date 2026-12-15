@@ -346,14 +346,51 @@ func TestControlSocketInterruptedBind(t *testing.T) {
 	}
 }
 
+func forcedCollections() uint32 {
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+	return stats.NumForcedGC
+}
+
+func TestObserverOutlastsArmedRelease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := &manager{dir: t.TempDir(), ctx: t.Context(), proc: &coreproc.Process{}}
+		before := forcedCollections()
+		if m.run(Request{Action: "status"}).Status != "ok" || m.idle == nil {
+			t.Fatal("release not armed")
+		}
+		watch := func(context.Context, *coreproc.Process, int, string, int, bool, io.Writer) int {
+			time.Sleep(6 * time.Second)
+			synctest.Wait()
+			if forcedCollections() != before {
+				t.Error("previous timer fired during observation")
+			}
+			return 0
+		}
+		if m.observe(t.Context(), Request{Samples: 1}, io.Discard, watch).Status != "observed" {
+			t.Fatal("observation failed")
+		}
+		time.Sleep(5*time.Second - time.Nanosecond)
+		synctest.Wait()
+		if forcedCollections() != before {
+			t.Fatal("released before five idle seconds")
+		}
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		if forcedCollections() != before+1 {
+			t.Fatal("expected one release at five idle seconds")
+		}
+		time.Sleep(6 * time.Second)
+		synctest.Wait()
+		if forcedCollections() != before+1 {
+			t.Fatal("repeated release without activity")
+		}
+	})
+}
+
 func TestReclaimOnlyAfterLastObserver(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := &manager{dir: t.TempDir(), ctx: t.Context(), proc: &coreproc.Process{}}
-		forced := func() uint32 {
-			var stats runtime.MemStats
-			runtime.ReadMemStats(&stats)
-			return stats.NumForcedGC
-		}
 		release := make(chan struct{})
 		done := make(chan Reply, 1)
 		watch := func(ctx context.Context, _ *coreproc.Process, _ int, _ string, n int, _ bool, _ io.Writer) int {
@@ -362,14 +399,14 @@ func TestReclaimOnlyAfterLastObserver(t *testing.T) {
 			}
 			return 0
 		}
-		before := forced()
+		before := forcedCollections()
 		go func() { done <- m.observe(t.Context(), Request{Samples: 30}, io.Discard, watch) }()
 		synctest.Wait()
 		if m.observe(t.Context(), Request{Samples: 1}, io.Discard, watch).Status != "observed" {
 			t.Error("second reader failed")
 		}
 		time.Sleep(10 * time.Second)
-		if forced() != before {
+		if forcedCollections() != before {
 			t.Error("released memory while still sampling")
 		}
 		close(release)
@@ -382,12 +419,12 @@ func TestReclaimOnlyAfterLastObserver(t *testing.T) {
 				t.Fatal("readback failed")
 			}
 		}
-		if forced() != before {
+		if forcedCollections() != before {
 			t.Fatal("forced a collection during a burst")
 		}
 		time.Sleep(10 * time.Second)
 		synctest.Wait()
-		if forced() != before+1 {
+		if forcedCollections() != before+1 {
 			t.Fatal("expected one release after the last reader went idle")
 		}
 	})
