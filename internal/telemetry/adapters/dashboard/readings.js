@@ -190,6 +190,18 @@ function kernelView(f, points, localInput = false) {
 
 const sampleLimitError = new Error("每个文件最多 30 行。请为下一轮采样新建文件并重新选择。");
 
+function exitKey(node) {
+  return (node.providerId ?? "") + "/" + node.nodeId;
+}
+
+function matchesPreviousList(f, active, previous) {
+  const w = active.exitWindow;
+  if (!previous || (f.delta !== undefined && f.delta?.fromMs !== previous.at) ||
+      w.readAtMs <= previous.readAtMs || w.matched + w.previousUnmatched !== previous.proxy) return false;
+  return f.activeExits.value.nodes.every((node, i) =>
+    (active.nodes[i].transfer?.matched ?? 0) <= (previous.counts.get(exitKey(node)) ?? 0));
+}
+
 function parseSamples(text, localInput = false) {
   const records = text.endsWith("\n") ? text.slice(0, -1) : text;
   const lines = records.split("\n", 31);
@@ -197,7 +209,7 @@ function parseSamples(text, localInput = false) {
   lines[0] = lines[0].trimStart();
   if (JSON.parse(lines[0])?.source === "asus-map") return mapWindow(lines);
   const points = [];
-  let view, boot;
+  let view, boot, previousList;
   for (const line of lines) {
     const f = JSON.parse(line);
     const at = integer(f.evidenceAtMs);
@@ -205,15 +217,28 @@ function parseSamples(text, localInput = false) {
     const version = observed(f.controllerVersion);
     check(version === null || version === "v1.19.35");
     const p = point(at, version && observed(f.kernelTraffic));
-    const prev = points.at(-1);
-    if (!version || boot !== f.bootId || (prev && (
-      at <= prev.at || stale(prev.at, at) ||
-      (prev.down != null && p.down != null &&
-       (BigInt(p.downTotal) < BigInt(prev.downTotal) || BigInt(p.upTotal) < BigInt(prev.upTotal)))
-    ))) points.length = 0;
     while (points.length && at - points[0].at >= 60000) points.shift();
+    const prev = points.at(-1);
+    const lastTraffic = points.findLast(q => q.downTotal != null);
+    const rollback = lastTraffic && p.downTotal != null &&
+      (BigInt(p.downTotal) < BigInt(lastTraffic.downTotal) || BigInt(p.upTotal) < BigInt(lastTraffic.upTotal));
+    if (!version || boot !== f.bootId || (prev && (at <= prev.at || stale(prev.at, at))) || rollback) points.length = 0;
+    const first = !view;
+    if (!points.length) previousList = undefined;
     if (version) points.push(p);
     view = kernelView(f, points, localInput);
+    if (localInput && view.active != null) {
+      const active = view.active, w = active.exitWindow;
+      // A slow reader can skip a frame. A standalone first record has no visible predecessor.
+      if (!first && w && !matchesPreviousList(f, active, previousList)) {
+        active.readAtMs = w.readAtMs;
+        delete active.exitWindow;
+        for (const node of active.nodes) delete node.transfer;
+      }
+      previousList = {at, readAtMs:w?.readAtMs ?? 0, proxy:active.proxy,
+        counts:new Map(f.activeExits.value.nodes.map(n => [exitKey(n), n.connections]))};
+      p.exits = active;
+    } else previousList = undefined;
     boot = f.bootId;
   }
   return view;

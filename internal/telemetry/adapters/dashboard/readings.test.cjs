@@ -70,6 +70,7 @@ function dashboardElements() {
       children:[], dataset:{}, style:{}, parentElement:{dataset:{},style:{}},
       append(...nodes) { this.children.push(...nodes); },
       replaceChildren(...nodes) { this.children = nodes; },
+      focus() { document.activeElement = this; },
       showModal() { this.open = true; document.activeElement = byID("close"); }, close() { this.open = false; },
       querySelector:element, setAttribute(key, value) { this[key] = value; },
       removeAttribute(key) { delete this[key]; }, addEventListener() {}
@@ -210,6 +211,48 @@ test("embedded and imported details show observed window rates, coverage and fre
   assert.equal(details(), embedded);
 });
 
+test("local history opens the chosen sample, preserves the latest frame and returns to its row", async () => {
+  const {readFileSync} = require("node:fs"), {runInNewContext} = require("node:vm");
+  const {byID,contents,document} = dashboardElements(), f = exitFrame();
+  byID("data").textContent = "null";
+  document.querySelectorAll = () => [];
+  document.addEventListener = () => {};
+  const page = {document,window:{addEventListener(){}},ResizeObserver:class { observe() {} },clearTimeout};
+  runInNewContext(["readings.js","dashboard.js"].map(name=>readFileSync(__dirname+"/"+name,"utf8")).join("\n"),page);
+  const count = {...f, evidenceAtMs:10000, kernelTraffic:missing, exitWindow:undefined};
+  const gap = {...count, evidenceAtMs:11000, activeExits:missing};
+  const zero = {...count, evidenceAtMs:12000, activeExits:got({total:0, direct:0, unresolved:0, nodes:[]})};
+  page.showPanel("open");
+  await byID("file").onchange({target:{files:[new Blob([lines(f,count,gap,zero)])]}});
+  page.showPanel("series");
+  const body = byID("panelBody").children[1], rows = body.children.at(-1).children;
+  assert.equal(rows.length,5);
+  assert.match(contents(rows[3]),/回看/);
+  assert.doesNotMatch(contents(rows[2]),/回看/);
+  const open = i => rows[i].children.at(-1).children[0];
+  const before = contents(body);
+  byID("panel").scrollTop = 37;
+  open(4).onclick();
+  assert.equal(byID("panelTitle").textContent,"历史出口");
+  assert.equal(document.activeElement,body.children[0]);
+  assert.match(contents(body),/采样时间.*:09.*内核下载 \/ 上传 1 \/ 0 Mbps.*连接列表读取于.*:08.*节点 02.*有收发 3 条.*下载均速 1 Mbps.*上传均速 2 Mbps/);
+  assert.equal(byID("headline").textContent,"当前无活动连接");
+  document.activeElement.onclick();
+  assert.equal(contents(body),before);
+  assert.equal(document.activeElement,open(4));
+  assert.equal(byID("panel").scrollTop,37);
+  open(3).onclick();
+  assert.match(contents(body),/内核下载 \/ 上传 —/);
+  assert.match(contents(body),/没有可比较的收发窗口/);
+  assert.match(contents(body),/连接列表读取时刻未知/);
+  assert.doesNotMatch(contents(body),/均速/);
+  document.activeElement.onclick();
+  open(1).onclick();
+  assert.match(contents(body),/活动连接 0 条/);
+  byID("back").onclick();
+  assert.doesNotMatch(contents(body),/回看|节点 02|均速|历史出口/);
+});
+
 test("the private page offers only active exits, rates and sampling information", () => {
   const {readFileSync} = require("node:fs");
   const {runInNewContext} = require("node:vm");
@@ -332,6 +375,8 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
   byID("panel").close();
   series.onclick();
   assert.match(contents(byID("panelBody")), /9,007,199,254,740,993 B/);
+  assert.match(contents(byID("panelBody")), /停止跟随后，可按时间回看出口/);
+  assert.doesNotMatch(contents(byID("panelBody")), /回看$/);
   const cursor = byID("cursor");
   cursor.onfocus();
   assert.match(cursor["aria-valuetext"],/下载 1/);
@@ -342,7 +387,7 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
   assert.equal(cursor.onfocus,null);
   assert.equal(byID("panel").open, true);
   assert.match(contents(byID("panelBody")), /没有取得可显示的流量样本/);
-  assert.doesNotMatch(contents(byID("panelBody")), /9,007,199,254,740,993|本机时间/);
+  assert.doesNotMatch(contents(byID("panelBody")), /9,007,199,254,740,993|本机时间|回看/);
   byID("panel").close();
   fileText = lines(partialInventory()) + "\n";
   fileText += "{";
@@ -663,4 +708,154 @@ test("active paths use the observed source and not the current selection",()=>{
  assert.equal(get().total,0);
  f.activeExits=missing;assert.equal(get(),null);
  delete f.activeExits;assert.equal(get(),undefined);
+});
+
+test("local JSONL keeps only the sanitized exits observed at each kernel point", async () => {
+  const f = exitFrame(), [first, second] = f.activeExits.value.nodes;
+  const provider = f.proxyProviders.value[2];
+  provider.reportedNodes = 2;
+  Object.assign(second, {index:first.index, providerId:provider.id, name:"PRIVATE-NODE"});
+  f.exitWindow.nodes[0].raw = "PRIVATE-WINDOW";
+  const countOnly = {...f, evidenceAtMs:10000, exitWindow:undefined};
+  const zero = {...countOnly, evidenceAtMs:11000, activeExits:got({total:0, direct:0, unresolved:0, nodes:[]})};
+  const unknown = {...zero, evidenceAtMs:12000, activeExits:missing};
+  const absent = {...unknown, evidenceAtMs:13000, activeExits:undefined};
+  const view = await readLocal(new Blob([lines(f, countOnly, zero, unknown, absent)]), false);
+  const [measured, counted, empty, unavailable, last] = view.points;
+  assert.deepEqual(measured.exits, parseSamples(lines(f), true).active);
+  assert.deepEqual(measured.exits.nodes.map(n => [n.name,n.source]), [["节点 02","来源 2"],["节点 02","来源 3"]]);
+  assert.equal(measured.exits.exitWindow.elapsedMs, 1500);
+  assert.equal(measured.exits.nodes[0].transfer.moving, 3);
+  assert.deepEqual(counted.exits, parseSamples(lines(countOnly)).active);
+  assert.deepEqual(empty.exits, {total:0, direct:0, proxy:0, unresolved:0, nodes:[]});
+  assert.equal(Object.hasOwn(unavailable,"exits"), false);
+  assert.equal(Object.hasOwn(last,"exits"), false);
+  assert.equal(view.active, undefined);
+  const serialized = JSON.stringify(view.points);
+  for (const raw of ["PRIVATE-", first.nodeId, second.nodeId, first.providerId, second.providerId]) {
+    assert.ok(!serialized.includes(raw));
+  }
+});
+
+test("local exit history expires with its kernel points", () => {
+  const first = exitFrame(), at = first.evidenceAtMs;
+  const next = {...frame(at + 1000), bootId:first.bootId};
+  const rollback = {...next, kernelTraffic:got({...next.kernelTraffic.value, uploadTotalBytes:"0", downloadTotalBytes:"1"})};
+  const lost = {...next, controllerVersion:missing};
+  for (const records of [[{...next, bootId:"b".repeat(24)}], [{...next, evidenceAtMs:at-1}],
+    [{...next, evidenceAtMs:at+6001}], [rollback], [lost, {...next, evidenceAtMs:at+2000}]]) {
+    const view = parseSamples(lines(first, ...records), true);
+    assert.deepEqual(view.points.map(p => p.at), [records.at(-1).evidenceAtMs]);
+    assert.equal(Object.hasOwn(view.last,"exits"), false);
+  }
+  const later = Array.from({length:10}, (_, i) => ({...next, evidenceAtMs:at + (i+1)*6000}));
+  const view = parseSamples(lines(first, ...later), true);
+  assert.deepEqual(view.points.map(p => p.at), later.map(f => f.evidenceAtMs));
+  assert.ok(view.points.every(p => !Object.hasOwn(p,"exits")));
+});
+
+test("local exit history checks the last measured totals across a traffic gap", async () => {
+  const first = {...partialInventory(), bootId:"a".repeat(24), evidenceAtMs:10000};
+  const totals = first.kernelTraffic.value;
+  totals.downloadTotalBytes = "100";
+  totals.uploadTotalBytes = "9007199254740993";
+  const gap = {...first, evidenceAtMs:12000, kernelTraffic:{state:"unavailable"}};
+  const last = {...first, evidenceAtMs:14000, activeExits:got({total:0, direct:0, unresolved:0, nodes:[]})};
+  for (const [change, expected] of [
+    [{}, [4,4,0]],
+    [{downloadTotalBytes:"99"}, [0]],
+    [{uploadTotalBytes:"9007199254740992"}, [0]]
+  ]) {
+    const end = {...last, kernelTraffic:got({...totals, ...change})};
+    const file = new Blob([lines(first, gap, end) + "\n"]);
+    for (const following of [false, true]) {
+      const {points} = await readLocal(file, following);
+      assert.deepEqual(points.map(p => p.exits.total), expected);
+    }
+  }
+});
+
+test("a local restart keeps current counts but never presents transfers from the prior window", () => {
+  const f = exitFrame();
+  const first = {...f, evidenceAtMs:10000, exitWindow:undefined};
+  const gap = {...first, evidenceAtMs:12000, kernelTraffic:missing};
+  const end = {...f, evidenceAtMs:14000, exitWindow:{...f.exitWindow, readAtMs:13900, elapsedMs:2000, previousUnmatched:6}};
+  end.kernelTraffic = got({...first.kernelTraffic.value, downloadTotalBytes:"99"});
+  const read = (...records) => parseSamples(lines(...records), true);
+  const next = {...end, evidenceAtMs:16000, exitWindow:{...end.exitWindow, readAtMs:15900}};
+  for (const before of [[first,gap], [first], [{...gap, bootId:"b".repeat(24)}],
+    [{...gap, controllerVersion:missing}], [{...gap, activeExits:missing}], [{...gap, evidenceAtMs:7000}]]) {
+    const view = read(...before, end);
+    assert.equal(view.active.proxy, 18);
+    assert.equal(view.active.exitWindow, undefined);
+    assert.equal(view.last.exits, view.active);
+    assert.ok(view.active.nodes.every(n => !n.transfer));
+    assert.equal(read(...before, end, next).active.exitWindow.elapsedMs, 2000);
+  }
+  assert.equal(read(end).active.exitWindow.readAtMs, 13900);
+  assert.equal(read(gap, end).active.nodes[0].transfer.moving, 3);
+  assert.throws(() => read(first, gap, {...end, exitWindow:{...end.exitWindow, elapsedMs:0}}));
+});
+
+test("local transfers must agree with the preceding visible sample, even when proxy totals agree", async () => {
+  const first = exitFrame();
+  const last = {...first, evidenceAtMs:13000, delta:{fromMs:11000},
+    exitWindow:{...first.exitWindow, previousUnmatched:6, readAtMs:12900, elapsedMs:2000}};
+  const middle = {...first, evidenceAtMs:11000, exitWindow:undefined};
+  const [a, b] = first.activeExits.value.nodes;
+  const split = {...middle, activeExits:got({...first.activeExits.value,
+    nodes:[{...a, connections:11}, {...b, connections:7}]})};
+  // Both IDs have the same displayed prefix. Only one has enough connections.
+  for (const following of [false, true]) {
+    const read = (...frames) => readLocal(new Blob([lines(...frames) + "\n"]), following);
+    for (const [before, current] of [
+      [first, last],
+      [split, {...last, delta:undefined}],
+      [middle, {...last, exitWindow:{...last.exitWindow, previousUnmatched:3}}],
+      [first, {...last, delta:undefined, exitWindow:{...last.exitWindow, readAtMs:first.exitWindow.readAtMs}}],
+      [middle, {...last, activeExits:got({...last.activeExits.value, nodes:[{...a, providerId:undefined}, b]})}]
+    ]) {
+      const v = await read(before, current);
+      assert.equal(v.points.length, 2);
+      assert.equal(v.active.proxy, 18);
+      assert.equal(v.active.exitWindow, undefined);
+      assert.equal(v.active.readAtMs, current.exitWindow.readAtMs);
+      assert.equal(v.last.exits, v.active);
+      assert.ok(v.active.nodes.every(n => !n.transfer));
+    }
+    for (const seq of [[first, middle, last], [last], [middle, {...last, delta:undefined}]]) {
+      const v = await read(...seq);
+      assert.equal(v.active.nodes[0].transfer.matched, 12);
+      assert.ok(!JSON.stringify(v).includes(a.nodeId));
+    }
+  }
+});
+
+test("only totals still inside the local 60 second window can invalidate history", () => {
+  const first = {...partialInventory(), evidenceAtMs:10000};
+  const gap = Array.from({length:11}, (_, i) => ({...first, evidenceAtMs:15000+i*5000, kernelTraffic:missing}));
+  const end = {...first, kernelTraffic:got({...first.kernelTraffic.value, downloadTotalBytes:"99"})};
+  for (const at of [69999,70000,70001]) {
+    const {points} = parseSamples(lines(first, ...gap, {...end, evidenceAtMs:at}), true);
+    assert.deepEqual(points.map(p=>p.at), at<70000 ? [at] : [...gap.map(f=>f.evidenceAtMs),at]);
+    assert.ok(points.every(p=>p.exits.total===4));
+  }
+});
+
+test("remote, ASUS map and embedded history points omit exits", () => {
+  const f = exitFrame();
+  const remote = parseSamples(lines(f));
+  assert.equal(remote.active.total, 96);
+  assert.equal(Object.hasOwn(remote.last,"exits"), false);
+  const map = {source:"asus-map",model:"RT-AX82U",firmware:"3004.388.10_2",at:5000,
+    rx:0,tx:0,used:256,total:512,free:256,cpu:[1,2,3],activeExits:f.activeExits};
+  assert.equal(Object.hasOwn(parseSamples(lines(map),true).last,"exits"), false);
+  const {readFileSync} = require("node:fs"), {runInNewContext} = require("node:vm");
+  const {byID,document} = dashboardElements();
+  byID("data").textContent = JSON.stringify({...f, window:[{at:9000,traffic:f.kernelTraffic.value}]});
+  document.querySelectorAll = () => [];
+  document.addEventListener = () => {};
+  const page = {document,window:{addEventListener(){}},ResizeObserver:class { observe() {} },clearTimeout};
+  const scripts = ["readings.js","dashboard.js"].map(name => readFileSync(__dirname+"/"+name,"utf8"));
+  assert.equal(runInNewContext([...scripts,'original.points.every(p => !Object.hasOwn(p,"exits"))'].join("\n"),page), true);
 });
