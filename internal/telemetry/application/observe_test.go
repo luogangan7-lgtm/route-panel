@@ -101,3 +101,97 @@ func TestCounterResetOrSampleGapBreaksChart(t *testing.T) {
 		t.Errorf("without a boot ID, expected two rate samples and no delta, got %d and %v", len(f.Window), f.Delta)
 	}
 }
+
+func TestExitWindowAcrossMissingTraffic(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		up, down       uint64
+		step, recovery int64
+		wantPoints     int
+	}{
+		{"upload reset", 99, 201, 2000, 5000, 1},
+		{"download reset", 101, 199, 2000, 5000, 1},
+		{"both reset", 99, 199, 2000, 5000, 1},
+		{"equal", 100, 200, 2000, 5000, 3},
+		{"increase", 101, 201, 2000, 5000, 3},
+		{"just inside minute", 99, 199, 5000, 60999, 1},
+		{"just outside minute", 99, 199, 5000, 61001, 12},
+		{"baseline outside 30 points", 99, 199, 1000, 31000, 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := sample(1000, "boot", "home", 100)
+			active := domain.Known(domain.Activity{Total: 1, Nodes: []domain.ActiveNode{{NodeID: "n", Connections: 1}}})
+			s.Active = &active
+			o := Observer{Read: func() domain.Snapshot { return s }}
+			o.Next()
+			s.Traffic = domain.Reading[domain.Traffic]{State: domain.Unavailable}
+			// The collector pairs connection reads before passing the snapshot to the observer.
+			for at := s.AtMS + tc.step; at <= tc.recovery-1000; at += tc.step {
+				s.ExitWindow = &domain.ExitWindow{ReadAtMS: at, ElapsedMS: at - s.AtMS}
+				s.AtMS = at
+				if f := o.Next(); f.ExitWindow != s.ExitWindow || f.Active != &active || f.Delta != nil {
+					t.Fatalf("lost independent connection reading at %d: %+v", at, f)
+				}
+			}
+			transfer := domain.NodeTransfer{NodeID: "n", Matched: 1, Moving: 1, Upload: 9}
+			s.ExitWindow = &domain.ExitWindow{ReadAtMS: tc.recovery, ElapsedMS: tc.recovery - s.AtMS, Nodes: []domain.NodeTransfer{transfer}}
+			s.AtMS = tc.recovery
+			s.Traffic = domain.Known(domain.Traffic{UploadBPS: 7, DownloadBPS: 11, UploadTotal: tc.up, DownloadTotal: tc.down})
+			f := o.Next()
+			if len(s.ExitWindow.Nodes) != 1 || s.ExitWindow.Nodes[0] != transfer {
+				t.Fatal("observer changed the collector's transfer")
+			}
+			if len(f.Window) != tc.wantPoints || f.Window[len(f.Window)-1] != (Point{s.AtMS, s.Traffic.Value}) {
+				t.Errorf("recovery history has %d points, want %d ending at current reading", len(f.Window), tc.wantPoints)
+			}
+			wantExit := s.ExitWindow
+			if tc.wantPoints == 1 {
+				wantExit = nil
+			}
+			if f.ExitWindow != wantExit || f.Active != &active || f.Traffic != s.Traffic || f.Delta != nil || len(f.Switches) != 0 {
+				t.Errorf("unexpected recovery frame: exit=%+v active=%+v traffic=%+v delta=%+v changes=%v", f.ExitWindow, f.Active, f.Traffic, f.Delta, f.Switches)
+			}
+			s.AtMS += 2000
+			s.ExitWindow = &domain.ExitWindow{ReadAtMS: s.AtMS, ElapsedMS: 2000}
+			s.Traffic = domain.Known(domain.Traffic{UploadTotal: tc.up + 3, DownloadTotal: tc.down + 5})
+			if next := o.Next(); next.ExitWindow != s.ExitWindow || next.Delta == nil || *next.Delta != (domain.Delta{FromMS: tc.recovery, Upload: 3, Download: 5}) {
+				t.Fatalf("next adjacent pair: exit=%+v delta=%+v", next.ExitWindow, next.Delta)
+			}
+		})
+	}
+}
+
+func TestExitWindowRequiresContinuousFrames(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		at   int64
+		boot string
+	}{
+		{"boot changed", 3000, "new"},
+		{"repeated clock", 1000, "boot"},
+		{"clock reversal", 999, "boot"},
+		{"stale", 7001, "boot"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := sample(1000, "boot", "home", 100)
+			s.ExitWindow = &domain.ExitWindow{ReadAtMS: 1000, ElapsedMS: 500}
+			o := Observer{Read: func() domain.Snapshot { return s }}
+			if f := o.Next(); f.ExitWindow != nil {
+				t.Error("first output carried a previous interval")
+			}
+			s.AtMS, s.BootID = tc.at, tc.boot
+			if f := o.Next(); f.ExitWindow != nil || len(f.Window) != 1 {
+				t.Errorf("joined discontinuous frames: exit=%+v points=%d", f.ExitWindow, len(f.Window))
+			}
+			s.Controller = domain.Reading[string]{State: domain.Unavailable}
+			if f := o.Next(); f.ExitWindow != nil || len(f.Window) != 0 {
+				t.Error("unavailable controller carried history")
+			}
+			s.Controller = domain.Known("v1.19.35")
+			s.AtMS += 2000
+			if f := o.Next(); f.ExitWindow != nil || len(f.Window) != 1 {
+				t.Error("joined frames across controller interruption")
+			}
+		})
+	}
+}
