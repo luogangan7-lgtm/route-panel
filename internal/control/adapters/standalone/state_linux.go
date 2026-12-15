@@ -156,6 +156,15 @@ func SavedStatus(dir string, pin [32]byte) (Reply, error) {
 	return r, nil
 }
 
+// Without the second directory sync a power cut can bring pending back
+// after the caller has already received a successful commit or recovery.
+func clearPending(dir *os.File) error {
+	if err := os.Remove(filepath.Join(dir.Name(), "pending")); err != nil {
+		return err
+	}
+	return dir.Sync()
+}
+
 // A failure after rename is ambiguous. Never restart a possibly superseded version.
 func save(name string, v version) (published bool, err error) {
 	data, err := json.Marshal(v)
@@ -184,15 +193,14 @@ func save(name string, v version) (published bool, err error) {
 	if err != nil || before.Revision+1 != v.Revision || !bytes.Equal(before.Current, v.Previous) || mark(dir, before, v) != nil {
 		return false, errState
 	}
-	pending := filepath.Join(dir.Name(), "pending")
 	if os.Rename(f.Name(), name) != nil {
-		if os.Remove(pending) != nil {
+		if clearPending(dir) != nil {
 			return true, errState
 		}
 		return false, errState
 	}
 	got, err := load(name, v.Pin)
-	if dir.Sync() != nil || err != nil || !v.equal(got) || os.Remove(pending) != nil {
+	if dir.Sync() != nil || err != nil || !v.equal(got) || clearPending(dir) != nil {
 		return true, errState
 	}
 	return true, nil

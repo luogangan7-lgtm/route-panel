@@ -19,6 +19,7 @@ import (
 )
 
 const localUsage = `独立运行  routepanel serve -state <私有目录> (-core <内核绝对路径> | -core-gzip <压缩内核绝对路径>) -sha256 <解压后可信摘要> [-work <临时工作目录绝对路径>] [-resume <核对编号>]
+          routepanel cold-start -state <已确认目录> -work <私有内存盘目录> 仅 Linux ARMv7，联网取回固定内核
           routepanel preview -state <目录> -profile <私有 JSON 文件>
           routepanel apply -state <目录> -profile <同一文件> -confirm <预览编号>
           routepanel rollback -state <目录> [-confirm <回退预览编号>]
@@ -41,6 +42,8 @@ func local(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 	var pin, path, resume, work string
 	r := standalone.Request{Action: action}
 	switch action {
+	case "cold-start":
+		f.StringVar(&work, "work", "", "")
 	case "serve":
 		for _, name := range []string{"core", "core-gzip"} {
 			f.Func(name, "", func(v string) error {
@@ -79,6 +82,7 @@ func local(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 	parsed := f.Parse(args[1:])
 	digest, err := hex.DecodeString(pin)
 	if parsed != nil || f.NArg() != 0 || *dir == "" ||
+		action == "cold-start" && !filepath.IsAbs(work) ||
 		action == "serve" && source.Binary == "" ||
 		(action == "serve" || pin != "") && (err != nil || len(digest) != 32 || [32]byte(digest) == [32]byte{}) ||
 		(action == "preview" || action == "apply") && path == "" ||
@@ -90,6 +94,17 @@ func local(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 	home, err := filepath.Abs(*dir)
 	if err != nil {
 		return 2
+	}
+	if action == "cold-start" {
+		err := standalone.ColdStart(ctx, home, work, observeChild)
+		if ctx.Err() != nil {
+			return 130
+		}
+		if err != nil {
+			fmt.Fprintln(diagnostic, "自动恢复停止。请核对上次确认状态、内存盘、网络、时间与固定内核。勿自动重发或清除待核对标记。")
+			return 1
+		}
+		return 0
 	}
 	if action == "serve" {
 		source.SHA256 = [32]byte(digest)

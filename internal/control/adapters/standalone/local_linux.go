@@ -162,6 +162,10 @@ func sameUser(c *net.UnixConn) bool {
 }
 
 func Serve(parent context.Context, dir, work string, source coreproc.Source, resume string, watch Observe) error {
+	return serve(parent, dir, work, source, resume, watch, nil)
+}
+
+func serve(parent context.Context, dir, work string, source coreproc.Source, resume string, watch Observe, cold *coldRelease) error {
 	lock, err := acquire(dir)
 	if err != nil {
 		return err
@@ -182,6 +186,11 @@ func Serve(parent context.Context, dir, work string, source coreproc.Source, res
 		}
 		defer stage.Close()
 	}
+	if cold != nil {
+		if err := cold.prepare(parent, dir, work, source); err != nil {
+			return err
+		}
+	}
 	if resume != "" && lock.Sync() != nil {
 		return errState
 	}
@@ -200,7 +209,7 @@ func Serve(parent context.Context, dir, work string, source coreproc.Source, res
 		// Startup may take time or fail. Clear only the exact intent we restored.
 		_, id, err := inspect(dir, source.SHA256)
 		if err != nil || id != resume || ctx.Err() != nil || m.saved.Revision != 0 && !m.live() ||
-			os.Remove(filepath.Join(dir, "pending")) != nil {
+			clearPending(lock) != nil {
 			return errors.Join(errState, m.stop())
 		}
 	}

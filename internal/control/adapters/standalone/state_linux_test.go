@@ -102,6 +102,28 @@ func TestExclusiveHome(t *testing.T) {
 	f.Close()
 }
 
+func TestPendingDeletionRequiresDirectorySync(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(dir, "pending")
+	if err := os.WriteFile(name, []byte("intent"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The pathname still works after close. Only the durability check will fail.
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearPending(f); err == nil {
+		t.Fatal("unsynced deletion reported success")
+	}
+	if _, err := os.Lstat(name); !os.IsNotExist(err) {
+		t.Fatal("did not reach post-unlink check")
+	}
+}
+
 func TestPendingReadbackBindsPublishedSide(t *testing.T) {
 	dir := t.TempDir()
 	if os.Chmod(dir, 0700) != nil {
