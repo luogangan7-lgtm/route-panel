@@ -337,9 +337,11 @@ test("private view signs one read for this origin and stops when either check fa
   const {webcrypto,generateKeyPairSync,verify} = require("node:crypto");
   const source = ["readings.js","live.js"].map(name=>readFileSync(__dirname+"/"+name,"utf8")).join("\n");
   const origin = "https://router.example.ts.net";
-  for (const [phase, code] of [["challenge",403],["sample",403],["sample",401],["sample",302],["challenge",200]]) {
+  for (const [phase, code] of [["challenge",403],["sample",403],["sample",401],["sample",302],["challenge",200],
+    ["sample","denied"],["sample","same time"],["sample","invalid same time"]]) {
     await t.test(phase+" "+code,async()=>{
       const pair = generateKeyPairSync("ed25519");
+      const at = Date.now();
       const file = {files:[{name:"test.rpkey",size:48,arrayBuffer:async()=>pair.privateKey.export({format:"der",type:"pkcs8"})}]};
       const window = {}, choose = {}, calls = [], timers = new Map();
       let nonce, label, visible, ready, stop=false;
@@ -356,7 +358,7 @@ test("private view signs one read for this origin and stops when either check fa
         AbortController,TextDecoder,TextEncoder,atob,crypto:webcrypto,
         async fetch(url,opts){
           calls.push([url,opts.method,opts.credentials,opts.redirect,opts.cache,opts.mode]);
-          if(stop && url==="/"+phase) return new Response("invalid",{status:code});
+          if(stop && url==="/"+phase && typeof code==="number") return new Response("invalid",{status:code});
           if(url==="/challenge"){
             nonce=webcrypto.randomUUID().replaceAll("-","").repeat(2);
             return new Response(nonce);
@@ -365,8 +367,11 @@ test("private view signs one read for this origin and stops when either check fa
           const text="RoutePanel.tailnet.v1.read\n"+origin+"\n"+nonce;
           if(url!=="/sample" || opts.body.slice(0,64)!==nonce || opts.body.length!==192 ||
              !verify(null,Buffer.from(text),pair.publicKey,proof)) return new Response(null,{status:401});
-          const data={bootId:"c".repeat(24),evidenceAtMs:Date.now(),activeExits:partialInventory().activeExits.value,
+          if(stop && code==="denied") return new Response("rp1.denied");
+          const data={bootId:"c".repeat(24),evidenceAtMs:at,activeExits:partialInventory().activeExits.value,
             kernelTraffic:{downloadBytesPerSecond:"125000",uploadBytesPerSecond:"0"}};
+          if(stop && code==="invalid same time") delete data.activeExits;
+          if(stop && code==="same time") data.activeExits={total:0,direct:0,unresolved:0,nodes:[]};
           return new Response("rp1."+btoa(lines(data)));
         }
       };
@@ -384,8 +389,13 @@ test("private view signs one read for this origin and stops when either check fa
       stop=true;
       timers.delete(2000);
       await next();
+      if(code==="same time") {
+        assert.equal(context.current.active.total,0);
+        assert.equal(context.current.points.length,1);
+        return;
+      }
       assert.equal(context.current,null);
-      assert.equal(label,code===403?"读取被拒绝":code===401?"查看凭证未通过":"授权未确认");
+      assert.equal(label,code===403 || code==="denied"?"读取被拒绝":code===401?"查看凭证未通过":"授权未确认");
       assert.equal(choose.textContent,"选择查看凭证");
       visible();
       await new Promise(setImmediate);

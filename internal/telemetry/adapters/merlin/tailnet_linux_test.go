@@ -261,25 +261,37 @@ func TestTailnetBothChecksBeforeRead(t *testing.T) {
 func TestTailnetNeverReusesAnEarlierFrame(t *testing.T) {
 	var next atomic.Int32
 	frame := testFrame()
-	reasons := []string{"", "denied", "unprotected", "process_changed", "unsupported", "offline"}
+	cases := []struct {
+		state        domain.State
+		reason, want string
+	}{
+		{domain.Unknown, "invalid", "rp1.denied"},
+		{domain.Unavailable, "denied", "rp1.denied"},
+		{domain.Unavailable, "unprotected", "rp1.denied"},
+		{domain.Unavailable, "process_changed", "rp1.denied"},
+		{domain.Unknown, "unsupported", "rp1.version"},
+		{domain.Unavailable, "offline", "rp1.offline"},
+		{domain.Unavailable, "redirect", "rp1.denied"},
+		{domain.Unavailable, "unexpected", "rp1.denied"},
+	}
 	v := newView(t, os.Getpid(), func(context.Context) domain.Snapshot {
-		s := frame
-		if reason := reasons[next.Add(1)-1]; reason != "" {
-			s.Controller = domain.Reading[string]{State: domain.Unavailable, Reason: reason}
+		i := next.Add(1) - 1
+		if i == 0 {
+			return frame
 		}
+		s := frame
+		c := cases[i-1]
+		s.Controller = domain.Reading[string]{State: c.state, Reason: c.reason}
 		return s
 	})
-	for i, want := range []string{"", "rp1.denied", "rp1.denied", "rp1.denied", "rp1.version", "rp1.offline"} {
-		body := v.do(t, privateRequest("/sample", v.sign(t)), 200)
-		if i == 0 {
-			data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(body, "rp1."))
-			if err != nil || !strings.Contains(string(data), frame.BootID) {
-				t.Fatal("missing first sample")
-			}
-			continue
-		}
-		if body != want {
-			t.Errorf("unexpected response to %q", reasons[i])
+	sample := func() string { return v.do(t, privateRequest("/sample", v.sign(t)), 200) }
+	data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(sample(), "rp1."))
+	if err != nil || !strings.Contains(string(data), frame.BootID) {
+		t.Fatal("missing first sample")
+	}
+	for _, c := range cases {
+		if sample() != c.want {
+			t.Errorf("unexpected response to %q, want %q", c.reason, c.want)
 		}
 	}
 }

@@ -171,16 +171,14 @@ type privateFrame struct {
 
 func (v *tailnetView) sample(ctx context.Context) string {
 	s := v.read(ctx)
-	switch s.Controller.Reason {
-	case "process_changed", "denied", "unprotected":
-		return "rp1.denied"
-	case "unsupported":
+	if s.Controller.Reason == "unsupported" {
 		return "rp1.version"
 	}
-	if s.Controller.State != domain.Observed {
+	// An unconfirmed handshake must never schedule another signed read.
+	if s.Controller.State == domain.Unavailable && s.Controller.Reason == "offline" {
 		return "rp1.offline"
 	}
-	if s.Controller.Reason != "" || s.Controller.Value == nil {
+	if s.Controller.State != domain.Observed || s.Controller.Reason != "" || s.Controller.Value == nil {
 		return "rp1.denied"
 	}
 	if *s.Controller.Value != "v1.19.35" {

@@ -193,7 +193,8 @@
         check(typeof f.bootId==="string" && /^[0-9a-f]{24}$/.test(f.bootId));
         if (!tailnet) check(f.source==="mihomo" && observed(f.controllerVersion)==="v1.19.35");
         if (stale(f.evidenceAtMs, Date.now())) return stop("读数已过期","请核对路由器与浏览器时间后继续更新。");
-        if (current?.at!==f.evidenceAtMs || current?.boot!==f.bootId) {
+        // Each signed private read is independent, even if the clock repeats.
+        if (tailnet || current?.at!==f.evidenceAtMs || current?.boot!==f.bootId) {
           if (tailnet) {
             current = privateView(f);
           } else {
