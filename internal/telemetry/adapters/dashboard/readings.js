@@ -206,11 +206,10 @@ function parseSamples(text, localInput = false) {
     check(version === null || version === "v1.19.35");
     const p = point(at, version && observed(f.kernelTraffic));
     const prev = points.at(-1);
-    if (!version || boot !== f.bootId || (prev && (
-      at <= prev.at || stale(prev.at, at) ||
-      (prev.down != null && p.down != null &&
-       (BigInt(p.downTotal) < BigInt(prev.downTotal) || BigInt(p.upTotal) < BigInt(prev.upTotal)))
-    ))) points.length = 0;
+    const lastTraffic = points.findLast(q => q.downTotal != null);
+    const rollback = lastTraffic && p.downTotal != null &&
+      (BigInt(p.downTotal) < BigInt(lastTraffic.downTotal) || BigInt(p.upTotal) < BigInt(lastTraffic.upTotal));
+    if (!version || boot !== f.bootId || (prev && (at <= prev.at || stale(prev.at, at))) || rollback) points.length = 0;
     while (points.length && at - points[0].at >= 60000) points.shift();
     if (version) points.push(p);
     view = kernelView(f, points, localInput);

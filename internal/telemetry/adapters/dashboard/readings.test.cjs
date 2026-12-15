@@ -753,6 +753,27 @@ test("local exit history expires with its kernel points", () => {
   assert.ok(view.points.every(p => !Object.hasOwn(p,"exits")));
 });
 
+test("local exit history checks the last measured totals across a traffic gap", async () => {
+  const first = {...partialInventory(), bootId:"a".repeat(24), evidenceAtMs:10000};
+  const totals = first.kernelTraffic.value;
+  totals.downloadTotalBytes = "100";
+  totals.uploadTotalBytes = "9007199254740993";
+  const gap = {...first, evidenceAtMs:12000, kernelTraffic:{state:"unavailable"}};
+  const last = {...first, evidenceAtMs:14000, activeExits:got({total:0, direct:0, unresolved:0, nodes:[]})};
+  for (const [change, expected] of [
+    [{}, [4,4,0]],
+    [{downloadTotalBytes:"99"}, [0]],
+    [{uploadTotalBytes:"9007199254740992"}, [0]]
+  ]) {
+    const end = {...last, kernelTraffic:got({...totals, ...change})};
+    const file = new Blob([lines(first, gap, end) + "\n"]);
+    for (const following of [false, true]) {
+      const {points} = await readLocal(file, following);
+      assert.deepEqual(points.map(p => p.exits.total), expected);
+    }
+  }
+});
+
 test("remote, ASUS map and embedded history points omit exits", () => {
   const f = exitFrame();
   const remote = parseSamples(lines(f));
