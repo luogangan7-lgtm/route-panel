@@ -52,6 +52,46 @@ func TestOneSamplerUntilLastViewerLeaves(t *testing.T) {
 	})
 }
 
+func TestLastViewerWaitsForInFlightRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		canceled, release := make(chan struct{}), make(chan struct{})
+		var reads atomic.Int32
+		s := New(func(ctx context.Context) domain.Snapshot {
+			if reads.Add(1) != 1 {
+				return domain.Snapshot{AtMS: 2000, Controller: domain.Known("v1.19.35")}
+			}
+			<-ctx.Done()
+			close(canceled)
+			<-release
+			return domain.Snapshot{}
+		})
+		frames, stop := s.Subscribe()
+		synctest.Wait()
+		done := make(chan struct{})
+		go func() {
+			stop()
+			close(done)
+		}()
+		<-canceled
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Error("last observer returned before its read exited")
+		default:
+		}
+		fresh, stopFresh := s.Subscribe()
+		defer stopFresh()
+		close(release)
+		<-done
+		if _, open := <-frames; open {
+			t.Error("canceled read produced a frame")
+		}
+		if f := <-fresh; f.AtMS != 2000 || len(f.Window) != 1 {
+			t.Error("previous read leaked into new subscription")
+		}
+	})
+}
+
 func TestBackoffAndStopOnDenial(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
