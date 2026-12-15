@@ -157,12 +157,22 @@ func sameUser(c *net.UnixConn) bool {
 	return err == nil && ok
 }
 
-func Serve(parent context.Context, dir, binary string, pin [32]byte, resume string, watch Observe) error {
+func Serve(parent context.Context, dir, work, binary string, pin [32]byte, resume string, watch Observe) error {
 	lock, err := acquire(dir)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
+	if work == "" {
+		work = dir
+	}
+	if work != dir {
+		stage, err := acquire(work)
+		if err != nil {
+			return err
+		}
+		defer stage.Close()
+	}
 	if resume != "" {
 		if !filepath.IsAbs(binary) || pin == [32]byte{} || lock.Sync() != nil {
 			return errState
@@ -179,7 +189,7 @@ func Serve(parent context.Context, dir, binary string, pin [32]byte, resume stri
 	defer cleanup()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	m, err := openManager(ctx, dir, binary, pin)
+	m, err := openManager(ctx, dir, work, binary, pin)
 	if err != nil {
 		return err
 	}

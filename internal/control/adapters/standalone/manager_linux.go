@@ -65,15 +65,15 @@ func (a approval) matches(r Request, rev uint64, now time.Time) bool {
 // previews, never grant access. Holding the lock serializes changes and readback.
 type manager struct {
 	sync.Mutex
-	ctx               context.Context
-	dir, file, binary string
-	saved             version
-	pending           approval
-	proc              *coreproc.Process
-	token             string
-	mixed, controller int
-	closed            bool
-	failure           error
+	ctx                     context.Context
+	dir, file, work, binary string
+	saved                   version
+	pending                 approval
+	proc                    *coreproc.Process
+	token                   string
+	mixed, controller       int
+	closed                  bool
+	failure                 error
 }
 
 func randomID() string {
@@ -90,7 +90,7 @@ func (m *manager) spec(raw []byte, rev uint64) (coreproc.Spec, error) {
 	if err != nil {
 		return coreproc.Spec{}, err
 	}
-	return coreproc.Spec{Binary: m.binary, SHA256: m.saved.Pin, Dir: filepath.Join(m.dir, stage), Config: built.Config,
+	return coreproc.Spec{Binary: m.binary, SHA256: m.saved.Pin, Dir: filepath.Join(m.work, stage), Config: built.Config,
 		ControllerPort: built.ControllerPort, MixedPort: built.MixedPort, Token: secret}, nil
 }
 
@@ -280,13 +280,13 @@ func (m *manager) run(r Request) Reply {
 	return m.reply("invalid_request")
 }
 
-func openManager(ctx context.Context, dir, bin string, pin [32]byte) (*manager, error) {
+func openManager(ctx context.Context, dir, work, bin string, pin [32]byte) (*manager, error) {
 	if !filepath.IsAbs(bin) || pin == [32]byte{} {
 		return nil, errState
 	}
-	m := &manager{ctx: ctx, dir: dir, file: filepath.Join(dir, "current"), binary: bin}
+	m := &manager{ctx: ctx, dir: dir, work: work, file: filepath.Join(dir, "current"), binary: bin}
 	for _, part := range []string{"even", "odd"} {
-		path := filepath.Join(dir, part)
+		path := filepath.Join(work, part)
 		if err := os.Mkdir(path, 0700); err != nil && !os.IsExist(err) || !privateHome(path) {
 			return nil, errState
 		}
