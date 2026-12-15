@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/coreproc"
 )
 
 func TestApprovalBindsGenerationOperationAndBytes(t *testing.T) {
@@ -83,7 +85,7 @@ func TestLocalProtocol(t *testing.T) {
 		t.Fatal("fixture")
 	}
 	pin := [32]byte{1}
-	if Serve(ctx, dir, "/missing", pin, nil) == nil {
+	if Serve(ctx, dir, "/missing", pin, "", nil) == nil {
 		t.Fatal("socket collision")
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != "unrelated" {
@@ -93,7 +95,7 @@ func TestLocalProtocol(t *testing.T) {
 		t.Fatal("remove fixture")
 	}
 	result := make(chan error, 1)
-	go func() { result <- Serve(ctx, dir, "/missing", pin, nil) }()
+	go func() { result <- Serve(ctx, dir, "/missing", pin, "", nil) }()
 	call := func(action string) (Reply, error) { return Call(ctx, dir, Request{Action: action}, "", io.Discard) }
 	deadline := time.Now().Add(3 * time.Second)
 	for {
@@ -109,7 +111,7 @@ func TestLocalProtocol(t *testing.T) {
 			t.Fatal("status timed out")
 		}
 	}
-	if Serve(ctx, dir, "/other", pin, nil) == nil {
+	if Serve(ctx, dir, "/other", pin, "", nil) == nil {
 		t.Fatal("duplicate manager")
 	}
 	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: path, Net: "unix"})
@@ -169,7 +171,7 @@ func TestDoNotReplaceForeignSocket(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	if Serve(ctx, dir, "/none", [32]byte{1}, nil) == nil {
+	if Serve(ctx, dir, "/none", [32]byte{1}, "", nil) == nil {
 		t.Error("foreign listener displaced")
 	}
 	if got, err := os.Lstat(path); err != nil || !os.SameFile(original, got) {
@@ -201,5 +203,83 @@ func TestControlSocketReclaimsOnlyStaleEntry(t *testing.T) {
 	release()
 	if b, err := os.ReadFile(path); err != nil || string(b) != "other" {
 		t.Fatal("replacement removed")
+	}
+}
+
+func TestObserverDisconnect(t *testing.T) {
+	dir, err := os.MkdirTemp("", "rp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	m, err := openManager(ctx, dir, "/none", [32]byte{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.proc = &coreproc.Process{} // Only lifetime is relevant to this test.
+	l, cleanup, err := controlSocket(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	sampled := make(chan int, 4)
+	ended := make(chan int, 2)
+	next := make(chan struct{})
+	watch := func(ctx context.Context, _ *coreproc.Process, _ int, _ string, n int, _ bool, _ io.Writer) int {
+		sampled <- n
+		select {
+		case <-ctx.Done():
+			ended <- n
+			return 130
+		case <-next:
+			sampled <- n
+			return 0
+		}
+	}
+	get := func(ch <-chan int) int {
+		t.Helper()
+		select {
+		case n := <-ch:
+			return n
+		case <-time.After(3 * time.Second):
+			t.Fatal("observer did not respond to client disconnect")
+			return 0
+		}
+	}
+	start := func(client context.Context, n int) <-chan int {
+		t.Helper()
+		go func() {
+			c, err := l.AcceptUnix()
+			if err == nil {
+				m.handle(c, stop, watch)
+			}
+		}()
+		result := make(chan int, 1)
+		go func() {
+			r, err := Call(client, dir, Request{Action: "observe", Samples: n, HTML: true}, "", io.Discard)
+			if err == nil && r.Status == "observed" {
+				result <- n
+			} else {
+				result <- 0
+			}
+		}()
+		if get(sampled) != n {
+			t.Fatal("wrong observer")
+		}
+		return result
+	}
+	client, cancel := context.WithCancel(ctx)
+	defer cancel()
+	a := start(client, 30)
+	b := start(ctx, 2)
+	cancel()
+	if get(a) != 0 || get(ended) != 30 || ctx.Err() != nil {
+		t.Fatal("wrong cancellation scope")
+	}
+	close(next)
+	if get(sampled) != 2 || get(b) != 2 || len(sampled) != 0 {
+		t.Fatal("only the attached observer should take another sample")
 	}
 }

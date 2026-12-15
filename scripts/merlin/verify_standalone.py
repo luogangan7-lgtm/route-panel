@@ -1,4 +1,5 @@
 """Run the real ARMv7 bundle in an isolated Linux container with loopback only."""
+import base64
 import copy
 import hashlib
 import json
@@ -165,6 +166,16 @@ def run(root, work):
             c.sendall(b"GET /version HTTP/1.0\r\nHost: localhost\r\n\r\n")
             assert b" 401 " in c.recv(128)
 
+    def rejected():
+        with socket.create_connection(("127.0.0.1", 17890), timeout=12) as s:
+            dst = f"127.0.0.1:{direct.server_address[1]}"
+            s.sendall(f"CONNECT {dst} HTTP/1.1\r\nHost: {dst}\r\n\r\n".encode())
+            with s.makefile("rb") as stream:
+                assert b" 200 " in stream.readline(512)
+                while stream.readline(512) not in (b"\r\n", b""):
+                    pass
+                assert stream.read(1) == b"", "rejected connection reached destination"
+
     def stop(p):
         pid = call("status", "ok")["pid"]
         assert not call("stop", "stopped")["running"]
@@ -280,18 +291,44 @@ def run(root, work):
         put(encrypted)
         wrong = call("preview", "preview")["preview"]["confirm"]
         check_child(call("apply", "applied", wrong, 5))
-        with socket.create_connection(("127.0.0.1", 17890), timeout=12) as s:
-            dst = f"127.0.0.1:{direct.server_address[1]}"
-            s.sendall(f"CONNECT {dst} HTTP/1.1\r\nHost: {dst}\r\n\r\n".encode())
-            with s.makefile("rb") as stream:
-                assert b" 200 " in stream.readline(512)
-                while stream.readline(512) not in (b"\r\n", b""):
-                    pass
-                assert stream.read(1) == b"", "mismatched certificate reached destination"
+        rejected()
         assert direct.hits == 2
         print("negative SNI mismatch, no receiver hit and no direct fallback")
         stop(manager)
         print("PASS Hysteria2 local receiver over QUIC, verified certificate, one attributed proxy connection")
+        # Drop the acknowledgement, then reconcile by the original confirmation.
+        manager = start()
+        joint = copy.deepcopy(first)
+        joint["pools"][0]["sources"] = ["away", "home"]
+        joint["rules"][1]["value"] = "192.0.2.0/24"
+        assert joint["fallback"] == "REJECT"
+        put(joint)
+        approved = preview()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as lost:
+            lost.settimeout(5)
+            lost.connect(str(state / "control.sock"))
+            request = {"Action": "apply", "Profile": base64.b64encode(profile.read_bytes()).decode(), "Confirm": approved}
+            lost.sendall(json.dumps(request).encode() + b"\n")
+            lost.shutdown(socket.SHUT_WR)
+        deadline = time.monotonic() + 30
+        while (saved := call("status", "ok"))["revision"] == 5:
+            assert time.monotonic() < deadline, "no readback after disconnect"
+        assert saved["revision"] == 6 and saved["lastChange"] == approved
+        check_child(saved)
+        assert call("apply", "conflict", approved, 6)["pid"] == saved["pid"]
+        print("PASS disconnected apply, read back same change at revision 6, duplicate rejected")
+        with tunnel(b"B") as s:
+            transfer(s)
+        assert (a.hits, b.hits, direct.hits) == (3, 3, 2)
+        joint["pools"][0]["sources"].reverse()
+        put(joint)
+        check_child(call("apply", "applied", preview(), 7))
+        with tunnel(b"A") as s:
+            transfer(s)
+        rejected()
+        assert (a.hits, b.hits, direct.hits) == (4, 3, 2)
+        stop(manager)
+        print("PASS joint pool B then A, unmatched loopback rejected, A/B/direct hits 4/3/2")
     finally:
         for p in reversed(procs):
             if p.poll() is None:

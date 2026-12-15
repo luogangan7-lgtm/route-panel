@@ -26,6 +26,7 @@ type Request struct {
 }
 
 type Reply struct {
+	RecoveryID string  `json:"recoveryId,omitempty"`
 	LastChange string  `json:"lastChange,omitempty"`
 	Status     string  `json:"status"`
 	Revision   uint64  `json:"revision"`
@@ -72,6 +73,7 @@ type manager struct {
 	token             string
 	mixed, controller int
 	closed            bool
+	failure           error
 }
 
 func randomID() string {
@@ -132,8 +134,8 @@ func (m *manager) reply(status string) Reply {
 }
 
 func (m *manager) sameState() bool {
-	v, err := load(m.file, m.saved.Pin)
-	return err == nil && v.equal(m.saved)
+	v, pending, err := inspect(m.dir, m.saved.Pin)
+	return err == nil && pending == "" && v.equal(m.saved)
 }
 
 func (m *manager) preview(r Request) Reply {
@@ -230,8 +232,8 @@ func (m *manager) apply(r Request) Reply {
 func (m *manager) halt() Reply {
 	m.closed = true
 	m.pending = approval{}
-	m.stop()
-	return m.reply("readback_required")
+	m.failure = errors.Join(errState, m.stop())
+	return Reply{Status: "readback_required"}
 }
 
 func (m *manager) run(r Request) Reply {
@@ -242,7 +244,7 @@ func (m *manager) run(r Request) Reply {
 	}
 	if r.Action == "stop" && r.Confirm == "" && len(r.Profile) == 0 {
 		m.closed = true
-		if m.stop() != nil {
+		if m.failure = m.stop(); m.failure != nil {
 			return m.reply("stop_failed")
 		}
 		return m.reply("stopped")
@@ -289,8 +291,8 @@ func openManager(ctx context.Context, dir, bin string, pin [32]byte) (*manager, 
 			return nil, errState
 		}
 	}
-	saved, err := load(m.file, pin)
-	if err != nil {
+	saved, pending, err := inspect(dir, pin)
+	if err != nil || pending != "" {
 		return nil, errState
 	}
 	m.saved = saved

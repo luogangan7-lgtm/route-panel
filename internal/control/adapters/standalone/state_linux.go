@@ -90,6 +90,70 @@ func load(name string, pin [32]byte) (version, error) {
 	return v, nil
 }
 
+// Record both possible versions before the rename. The record contains only
+// digests, so a crash cannot require guessing which profile was published.
+func intent(v version) [32]byte {
+	data, _ := json.Marshal(v) // version contains only integers, strings and bytes.
+	return sha256.Sum256(data)
+}
+
+func mark(dir *os.File, before, after version) error {
+	a, b := intent(before), intent(after)
+	name := filepath.Join(dir.Name(), "pending")
+	f, err := os.OpenFile(name, os.O_EXCL|os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		return errState
+	}
+	_, err = f.Write(append(a[:], b[:]...))
+	if err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); e != nil || err != nil || dir.Sync() != nil {
+		os.Remove(name)
+		return errState
+	}
+	return nil
+}
+
+func inspect(dir string, pin [32]byte) (version, string, error) {
+	v, err := load(filepath.Join(dir, "current"), pin)
+	if err != nil {
+		return version{}, "", errState
+	}
+	p, err := readPrivate(filepath.Join(dir, "pending"), 64)
+	if os.IsNotExist(err) {
+		return v, "", nil
+	}
+	if err != nil || len(p) != 64 {
+		return version{}, "", errState
+	}
+	d := intent(v)
+	if !bytes.Equal(d[:], p[:32]) && !bytes.Equal(d[:], p[32:]) {
+		return version{}, "", errState
+	}
+	id := sha256.Sum256(append(p, d[:]...))
+	return v, hex.EncodeToString(id[:]), nil
+}
+
+// SavedStatus runs with the writer excluded and never opens a controller.
+func SavedStatus(dir string, pin [32]byte) (Reply, error) {
+	lock, err := acquire(dir)
+	if err != nil {
+		return Reply{}, err
+	}
+	defer lock.Close()
+	v, id, err := inspect(dir, pin)
+	if err != nil {
+		return Reply{}, err
+	}
+	r := (&manager{saved: v}).reply("saved")
+	if id != "" {
+		r.Status = "readback_required"
+		r.RecoveryID = id
+	}
+	return r, nil
+}
+
 // A failure after rename is ambiguous. Never restart a possibly superseded version.
 func save(name string, v version) (published bool, err error) {
 	data, err := json.Marshal(v)
@@ -111,11 +175,22 @@ func save(name string, v version) (published bool, err error) {
 	if err == nil {
 		err = f.Sync()
 	}
-	if cerr := f.Close(); err != nil || cerr != nil || os.Rename(f.Name(), name) != nil {
+	if cerr := f.Close(); err != nil || cerr != nil {
+		return false, errState
+	}
+	before, err := load(name, v.Pin)
+	if err != nil || before.Revision+1 != v.Revision || !bytes.Equal(before.Current, v.Previous) || mark(dir, before, v) != nil {
+		return false, errState
+	}
+	pending := filepath.Join(dir.Name(), "pending")
+	if os.Rename(f.Name(), name) != nil {
+		if os.Remove(pending) != nil {
+			return true, errState
+		}
 		return false, errState
 	}
 	got, err := load(name, v.Pin)
-	if dir.Sync() != nil || err != nil || !v.equal(got) {
+	if dir.Sync() != nil || err != nil || !v.equal(got) || os.Remove(pending) != nil {
 		return true, errState
 	}
 	return true, nil

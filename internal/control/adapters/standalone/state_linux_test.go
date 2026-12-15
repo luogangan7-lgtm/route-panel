@@ -99,3 +99,54 @@ func TestExclusiveHome(t *testing.T) {
 	}
 	f.Close()
 }
+
+func TestPendingReadbackBindsPublishedSide(t *testing.T) {
+	dir := t.TempDir()
+	if os.Chmod(dir, 0700) != nil {
+		t.Fatal("chmod")
+	}
+	pin := [32]byte{4}
+	before := version{Pin: pin}
+	after := version{Pin: pin, Revision: 1, Current: []byte("first"), LastChange: randomID()}
+	marker := filepath.Join(dir, "pending")
+	f, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var prev string
+	for _, want := range []version{before, after} {
+		if err := mark(f, before, after); err != nil {
+			t.Fatal(err)
+		}
+		r, err := SavedStatus(dir, pin)
+		if err != nil || r.Status != "readback_required" || r.Running || r.Revision != want.Revision || r.LastChange != want.LastChange || len(r.RecoveryID) != 64 || r.RecoveryID == prev {
+			t.Fatalf("wrong readback %+v %v", r, err)
+		}
+		if _, err := openManager(t.Context(), dir, "/missing", pin); err != errState {
+			t.Fatal("unconfirmed restart")
+		}
+		if _, err := SavedStatus(dir, [32]byte{7}); err == nil {
+			t.Fatal("wrong core pin")
+		}
+		if prev != "" {
+			if Serve(t.Context(), dir, "/missing", pin, prev, nil) != errState {
+				t.Fatal("wrong recovery id")
+			}
+			break
+		}
+		prev = r.RecoveryID
+		if os.Remove(marker) != nil {
+			t.Fatal("remove fixture")
+		}
+		if ok, err := save(filepath.Join(dir, "current"), after); !ok || err != nil {
+			t.Fatal("save", err)
+		}
+	}
+	if os.WriteFile(marker, make([]byte, 64), 0600) != nil {
+		t.Fatal("marker fixture")
+	}
+	if _, err := SavedStatus(dir, pin); err == nil {
+		t.Fatal("unrelated marker accepted")
+	}
+}

@@ -1,6 +1,7 @@
 package standalone
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -37,7 +38,7 @@ func (s stream) Write(p []byte) (int, error) {
 }
 
 // Each observer owns a fresh sampling history and stays attached to just one child.
-func (m *manager) observe(r Request, out io.Writer, watch Observe) Reply {
+func (m *manager) observe(ctx context.Context, r Request, out io.Writer, watch Observe) Reply {
 	m.Lock()
 	if watch == nil || m.closed || !m.live() || !m.sameState() {
 		result := m.reply("unavailable")
@@ -46,7 +47,7 @@ func (m *manager) observe(r Request, out io.Writer, watch Observe) Reply {
 	}
 	p, port, token := m.proc, m.controller, m.token
 	m.Unlock()
-	code := watch(m.ctx, p, port, token, r.Samples, r.HTML, out)
+	code := watch(ctx, p, port, token, r.Samples, r.HTML, out)
 	m.Lock()
 	defer m.Unlock()
 	if code != 0 || m.proc != p || !m.live() {
@@ -63,8 +64,9 @@ func (m *manager) handle(c net.Conn, cancel context.CancelFunc, watch Observe) {
 	defer onCancel()
 	c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	const limit = 2 * profileLimit
-	raw, err := io.ReadAll(io.LimitReader(c, limit+1))
-	if err != nil || len(raw) > limit {
+	wire := bufio.NewReader(io.LimitReader(c, limit+1))
+	raw, err := wire.ReadBytes('\n')
+	if err != nil && err != io.EOF || len(raw) > limit {
 		return
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -78,8 +80,22 @@ func (m *manager) handle(c net.Conn, cancel context.CancelFunc, watch Observe) {
 	var reply Reply
 	switch {
 	case r.Action == "observe" && len(r.Profile) == 0 && r.Confirm == "" && r.Samples >= 1 && r.Samples <= 30:
-		reply = m.observe(r, stream{enc}, watch)
+		// Observers leave the request side open after the newline. EOF
+		// cancels just this observer even before the first HTML response.
+		if err != nil || wire.Buffered() != 0 || c.SetReadDeadline(time.Time{}) != nil {
+			return
+		}
+		ctx, stop := context.WithCancel(m.ctx)
+		defer stop()
+		go func() {
+			_, _ = wire.ReadByte()
+			stop()
+		}()
+		reply = m.observe(ctx, r, stream{enc}, watch)
 	case r.Samples == 0 && !r.HTML:
+		if _, err := wire.ReadByte(); err != io.EOF {
+			return
+		}
 		reply = m.run(r)
 	default:
 		return
@@ -141,12 +157,21 @@ func sameUser(c *net.UnixConn) bool {
 	return err == nil && ok
 }
 
-func Serve(parent context.Context, dir, binary string, pin [32]byte, watch Observe) error {
+func Serve(parent context.Context, dir, binary string, pin [32]byte, resume string, watch Observe) error {
 	lock, err := acquire(dir)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
+	if resume != "" {
+		if !filepath.IsAbs(binary) || pin == [32]byte{} || lock.Sync() != nil {
+			return errState
+		}
+		_, id, err := inspect(dir, pin)
+		if err != nil || id != resume || os.Remove(filepath.Join(dir, "pending")) != nil {
+			return errState
+		}
+	}
 	l, cleanup, err := controlSocket(dir)
 	if err != nil {
 		return err
@@ -178,7 +203,7 @@ func Serve(parent context.Context, dir, binary string, pin [32]byte, watch Obser
 		wg.Go(func() { m.handle(c, cancel, watch) })
 	}
 	wg.Wait()
-	return m.stop()
+	return errors.Join(m.failure, m.stop())
 }
 
 func Call(ctx context.Context, dir string, r Request, profilePath string, out io.Writer) (Reply, error) {
@@ -208,7 +233,7 @@ func Call(ctx context.Context, dir string, r Request, profilePath string, out io
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	c.SetDeadline(time.Now().Add(2*time.Minute + time.Duration(r.Samples)*35*time.Second))
-	if json.NewEncoder(c).Encode(r) != nil || c.(*net.UnixConn).CloseWrite() != nil {
+	if json.NewEncoder(c).Encode(r) != nil || r.Action != "observe" && c.(*net.UnixConn).CloseWrite() != nil {
 		return Reply{}, errLocal
 	}
 	d := json.NewDecoder(c)

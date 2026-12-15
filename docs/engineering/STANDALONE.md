@@ -47,7 +47,7 @@ cat profile.example.json > input.json
 ./bin/routepanel observe -state state -samples 3 -html > dashboard.html
 ```
 
-确认成功返回 `applied`、新版本和 `running: true`。本机应用可使用 `127.0.0.1` 上的 `mixedPort`。用浏览器本地打开生成的 HTML。首帧只显示即时读数，后续可比连接才有相邻窗口收发。采集不发起测速，不会显示访问目标。采集提前停止或读数不完整时返回非零，保留的片段不可当作完整记录。
+确认成功返回 `applied`、新版本和 `running: true`。本机应用可使用 `127.0.0.1` 上的 `mixedPort`。用浏览器本地打开生成的 HTML。首帧只显示即时读数，后续可比连接才有相邻窗口收发。采集不发起测速，不会显示访问目标。中断观察命令时，服务端停止本次采样，其他观察和转发不受影响。采集提前停止或读数不完整时返回非零，保留的片段不可当作完整记录。
 
 ## 更新、撤回与退出
 
@@ -56,6 +56,18 @@ cat profile.example.json > input.json
 - `conflict` 或 `check_failed` 表示未交接。`restored` 表示切换失败但原配置已重新启动，仍以失败码返回。`stop_failed`、`restore_failed`、`exited`、`state_changed`、`readback_required` 或连接丢失都需要人工检查。先读 `status`，核对版本和在运行的实例。`lastChange` 对应最近一次成功保存的预览编号，重启后仍可比对。不得盲目重试或删状态目录。
 - `./bin/routepanel stop -state state` 同步回收本实例并退出。重新执行前台命令会重新校验并启动已保存配置。没有自动开机或自动拉起逻辑。
 - `state/current` 存有当前和上一份原始输入，编码不是加密。目录权限 0700，输入文件仅限当前用户的单链接普通文件，权限 0600 或 0400。强制终止可能留下私有工作文件。保持隔离，不把状态或临时目录打包。
+
+### 停机核对
+
+确认命令断线后，先查在线状态，将 `lastChange` 与本次预览编号比对。若托管已退出，在第二个终端运行以下只读命令。它独占状态目录，不启动内核。
+
+```sh
+./bin/routepanel status -state state -sha256 a1b30e5c4c5fb9107e091ce0b236a99ef41b7d7fb8ae9b9cf0dee7cc81624f73
+```
+
+- `saved` 表示已读到磁盘状态。`running` 为假，版本 0 表示尚无已保存配置。
+- 保存时无法确认改名结果，托管将以非零码停止。若目录中有未清除的 `pending`，普通启动会拒绝。停机核对返回 `readback_required` 和非零码时，核对 `revision`、`lastChange` 以及本地留存的预览，判明保存的是变更前还是变更后的版本。只有愿意运行该版本时，才在原 `serve` 命令后追加 `-resume '<本次 recoveryId>'`，启动后用在线 `status` 再核对一次。
+- 没有可核对的结果或内容不符时保持停机，保留原目录。不得删除标记、重发确认或把版本回读视作断电耐久证明。
 
 ## 私有输入字段
 
@@ -114,4 +126,4 @@ docker run --rm --init --pull=never --network none --read-only --cap-drop ALL \
   python:3.13-slim timeout 350s python3 -u -B /lab.py /bundle
 ```
 
-核对同名来源 A、B 与直连的接收次数、出口窗口与实际字节、重复确认、候选内核变化、端口占用、重启和回退。Hysteria2 使用容器内生成的证书与本地接收端。上述核对不测量运营商网络、真实订阅、光猫、终端或设备掉电恢复。
+核对同名来源 A、B 与直连的接收次数、出口窗口与实际字节、联合池顺序、未命中时的拒绝、丢失回执后的版本核对、重复确认、候选内核变化、端口占用、重启和回退。Hysteria2 使用容器内生成的证书与本地接收端。上述核对不测量运营商网络、真实订阅、光猫、终端或设备掉电恢复。
