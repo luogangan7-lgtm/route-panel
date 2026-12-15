@@ -7,7 +7,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -153,6 +155,20 @@ func (v *tailnetView) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// A private read never exports the dashboard snapshot or its cumulative counters.
+type privateRates struct {
+	UploadBPS   uint64 `json:"uploadBytesPerSecond,string"`
+	DownloadBPS uint64 `json:"downloadBytesPerSecond,string"`
+}
+
+type privateFrame struct {
+	AtMS    int64            `json:"evidenceAtMs"`
+	BootID  string           `json:"bootId"`
+	Traffic *privateRates    `json:"kernelTraffic"`
+	Active  *domain.Activity `json:"activeExits"`
+	Limited bool             `json:"limited,omitempty"`
+}
+
 func (v *tailnetView) sample(ctx context.Context) string {
 	s := v.read(ctx)
 	switch s.Controller.Reason {
@@ -164,10 +180,31 @@ func (v *tailnetView) sample(ctx context.Context) string {
 	if s.Controller.State != domain.Observed {
 		return "rp1.offline"
 	}
-	if fitFrame(&s) != nil {
+	if s.Controller.Reason != "" || s.Controller.Value == nil {
+		return "rp1.denied"
+	}
+	if *s.Controller.Value != "v1.19.35" {
+		return "rp1.version"
+	}
+	f := privateFrame{AtMS: s.AtMS, BootID: s.BootID}
+	if t := s.Traffic.Value; s.Traffic.State == domain.Observed && t != nil {
+		f.Traffic = &privateRates{UploadBPS: t.UploadBPS, DownloadBPS: t.DownloadBPS}
+	}
+	if a := s.Active; a != nil {
+		if a.State == domain.Observed {
+			f.Active = a.Value
+		}
+		f.Limited = a.Reason == "too_large"
+	}
+	b, err := json.Marshal(f)
+	if len(b) > 22<<10 {
+		f.Active, f.Limited = nil, true
+		b, err = json.Marshal(f)
+	}
+	if err != nil || len(b) > 22<<10 {
 		return "rp1.limit"
 	}
-	return encodeFrame(s)
+	return "rp1." + base64.StdEncoding.EncodeToString(b)
 }
 
 func (v *tailnetView) issue(source netip.Addr) string {

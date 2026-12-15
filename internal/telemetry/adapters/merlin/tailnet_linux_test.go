@@ -113,7 +113,8 @@ func (v privateView) sign(t *testing.T) string {
 
 func testFrame() domain.Snapshot {
 	return domain.Snapshot{Source: "mihomo", BootID: strings.Repeat("a", 24), AtMS: time.Now().UnixMilli(),
-		Controller: domain.Known("v1.19.35"), Traffic: domain.Known(domain.Traffic{DownloadBPS: 125000})}
+		Controller: domain.Known("v1.19.35"), Mode: domain.Known("rule"), Collector: &domain.Usage{CPUUs: 120},
+		Traffic: domain.Known(domain.Traffic{DownloadBPS: 125000, UploadTotal: 9999})}
 }
 
 func TestTailnetConcurrentProofAndRevocation(t *testing.T) {
@@ -238,9 +239,12 @@ func TestTailnetBothChecksBeforeRead(t *testing.T) {
 	signed := v.sign(t)
 	out := v.do(t, privateRequest("/sample", signed), 200)
 	b, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(out, "rp1."))
-	var f domain.Snapshot
-	if err != nil || json.Unmarshal(b, &f) != nil || f.Traffic.Value == nil || f.Traffic.Value.DownloadBPS != 125000 {
-		t.Fatal("authorized frame missing")
+	var f map[string]json.RawMessage
+	var rates map[string]string
+	if err != nil || json.Unmarshal(b, &f) != nil || len(f) != 4 || f["evidenceAtMs"] == nil || f["bootId"] == nil ||
+		string(f["activeExits"]) != "null" || json.Unmarshal(f["kernelTraffic"], &rates) != nil ||
+		len(rates) != 2 || rates["uploadBytesPerSecond"] != "0" || rates["downloadBytesPerSecond"] != "125000" {
+		t.Fatal("private response must contain only time, instance, rates and active exits")
 	}
 	v.do(t, privateRequest("/sample", signed), 401)
 	r = privateRequest("/sample", v.sign(t))
@@ -265,10 +269,38 @@ func TestTailnetNeverReusesAnEarlierFrame(t *testing.T) {
 		}
 		return s
 	})
-	for i, want := range []string{encodeFrame(frame), "rp1.denied", "rp1.denied", "rp1.denied", "rp1.version", "rp1.offline"} {
+	for i, want := range []string{"", "rp1.denied", "rp1.denied", "rp1.denied", "rp1.version", "rp1.offline"} {
 		body := v.do(t, privateRequest("/sample", v.sign(t)), 200)
+		if i == 0 {
+			data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(body, "rp1."))
+			if err != nil || !strings.Contains(string(data), frame.BootID) {
+				t.Fatal("missing first sample")
+			}
+			continue
+		}
 		if body != want {
 			t.Errorf("unexpected response to %q", reasons[i])
 		}
+	}
+}
+
+func TestTailnetLimitsOnlyActivity(t *testing.T) {
+	s := testFrame()
+	nodes := make([]domain.ActiveNode, 500)
+	for i := range nodes {
+		nodes[i] = domain.ActiveNode{NodeID: strings.Repeat("a", 20) + strconv.Itoa(1000+i), Connections: 1, Index: i + 1}
+	}
+	a := domain.Known(domain.Activity{Total: len(nodes), Nodes: nodes})
+	s.Active = &a
+	v := &tailnetView{read: func(context.Context) domain.Snapshot { return s }}
+	data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(v.sample(t.Context()), "rp1."))
+	var f map[string]json.RawMessage
+	if err != nil || json.Unmarshal(data, &f) != nil || string(f["limited"]) != "true" ||
+		string(f["activeExits"]) != "null" || !strings.Contains(string(f["kernelTraffic"]), "125000") {
+		t.Fatal("oversize activity must preserve only independent rates")
+	}
+	s.Controller.Reason = "unexpected"
+	if v.sample(t.Context()) != "rp1.denied" {
+		t.Fatal("inconsistent controller result")
 	}
 }

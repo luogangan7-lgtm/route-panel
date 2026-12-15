@@ -10,9 +10,11 @@
   }
   let paused = false, run = 0, request, next, expiry, delay = 2000;
   const frames = [];
+  const sources = new Map();
 
   function clearFrame() {
     frames.length = 0;
+    sources.clear();
     current = null;
     render();
   }
@@ -129,6 +131,26 @@
     return text.slice(4);
   }
 
+  function privateView(f) {
+    const at = integer(f.evidenceAtMs);
+    check(Object.keys(f).every(k=>["bootId","evidenceAtMs","activeExits","kernelTraffic","limited"].includes(k)));
+    check(f.activeExits !== undefined && f.kernelTraffic !== undefined && (f.limited === undefined || f.limited === true));
+    const continuous = current?.boot === f.bootId && at > current.at && !stale(current.at,at);
+    if (!continuous) sources.clear();
+    const points = continuous ? current.points.filter(p=>at-p.at<60000).slice(-29) : [];
+    const last = rates(at,f.kernelTraffic);
+    points.push(last);
+    const active = activeView(f.activeExits,id=>{
+      check(typeof id === "string" && /^[a-f0-9]{24}$/.test(id));
+      if (!sources.has(id)) {
+        check(sources.size < 4096);
+        sources.set(id,sources.size+1);
+      }
+      return sources.get(id);
+    });
+    return {at,points,last,active};
+  }
+
   async function reply(signal) {
     if (tailnet) return privateRead(signal);
     if (!await signedIn(signal)) return "login";
@@ -168,18 +190,22 @@
         notice("暂时无法读取内核，将在 "+delay/1000+" 秒后重试。请检查 MC2 运行状态。");
       } else {
         const line = atob(message), f = JSON.parse(line);
-        check(f.source==="mihomo" && typeof f.bootId==="string" && /^[0-9a-f]{24}$/.test(f.bootId));
-        check(observed(f.controllerVersion)==="v1.19.35");
+        check(typeof f.bootId==="string" && /^[0-9a-f]{24}$/.test(f.bootId));
+        if (!tailnet) check(f.source==="mihomo" && observed(f.controllerVersion)==="v1.19.35");
         if (stale(f.evidenceAtMs, Date.now())) return stop("读数已过期","请核对路由器与浏览器时间后继续更新。");
         if (current?.at!==f.evidenceAtMs || current?.boot!==f.bootId) {
-          frames.push(line);
-          if (frames.length>30) frames.shift();
-          current = parseSamples(frames.join("\n"));
+          if (tailnet) {
+            current = privateView(f);
+          } else {
+            frames.push(line);
+            if (frames.length>30) frames.shift();
+            current = parseSamples(frames.join("\n"));
+            if (f.collector) current.usage = {rss: integer(f.collector.peakRSSKiB), cpu: integer(f.collector.cpuUs)};
+          }
           current.boot = f.bootId;
-          if (f.collector) current.usage = {rss: integer(f.collector.peakRSSKiB), cpu: integer(f.collector.cpuUs)};
           render();
         }
-        const limited = [f.activeExits, f.proxyProviders, f.groups].some(v=>v?.reason==="too_large");
+        const limited = tailnet ? f.limited === true : [f.activeExits, f.proxyProviders, f.groups].some(v=>v?.reason==="too_large");
         const full = current.last.down!=null && current.active!=null && !limited;
         status("badge",full ? "实时更新" : "部分读数",full ? "good" : "warn");
         notice(limited ? "部分明细超过设备上限。速率和其他可用读数单独显示。" :
