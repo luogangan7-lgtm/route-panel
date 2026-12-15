@@ -1,6 +1,6 @@
 # 一手资料和实机证据边界
 
-核对日期为 2026-12-14 UTC。源码结论仅覆盖所列版本。下方将历史设备状态、仓库事实、设计参考和待验证条件分列。
+未单独标注的资料核对于 2026-12-14 UTC。源码结论仅覆盖所列版本。下方将历史设备状态、仓库事实、设计参考和待验证条件分列。
 
 ## 最值得借鉴的客户端
 
@@ -42,6 +42,8 @@
 - 2026-12-14 UTC，对照 [Merlin 自定义页面](https://github.com/Asuswrt-Merlin/asuswrt-merlin.ng/wiki/Addons-API)、3004.388.10_2 的[内存目录](https://github.com/Asuswrt-Merlin/asuswrt-merlin.ng/blob/28de3aab6aed34ffd160d10e0d70308ddbccbb4d/release/src/router/rc/init.c#L20123)和 [ASP 页面处理](https://github.com/Asuswrt-Merlin/asuswrt-merlin.ng/blob/28de3aab6aed34ffd160d10e0d70308ddbccbb4d/release/src/router/httpd/web.c#L25872)。只读核对[目标固件](https://fw.koolcenter.com/KoolCenter_Merlin_New_Gen_388/RT-AX82U_V2/RT-AX82U_V2_3004_388.10_2_nand_squashfs-20251119-0bd1040.pkgtb)的 SquashFS，确认 `/www/user` 指向 `/tmp/var/wwwext`。镜像 SHA-256 为 `c07455b69a9e3a3ba60a631e69e1cf7b96f9d2e25d90d9296541317e59caa3e3`。上游处理函数与镜像路径只说明设计依据，改版固件和远程入口对两个页面的登录要求须在目标设备另验。
 
 - 2026-12-14 UTC，上述 RT-AX82U V2 固件镜像的 `/www/state.js` 第 2122–2132 行将去点的 `firmver` 与完整 `buildno`、非零 `extendno` 拼成后台版本号。文件 SHA-256 为 `4590c7eeff9f7ee338a0f1ff9ea39e182d7ef83d699ae2db75ac600a32a113ac`。同一设备后台的版本接口读回 `3.0.0.4`、`388.10`、`2`，与页面 `3004.388.10_2` 一致。原先假定的 `buildno=388` 在该设备上不成立。
+
+- 2026-12-15 UTC，实机已安装页显示软件中心 1.9.67 和 Magic Catling2 1.3.1。该版对应 [koolcenter/version](https://github.com/koolshare/rogsoft/blob/9452f155b7386f5ac5912324d7430da015f45c60/koolcenter/version) 和 [koolcenter 更新记录](https://github.com/koolshare/rogsoft/blob/9452f155b7386f5ac5912324d7430da015f45c60/koolcenter/Changelog.txt#L3-L10)。[官方开发指南第 4 节](https://github.com/koolshare/rogsoft/blob/9452f155b7386f5ac5912324d7430da015f45c60/%E5%8D%8E%E7%A1%95%E8%B7%AF%E7%94%B1%E5%99%A8%E8%BD%AF%E4%BB%B6%E4%B8%AD%E5%BF%83%E5%BC%80%E5%8F%91%E6%8C%87%E5%8D%97.md#L101-L117)说明同源相对地址、固定方法、无配置更新时的空字段及回执格式，HTTP 200 也可能携带数字错误码。这些资料没有说明调度器如何在每次执行前确认管理会话和请求来源。正常登录能打开网络地图和软件中心，无法据此确认插件方法的授权范围。
 
 ## 多订阅与规则来源
 

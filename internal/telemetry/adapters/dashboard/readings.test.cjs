@@ -234,6 +234,68 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
   assert.match(contents(byID("panelBody")), /连接链信息不完整 1 条.*来源清单无法唯一匹配 2 条/);
 });
 
+test("the experimental viewer drops authorization and stops on a locked or unconfirmed read", async t => {
+  const {readFileSync} = require("node:fs");
+  const {runInNewContext} = require("node:vm");
+  const source = ["readings.js", "live.js"].map(name => readFileSync(__dirname+"/"+name,"utf8")).join("\n");
+  for (const [phase, result, badge] of [
+    ["prepare", "locked", "读取已锁定"], ["sample", "locked", "读取已锁定"],
+    ["sample", "denied", "读取被拒绝"], ["prepare", "viewer", "查看凭证未通过"],
+    ["prepare", "login", "需登录"], ["sample", "redirect", "授权未确认"],
+    ["prepare", 401, "读取被拒绝"], ["sample", 403, "读取被拒绝"],
+    ["prepare", "unexpected", "授权未确认"], ["sample", "numeric error", "授权未确认"],
+    ["sample", "offline", "读取中断"]
+  ]) await t.test(phase+" "+result, async () => {
+    const calls = [], timers = new Map(), choose = {}, file = {files:[
+      {name:"test.rpkey", size:48, arrayBuffer:async () => new ArrayBuffer(48)}
+    ]};
+    let visible, label, fault = false, requests = 0;
+    const window = {addEventListener() {}};
+    window.top = window;
+    const context = {
+      window, location:{protocol:"https:",pathname:"/Module_routepanel.asp"},
+      document:{querySelector:()=>({append() {}, content:"test-csp"}), addEventListener(_, fn) { visible=fn; }},
+      node:()=>({}), el:id=>id==="choose" ? choose : file, current:null,
+      render() {}, notice() {}, status(_, text) { label = text; },
+      setTimeout(fn, ms) { timers.set(ms,fn); return ms; }, clearTimeout:ms=>timers.delete(ms),
+      AbortController, TextDecoder, TextEncoder, atob,
+      crypto:{getRandomValues:a=>a, subtle:{importKey:async()=>({}), sign:async()=>new ArrayBuffer(64)}},
+      async fetch(url, options) {
+        requests++;
+        if (url==="/Module_routepanel.asp") return new Response("test-csp");
+        if (url==="/user/routepanel-check.asp") return new Response("rp2.1234567890."+"a".repeat(32)+"\n");
+        const {id,params:[step]} = JSON.parse(options.body);
+        calls.push(step);
+        const fail = fault && step===phase;
+        if (fail && typeof result==="number") return new Response(null,{status:result});
+        if (fail && result==="numeric error") return Response.json({id,result:-1});
+        if (fail && result==="login") return new Response("<html>login</html>");
+        if (fail && result==="redirect") throw new TypeError("redirect blocked");
+        const data = {...partialInventory(), bootId:"a".repeat(24), evidenceAtMs:Date.now()};
+        const value = fail ? result : step==="prepare" ? "ready" : btoa(lines(data));
+        return Response.json({id,result:"rp1."+value});
+      }
+    };
+    runInNewContext(source,context);
+    await file.onchange();
+    await new Promise(setImmediate);
+    assert.equal(context.current.active.total,4);
+    fault = true;
+    const next = timers.get(2000);
+    timers.delete(2000);
+    await next();
+    assert.equal(context.current,null);
+    assert.deepEqual([label,...timers.keys()], result==="offline" ? [badge,4000] : [badge]);
+    if (result==="offline") return;
+    assert.equal(choose.textContent,"选择查看凭证");
+    const before = requests;
+    visible();
+    await new Promise(setImmediate);
+    assert.equal(requests,before);
+    assert.deepEqual(calls,phase==="sample" ? ["prepare","sample","prepare","sample"] : ["prepare","sample","prepare"]);
+  });
+});
+
 test("follow waits for LF and rejects each completed bad record, including a blank line", async () => {
   const first = lines(frame(1)), second = lines(frame(2001));
   const read = text => readLocal(new Blob([text]), true);
