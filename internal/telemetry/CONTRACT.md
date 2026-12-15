@@ -91,6 +91,16 @@ printf '%s\n' "$view/RoutePanel.html"
 - **内核快照**　只在具备上文控制器权限的本机执行 `go run ./cmd/routepanel dashboard -port 9090 -samples 3 > "$view/kernel.html"`，读取同一观测用例的最后状态与有效窗口。也可将 `snapshot` 标准输出保存到新的 JSONL。速率用十进制 Mbps，累计字节与规则条目数保留精度。组内选择只表示该次读取的来源或下一层组。添加 `-active` 才可另看当时的连接摘要。
 - **边界**　页面禁止联网，不写浏览器持久存储。私有文件包含时间和汇总数值，仍需妥善保管。文件格式检查无法证明原始设备身份。内联脚本的 CSP 摘要随生成内容计算，不能代替对文件来源的信任。
 
+## 私网双重授权的离线验证
+
+只适用于 [Linux 适配器](adapters/merlin/tailnet_linux.go)与[私网仪表盘](adapters/dashboard/live.js)的隔离测试。没有启动命令、设备监听或安装入口。华硕验证包保持锁定，本实验不证明固件能逐请求确认登录。
+
+- **第一重**　调用方须预先验证本机 Serve 进程，在同一 Linux PID 命名空间持有其 `/proc/PID` 目录句柄，使用专用 HTTPS 主机和受保护的 Unix 套接字。逐请求核对套接字对端进程与同一有效用户、唯一的私网账号、主机和协议。缺少账号、Funnel、重复身份字段或普通 TCP 均拒绝。关闭进程句柄撤销授权，采集返回前再核对一次。进程身份依赖调用方的验证，不能仅凭请求头建立信任。
+- **第二重**　首页只有空仪表盘。两次 POST 均须来自指定 HTTPS 同源页面。每次读取先向 `/challenge` 取得 32 字节随机数，再用本页的 Ed25519 查看凭证签署读取用途、来源和随机数，向 `/sample` 提交一次。服务端只保留最近 32 个待用随机数，限同一实例、来源地址和 10 秒以内。验证后原子消费，忙碌也不可复用。查看私钥不离开页面，内核凭据不进入页面。
+- **验收**　两重校验都通过才可调用上文的本机采集器。一次最多一轮，不复用历史帧。拒绝或无法确认授权时清空图表和明细，释放本页凭证并停止重试。只显示速率、匿名来源与节点和连接汇总，不探测公网地址。用 [Linux 测试](adapters/merlin/tailnet_linux_test.go)核对未授权零采集、并发、过期、撤销与内核变化，用[页面测试](adapters/dashboard/readings.test.cjs)核对签名和停读。
+
+2026-12-15 核对 [Tailscale Serve 身份约定](https://tailscale.com/docs/features/tailscale-serve)与 v1.106.5 的 [Unix 转发](https://github.com/tailscale/tailscale/blob/9427c4b5d01e9f0374794cfa58dd3afd987f617a/ipn/ipnlocal/serve.go#L909-L928)、[主机](https://github.com/tailscale/tailscale/blob/9427c4b5d01e9f0374794cfa58dd3afd987f617a/ipn/ipnlocal/serve.go#L1014-L1022)和[身份字段](https://github.com/tailscale/tailscale/blob/9427c4b5d01e9f0374794cfa58dd3afd987f617a/ipn/ipnlocal/serve.go#L1159-L1199)。隔离环境模拟身份注入。实际组件、账号变更后的生效时间、设备进程与接口归属均待单独核验。真实启用与[签发公开记录域名的 HTTPS 证书](https://tailscale.com/docs/how-to/set-up-https-certificates)须另行确认。
+
 ## 华硕只读插件
 
 **当前仅发布访问验证包。** 登录华硕 HTTPS 后台，从软件中心打开 RoutePanel。页面应显示「私有采样已关闭」，无需选择凭证。页面没有脚本、表单或后台请求，不能在设备上启用读数。

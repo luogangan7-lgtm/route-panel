@@ -44,12 +44,17 @@ func Kernel(w io.Writer, f application.Frame) error {
 
 func Empty(w io.Writer) error { return render(w, nil) }
 
-func DevicePage(w io.Writer) error {
+func DevicePage(w io.Writer) error { return livePage(w, false) }
+
+func TailnetPage(w io.Writer) error { return livePage(w, true) }
+
+func livePage(w io.Writer, tailnet bool) error {
 	// WebKit can assume Windows-1252 for .asp without a declared MIME type.
 	t := "\ufeff" + strings.Replace(page, "default-src 'none';", "default-src 'none'; connect-src 'self';", 1)
 	return writePage(w, t, viewer+"\n"+live, struct {
-		Live bool `json:"live"`
-	}{true})
+		Live    bool `json:"live"`
+		Tailnet bool `json:"tailnet,omitempty"`
+	}{true, tailnet})
 }
 
 func render(w io.Writer, data any) error {

@@ -1,10 +1,13 @@
-// Included only in Module_routepanel.asp. No host, method or URL is user-configurable.
+// Only live views include this script. The server selects the transport.
 (() => {
   const button = el("choose"), picker = el("file");
+  const tailnet = raw.tailnet === true;
   let viewer, selection = 0;
-  const back = node("a","返回软件中心");
-  back.href = "/Module_Softcenter.asp";
-  document.querySelector("nav").append(back);
+  if (!tailnet) {
+    const back = node("a","返回软件中心");
+    back.href = "/Module_Softcenter.asp";
+    document.querySelector("nav").append(back);
+  }
   let paused = false, run = 0, request, next, expiry, delay = 2000;
   const frames = [];
 
@@ -106,7 +109,28 @@
     return text+decoder.decode();
   }
 
+  async function privateRead(signal) {
+    const options = {method:"POST",mode:"same-origin",credentials:"omit",redirect:"error",cache:"no-store",signal};
+    const challenge = await fetch("/challenge",options);
+    if (challenge.status===403) return "denied";
+    check(challenge.status===200 && challenge.body);
+    const nonce = await boundedText(challenge,64);
+    check(/^[0-9a-f]{64}$/.test(nonce));
+    const data = new TextEncoder().encode("RoutePanel.tailnet.v1.read\n"+location.origin+"\n"+nonce);
+    const signed = await crypto.subtle.sign("Ed25519",viewer,data);
+    signal.throwIfAborted();
+    const body = nonce + Array.from(new Uint8Array(signed),x=>x.toString(16).padStart(2,"0")).join("");
+    const response = await fetch("/sample",{...options,headers:{"Content-Type":"text/plain"},body});
+    if (response.status===401) return "viewer";
+    if (response.status===403) return "denied";
+    check(response.status===200 && response.body);
+    const text = await boundedText(response,48*1024);
+    check(text.startsWith("rp1."));
+    return text.slice(4);
+  }
+
   async function reply(signal) {
+    if (tailnet) return privateRead(signal);
     if (!await signedIn(signal)) return "login";
     const prepared = await rpc(signal,null);
     if (["viewer","denied","login","locked"].includes(prepared)) return prepared;
@@ -130,8 +154,8 @@
       if (id!==run || document.hidden) return;
       if (message==="locked") return lock("读取已锁定","当前版本未开放内核读数。无需重新登录或更换查看凭证。");
       if (message==="login") return lock("需登录","请在华硕后台重新登录，再打开 RoutePanel。");
-      if (message==="viewer") return lock("查看凭证未通过","请核对所选凭证及路由器与浏览器的时间。");
-      if (message==="denied") return lock("读取被拒绝","请检查后台会话和 MC2 控制器授权。不会自动重试。");
+      if (message==="viewer") return lock("查看凭证未通过",tailnet ? "请核对并重新选择本机的查看凭证。" : "请核对所选凭证及路由器与浏览器的时间。");
+      if (message==="denied") return lock("读取被拒绝",tailnet ? "请确认当前私网账号和内核授权。已停止读取。" : "请检查后台会话和 MC2 控制器授权。不会自动重试。");
       if (message==="version") return stop("版本不匹配","仅支持已核对的 Mihomo v1.19.35。");
       if (message==="limit") return stop("读数超限","本次摘要超出设备返回上限。");
       if (message==="busy") {
@@ -169,7 +193,7 @@
       }
     } catch {
       if (id!==run || document.hidden) return;
-      return lock("授权未确认","未收到可确认的后台回执，已停止读取。请核对后台登录和连接后重新选择查看凭证。");
+      return lock("授权未确认",tailnet ? "请检查私网连接，恢复后重新选择查看凭证。" : "未收到可确认的后台回执，已停止读取。请核对后台登录和连接后重新选择查看凭证。");
     } finally {
       clearTimeout(timeout);
       if (request===ctl) request=null;
@@ -177,11 +201,11 @@
     if (id===run && !document.hidden) next = setTimeout(()=>pollController(id),delay);
   }
 
-  if (location.protocol!=="https:" || location.pathname!=="/Module_routepanel.asp" ||
+  if (location.protocol!=="https:" || location.pathname!==(tailnet ? "/" : "/Module_routepanel.asp") ||
       location.search || location.username || location.password || window!==window.top) {
     button.hidden = true;
     status("badge","未连接","warn");
-    notice("请从已登录的华硕 HTTPS 软件中心打开 RoutePanel。");
+    notice(tailnet ? "请从已授权的 HTTPS 私网入口打开 RoutePanel。" : "请从已登录的华硕 HTTPS 软件中心打开 RoutePanel。");
     return;
   }
   picker.accept = ".rpkey";

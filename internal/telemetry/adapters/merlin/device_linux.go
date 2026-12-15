@@ -163,6 +163,10 @@ func Reply(ctx context.Context, token string) string {
 	if err != nil {
 		return "rp1.offline"
 	}
+	return encodeFrame(s)
+}
+
+func encodeFrame(s domain.Snapshot) string {
 	switch s.Controller.Reason {
 	case "denied", "unprotected":
 		return "rp1.denied"

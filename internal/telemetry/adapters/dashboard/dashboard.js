@@ -109,7 +109,7 @@ function showKernel(v) {
   const ready = !!v.version;
   set("sourceTitle","采样来源");
   set("device",v.at ? "Mihomo" : "未选择");
-  set("source",onRouter ? "路由器内核" : v.at ? "本地采样文件" : "等待读取");
+  set("source",raw?.tailnet ? "Tailscale 私网" : onRouter ? "路由器内核" : v.at ? "本地采样文件" : "等待读取");
   set("versionTitle","RoutePanel 只读");
   set("version", v.version || "版本未知");
   set("firmware","");
@@ -151,7 +151,8 @@ function render() {
   if (device) showDevice(device);
   else showKernel(v);
   el("resource").querySelector("button").dataset.open = device ? "details" : "series";
-  set("byline",onRouter ? "RT-AX82U　/　Mihomo 内核 · 最近 60 秒" : device ? device.model + (device.plugin ? "　/　华硕网络地图与插件读数" : "　/　仅网络地图读数") :
+  set("byline",raw?.tailnet ? "Tailscale 私网　/　Mihomo 内核 · 最近 30 次读数" :
+    onRouter ? "RT-AX82U　/　Mihomo 内核 · 最近 60 秒" : device ? device.model + (device.plugin ? "　/　华硕网络地图与插件读数" : "　/　仅网络地图读数") :
       v.at ? "Mihomo 内核流量，按采样时间显示。" : "本地查看流量、策略组和规则集。");
   set("rules",v.rules ? v.rules.sets + " 组" : "未取得");
   set("chartTitle",device ? "设备收发速率" : onRouter ? "内核实时流量" : "内核流量");
@@ -365,14 +366,15 @@ function showPanel(name,refresh=false) {
   } else {
     set("panelTitle","采样说明");
     detail([["来源",d ? "华硕远程页面" : "RoutePanel 只读适配器"],["窗口读数",v.points.length],
-      ["时间基准","本机显示时间"],["读取方式",onRouter ? "软件中心 · 按需采样" : handle ? "跟随本地文件" : "只读快照"]]);
+      ["时间基准","本机显示时间"],["读取方式",raw?.tailnet ? "私网身份与查看凭证" : onRouter ? "软件中心 · 按需采样" : handle ? "跟随本地文件" : "只读快照"]]);
     if (onRouter && v.usage) {
       detail([["采样进程峰值 RSS",(v.usage.rss/1024).toFixed(2)+" MiB"],["采样进程 CPU 用时",(v.usage.cpu/1000).toFixed(2)+" ms"]]);
       note("统计到本轮内核读取结束，未计入 MC2 和系统其他进程。");
     }
     note(d ? "流量和资源来自华硕网络地图。" + (d.plugin ? "内核状态来自另一个时间点的 MC2 页面。" : "当前文件无法判断内核状态。") + "打开本页不会重新访问路由器。" :
       "瞬时速率与累计字节分别显示。计数回退或长时间失联后重新记录。历史快照无法证明当前运行情况。");
-    note(onRouter ? "本页仅访问当前路由器的管理接口。每两秒更新一次，离开页面暂停。不保存访问目标，不主动探测公网地址。" :
+    note(raw?.tailnet ? "每次读取都要核对私网账号和查看凭证。离开页面时暂停更新，不探测公网地址。" :
+      onRouter ? "本页仅访问当前路由器的管理接口。每两秒更新一次，离开页面暂停。不保存访问目标，不主动探测公网地址。" :
       "本页不联网，不保存浏览记录或订阅，也不提供切换节点和修改设置的操作。");
   }
   if (!refresh) panel.showModal();

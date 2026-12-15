@@ -253,7 +253,7 @@ test("the experimental viewer drops authorization and stops on a locked or uncon
     const window = {addEventListener() {}};
     window.top = window;
     const context = {
-      window, location:{protocol:"https:",pathname:"/Module_routepanel.asp"},
+      raw:{live:true},window, location:{protocol:"https:",pathname:"/Module_routepanel.asp"},
       document:{querySelector:()=>({append() {}, content:"test-csp"}), addEventListener(_, fn) { visible=fn; }},
       node:()=>({}), el:id=>id==="choose" ? choose : file, current:null,
       render() {}, notice() {}, status(_, text) { label = text; },
@@ -294,6 +294,64 @@ test("the experimental viewer drops authorization and stops on a locked or uncon
     assert.equal(requests,before);
     assert.deepEqual(calls,phase==="sample" ? ["prepare","sample","prepare","sample"] : ["prepare","sample","prepare"]);
   });
+});
+
+test("private view signs one read for this origin and stops when either check fails", async t => {
+  const {readFileSync} = require("node:fs");
+  const {runInNewContext} = require("node:vm");
+  const {webcrypto,generateKeyPairSync,verify} = require("node:crypto");
+  const source = ["readings.js","live.js"].map(name=>readFileSync(__dirname+"/"+name,"utf8")).join("\n");
+  const origin = "https://router.example.ts.net";
+  for (const [phase, code] of [["challenge",403],["sample",403],["sample",401],["sample",302],["challenge",200]]) {
+    await t.test(phase+" "+code,async()=>{
+      const pair = generateKeyPairSync("ed25519");
+      const file = {files:[{name:"test.rpkey",size:48,arrayBuffer:async()=>pair.privateKey.export({format:"der",type:"pkcs8"})}]};
+      const window = {}, choose = {}, calls = [], timers = new Map();
+      let nonce, label, visible, ready, stop=false;
+      const firstRead = new Promise(resolve=>{ready=resolve;});
+      window.top = window;
+      window.addEventListener=()=>{};
+      const context = {
+        raw:{live:true,tailnet:true},window,location:{origin,protocol:"https:",pathname:"/"},
+        document:{querySelector:()=>({append(){}}),addEventListener(_,fn){visible=fn;}},
+        node:()=>({}),el:id=>id==="choose"?choose:file,current:null,
+        render(){},notice(){},status(_,text){label=text;},
+        setTimeout(fn,ms){timers.set(ms,fn);if(ms===2000) ready(fn);return ms;},clearTimeout:ms=>timers.delete(ms),
+        AbortController,TextDecoder,TextEncoder,atob,crypto:webcrypto,
+        async fetch(url,opts){
+          calls.push([url,opts.method,opts.credentials,opts.redirect,opts.cache,opts.mode]);
+          if(stop && url==="/"+phase) return new Response("invalid",{status:code});
+          if(url==="/challenge"){
+            nonce=webcrypto.randomUUID().replaceAll("-","").repeat(2);
+            return new Response(nonce);
+          }
+          const proof=Buffer.from(opts.body.slice(64),"hex");
+          const text="RoutePanel.tailnet.v1.read\n"+origin+"\n"+nonce;
+          if(url!=="/sample" || opts.body.slice(0,64)!==nonce || opts.body.length!==192 ||
+             !verify(null,Buffer.from(text),pair.publicKey,proof)) return new Response(null,{status:401});
+          const data={...partialInventory(),bootId:"c".repeat(24),evidenceAtMs:Date.now()};
+          return new Response("rp1."+btoa(lines(data)));
+        }
+      };
+      runInNewContext(source,context);
+      assert.equal(calls.length,0);
+      await file.onchange();
+      const next=await firstRead;
+      assert.equal(context.current.active.total,4);
+      stop=true;
+      timers.delete(2000);
+      await next();
+      assert.equal(context.current,null);
+      assert.equal(label,code===403?"读取被拒绝":code===401?"查看凭证未通过":"授权未确认");
+      assert.equal(choose.textContent,"选择查看凭证");
+      visible();
+      await new Promise(setImmediate);
+      assert.equal(timers.size,0);
+      const paths=["/challenge","/sample","/challenge"];
+      if(phase==="sample") paths.push("/sample");
+      assert.deepEqual(calls,paths.map(p=>[p,"POST","omit","error","no-store","same-origin"]));
+    });
+  }
 });
 
 test("follow waits for LF and rejects each completed bad record, including a blank line", async () => {

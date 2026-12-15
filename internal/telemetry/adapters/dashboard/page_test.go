@@ -58,6 +58,24 @@ func TestRenderWindow(t *testing.T) {
 	}
 }
 
+func TestPrivateViewIsSeparate(t *testing.T) {
+	var view, trial, device, local bytes.Buffer
+	if TailnetPage(&view) != nil || TrialPage(&trial) != nil || DevicePage(&device) != nil || Empty(&local) != nil {
+		t.Fatal("render")
+	}
+	if !strings.Contains(view.String(), "connect-src 'self'") || !strings.Contains(view.String(), `"tailnet":true`) {
+		t.Fatal("missing private view")
+	}
+	for _, out := range []string{trial.String(), device.String(), local.String()} {
+		if strings.Contains(out, `"tailnet":true`) {
+			t.Fatal("private reads enabled on an existing entry")
+		}
+	}
+	if !strings.Contains(trial.String(), "私有采样已关闭") || strings.Contains(trial.String(), "<script") {
+		t.Fatal("trial must remain static")
+	}
+}
+
 func TestMerlinPageOnly(t *testing.T) {
 	var live, offline bytes.Buffer
 	if DevicePage(&live) != nil || Empty(&offline) != nil || !strings.HasPrefix(live.String(), "\ufeff") {
