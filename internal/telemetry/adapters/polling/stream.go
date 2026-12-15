@@ -14,8 +14,10 @@ type Stream struct {
 	mu      sync.Mutex
 	viewers map[chan application.Frame]struct{}
 	cancel  context.CancelFunc
+	done    chan struct{}
 }
 
+// The last unsubscribe waits for read to finish, so read must honor cancellation.
 func New(read func(context.Context) domain.Snapshot) *Stream {
 	return &Stream{read: read, viewers: make(map[chan application.Frame]struct{})}
 }
@@ -28,24 +30,31 @@ func (s *Stream) Subscribe() (<-chan application.Frame, func()) {
 	if len(s.viewers) == 1 {
 		ctx, cancel := context.WithCancel(context.Background())
 		s.cancel = cancel
-		go s.run(ctx)
+		s.done = make(chan struct{})
+		go s.run(ctx, s.done)
 	}
 	return ch, func() {
 		s.mu.Lock()
-		defer s.mu.Unlock()
 		if _, ok := s.viewers[ch]; !ok {
+			s.mu.Unlock()
 			return
 		}
 		delete(s.viewers, ch)
 		discardQueued(ch)
 		close(ch)
-		if len(s.viewers) == 0 {
-			s.cancel()
+		if len(s.viewers) != 0 {
+			s.mu.Unlock()
+			return
 		}
+		s.cancel()
+		done := s.done
+		s.mu.Unlock()
+		<-done
 	}
 }
 
-func (s *Stream) run(ctx context.Context) {
+func (s *Stream) run(ctx context.Context, done chan<- struct{}) {
+	defer close(done)
 	observer := application.Observer{Read: func() domain.Snapshot { return s.read(ctx) }}
 	const period = 2 * time.Second
 	delay := period
