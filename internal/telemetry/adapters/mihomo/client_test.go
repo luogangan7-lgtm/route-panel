@@ -92,7 +92,7 @@ func TestReadOnlyProjection(t *testing.T) {
 	if s.Controller.State != domain.Observed || *s.Controller.Value != "v1.19.35" || *s.Mode.Value != "rule" || s.AtMS <= 0 || s.BootID != "" || s.Source != "mihomo" {
 		t.Fatal(s)
 	}
-	if s.Forwarding != domain.Unknown || s.Reachability != domain.Unknown || s.Privacy != domain.Unknown || s.MC2 != domain.Unknown || s.EffectiveExit != domain.Unknown {
+	if s.Forwarding != domain.Unknown || s.Reachability != domain.Unknown || s.Privacy != domain.Unknown || s.EffectiveExit != domain.Unknown {
 		t.Fatal("inferred unobserved health or path")
 	}
 	if s.Traffic.State != domain.Observed || s.Traffic.Value.UploadBPS != 0 || s.Traffic.Value.DownloadBPS != 123 || s.Traffic.Value.UploadTotal != 9007199254740993 {

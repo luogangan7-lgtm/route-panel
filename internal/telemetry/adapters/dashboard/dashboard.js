@@ -51,9 +51,9 @@ function showDevice(r) {
   set("version", p?.version ?? r.firmware);
   set("firmware", p ? "Mihomo " + p.core : "");
   set("heroTitle", p ? "内核主进程" : "设备观测");
-  status("health", p ? "MC2 读数" : "网络地图", p?.running ? "good" : "");
+  status("health", p ? "历史读数" : "网络地图", p?.running ? "good" : "");
   set("headline", !p ? r.model : p.running ? "运行正常" : "未确认运行");
-  set("summary",p ? "Mihomo " + p.core + "　/　MC2 " + p.version : "固件 " + r.firmware);
+  set("summary",p ? "Mihomo " + p.core + "　/　历史插件 " + p.version : "固件 " + r.firmware);
   pairs(el("metrics"), [
     ["处理器", last.cpu.length + " 核"], ["内存占用", Math.round(100*last.used/last.total) + "%"],
     p ? ["守护进程", p.guard ? "运行中" : "未运行"] : ["空闲内存",last.free+" MB"]
@@ -313,7 +313,7 @@ function inspectDevice(r) {
     detail([["插件版本",p.version],["内核","Mihomo "+p.core],["主进程",p.running?"运行正常":"未确认运行"],
       ["守护进程",p.guard?"运行中":"未运行"],["第一次查看",local(p.before,true)],["第二次查看",local(p.at,true)],
       ["启动时间比对",p.sameStart?"相同":"有变化"]]);
-    note("状态来自 MC2 页面。持续转发、节点选择与实际出口需要单独验证。");
+    note("状态来自导入的历史记录。持续转发、节点选择与实际出口需要单独验证。");
   }
 }
 function inspectTransfers(a) {
@@ -460,9 +460,9 @@ function showPanel(name,refresh=false) {
       ["时间基准","本机显示时间"],["读取方式",onRouter ? "软件中心 · 按需采样" : handle ? "跟随本地文件" : "只读快照"]]);
     if (onRouter && v.usage) {
       detail([["采样进程峰值 RSS",(v.usage.rss/1024).toFixed(2)+" MiB"],["采样进程 CPU 用时",(v.usage.cpu/1000).toFixed(2)+" ms"]]);
-      note("统计到本轮内核读取结束，未计入 MC2 和系统其他进程。");
+      note("统计到本轮内核读取结束，未计入转发内核和系统其他进程。");
     }
-    note(d ? "流量和资源来自华硕网络地图。" + (d.plugin ? "内核状态来自另一个时间点的 MC2 页面。" : "当前文件无法判断内核状态。") + "打开本页不会重新访问路由器。" :
+    note(d ? "流量和资源来自华硕网络地图。" + (d.plugin ? "内核状态来自另一个时间点的历史记录。" : "当前文件无法判断内核状态。") + "打开本页不会重新访问路由器。" :
       "瞬时速率与累计字节分别显示。计数回退或长时间失联后重新记录。历史快照无法证明当前运行情况。");
     note(onRouter ? "本页仅访问当前路由器的管理接口。每两秒更新一次，离开页面暂停。不保存访问目标，不主动探测公网地址。" :
       "本页不联网，不保存浏览记录或订阅，也不提供切换节点和修改设置的操作。");

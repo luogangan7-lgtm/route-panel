@@ -159,7 +159,7 @@ func TestArchitecture(t *testing.T) {
 			t.Errorf("HEX-WRITER: no storage owner declared for %s", n)
 		default:
 			if path.Dir(n) == "scripts/merlin" && slices.Contains([]string{
-				"package.py", "pair.cjs", "verify.py", "install.sh", "verify.sh", "uninstall_routepanel.sh", "routepanel_read.sh", "icon-routepanel.png",
+				"package.py", "standalone.py", "verify_standalone.py", "pair.cjs", "verify.py", "install.sh", "verify.sh", "uninstall_routepanel.sh", "routepanel_read.sh", "icon-routepanel.png",
 			}, path.Base(n)) {
 				return nil
 			}

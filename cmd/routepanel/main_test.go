@@ -11,6 +11,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -19,11 +24,13 @@ import (
 )
 
 func TestLocalCollectorRequiresExplicitScope(t *testing.T) {
-	t.Setenv("ROUTEPANEL_MC2_PID", "")
+	t.Setenv("ROUTEPANEL_CORE_PID", "")
 	for _, args := range [][]string{
 		{"snapshot", "-mc2"}, {"dashboard", "-mc2"}, {"snapshot", "-mc2", "-active"},
 		{"snapshot", "-active", "-port", "1", "-mc2"}, {"dashboard", "-mc2", "-port", "1", "-active"},
-		{"device", "-mc2", "-active"},
+		{"device", "-mc2", "-active"}, {"device", "-local", "-active", "-port", "1"},
+		{"snapshot", "-local"}, {"snapshot", "-local", "-active"}, {"dashboard", "-local", "-port", "1"},
+		{"snapshot", "-local", "-active", "-port", "1"}, {"dashboard", "-local", "-active", "-port", "0"},
 	} {
 		var out, diag bytes.Buffer
 		if run(t.Context(), args, "test-only", &out, &diag) != 2 || out.Len() != 0 || strings.Contains(diag.String(), "test-only") {
@@ -32,7 +39,7 @@ func TestLocalCollectorRequiresExplicitScope(t *testing.T) {
 	}
 	for _, args := range [][]string{{"snapshot", "--help"}, {"dashboard", "-h"}} {
 		var out bytes.Buffer
-		if run(t.Context(), args, "", &out, io.Discard) != 0 || !strings.Contains(out.String(), "-mc2") {
+		if run(t.Context(), args, "", &out, io.Discard) != 0 || strings.Contains(out.String(), "-mc2") || !strings.Contains(out.String(), "-local -active -port") || !strings.Contains(out.String(), "ROUTEPANEL_CORE_PID") {
 			t.Fatal("missing foreground collector help")
 		}
 	}
@@ -206,6 +213,12 @@ func TestDashboardWithoutController(t *testing.T) {
 }
 
 func TestActiveOptIn(t *testing.T) {
+	if os.Args[0] == "routepanel-cli-test-core" {
+		if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	var out, diagnostic bytes.Buffer
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -247,6 +260,56 @@ func TestActiveOptIn(t *testing.T) {
 		out.Reset()
 		if code := run(t.Context(), []string{cmd, "-active", "-port", port}, "test-only", &out, &diagnostic); code != 0 || !strings.Contains(out.String(), `"activeExits":{"state":"observed","value":{"total":0`) {
 			t.Fatal(cmd, code)
+		}
+	}
+	if runtime.GOOS != "linux" {
+		return
+	}
+	// This disposable process stands in for the explicitly held local core.
+	image, err := os.ReadFile("/proc/self/exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "mihomo")
+	if err := os.WriteFile(path, image, 0700); err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(t.Context(), path, "-test.run=^TestActiveOptIn$")
+	child.Args[0] = "routepanel-cli-test-core"
+	pipe, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { pipe.Close(); _ = child.Wait() }()
+	t.Setenv("ROUTEPANEL_CORE_PID", strconv.Itoa(child.Process.Pid))
+	for _, cmd := range []string{"snapshot", "dashboard"} {
+		out.Reset()
+		if code := run(t.Context(), []string{cmd, "-local", "-active", "-port", port}, "test-only", &out, &diagnostic); code != 0 || !strings.Contains(out.String(), `"bootId":"`) || !strings.Contains(out.String(), `"activeExits":{"state":"observed"`) {
+			t.Fatalf("%s did not sample the explicitly held core, exit %d", cmd, code)
+		}
+	}
+	for _, args := range [][]string{{"snapshot", "-mc2", "-active"}, {"dashboard", "-mc2", "-active", "-port", port}} {
+		out.Reset()
+		diagnostic.Reset()
+		if run(t.Context(), args, "test-only", &out, &diagnostic) != 2 || out.Len() != 0 || diagnostic.String() != usage+"\n" {
+			t.Fatal("old collector entry accepted or recognized", args)
+		}
+	}
+	for _, bad := range []string{"", "1", "-1", "0" + strconv.Itoa(child.Process.Pid), "+" + strconv.Itoa(child.Process.Pid)} {
+		t.Setenv("ROUTEPANEL_CORE_PID", bad)
+		out.Reset()
+		if code := run(t.Context(), []string{"snapshot", "-local", "-active", "-port", port}, "test-only", &out, &diagnostic); code != 2 || out.Len() != 0 {
+			t.Fatalf("accepted invalid PID %q", bad)
+		}
+	}
+	t.Setenv("ROUTEPANEL_CORE_PID", strconv.Itoa(child.Process.Pid))
+	for _, address := range []string{"localhost:9090", "0.0.0.0:9090", "[::1]:9090", "192.0.2.1:9090", "192.168.1.1:8123", "169.254.1.2:8200", "127.0.0.1:0", "127.0.0.1:1/", "127.0.0.1:80?x=1"} {
+		out.Reset()
+		if code := run(t.Context(), []string{"snapshot", "-local", "-active", "-port", address}, "test-only", &out, &diagnostic); code != 2 || out.Len() != 0 {
+			t.Fatalf("accepted host input %q", address)
 		}
 	}
 }

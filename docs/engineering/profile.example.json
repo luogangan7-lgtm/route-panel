@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "mixedPort": 17890,
+  "controllerPort": 19090,
+  "sources": [
+    {
+      "id": "home",
+      "nodes": [
+        {
+          "name": "one",
+          "type": "http",
+          "server": "127.0.0.1",
+          "port": 19191
+        }
+      ]
+    }
+  ],
+  "pools": [
+    {
+      "id": "default",
+      "sources": [
+        "home"
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "type": "DOMAIN-SUFFIX",
+      "value": "example.org",
+      "target": "default"
+    }
+  ],
+  "fallback": "REJECT"
+}

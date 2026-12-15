@@ -8,6 +8,35 @@ import tarfile
 import tempfile
 
 from package import build, digest, source
+import standalone
+
+
+def verify_portable(tmp):
+    wrong = tmp / "different.gz"
+    with wrong.open("xb") as f:
+        f.truncate(21064406)
+    try:
+        standalone.build(wrong)
+    except ValueError as e:
+        assert "digest" in str(e)
+    else:
+        raise AssertionError("unverified engine included")
+    blob = standalone.build()
+    names = {"STANDALONE.md", "profile.example.json", "SHA256SUMS", "bin/routepanel"}
+    with tarfile.open(mode="r:gz", fileobj=io.BytesIO(blob)) as tar:
+        assert sorted(tar.getnames()) == sorted(standalone.folder + "/" + n for n in names)
+        files = {}
+        for member in tar:
+            name = member.name.split("/", 1)[1]
+            assert member.isfile() and member.mode == (0o755 if name.startswith("bin/") else 0o644)
+            files[name] = tar.extractfile(member).read()
+    sums = files.pop("SHA256SUMS")
+    assert sums == "".join(f"{digest(files[n])}  {n}\n" for n in sorted(files)).encode()
+    arm = files["bin/routepanel"]
+    assert arm[:6] == b"\x7fELF\x01\x01" and arm[18:20] == b"\x28\x00"
+    assert b"routepanel serve" in arm and b"routepanel observe" in arm
+    assert all(x not in arm.lower() for x in (b"merlinclash", b"routepanel_mc2_", b"routepanel_lan", b"bin/clash"))
+    print("Standalone ARM controller, isolated payload and wrong core digest OK", digest(blob))
 
 
 def verify(tmp):
@@ -92,12 +121,11 @@ exec /bin/cp "$@"
 esac
 test "$FAULT" != "nvram-$2"
 """)
-    stub("bin/clash", "exit 1")
     stub("bin/pidof", 'touch "$REG/core-query"; exit 1')
     stub("scripts/base.sh", 'http_response(){ printf "%s" "$1" > "$REG/response"; }\n[ -d "$REG/optional" ] && :')
     stub("bin/dbus", """
 case "$1:$2" in
- get:merlinclash_version) echo 1.3.1.A32;;
+ get:merlinclash*) touch "$REG/core-query"; exit 1;;
  list:softcenter_module_routepanel_) ls -A "$REG";;
  list:softcenter_module_routepanel_*) if [ -f "$REG/$2" ]; then echo "$2"; fi;;
  list:routepanel) if [ "$FAULT" = foreign ]; then echo routepanel_external; fi;;
@@ -147,6 +175,8 @@ esac""")
             assert p.returncode == 1 and b"linked " + fault[5:].encode() in p.stdout.splitlines()
 
     install = stage / "install.sh"
+    assert not any(name in install.read_text().lower() for name in ("merlinclash", "bin/clash", "pidof", "mc2"))
+    assert not (root / "bin/clash").exists()
     uninstall = root / "scripts/uninstall_routepanel.sh"
     read = root / "scripts/routepanel_read.sh"
     page = root / "webs/Module_routepanel.asp"
@@ -220,7 +250,9 @@ exec /bin/rm "$@"
     run(uninstall)
     assert not grant.exists() and not state.exists()
     assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
-    assert (root / "bin/clash").exists() and (root / "scripts/base.sh").exists()
+    assert not (root / "bin/clash").exists() and (root / "scripts/base.sh").exists()
+    stub("bin/clash", 'touch "$REG/core-query"; exit 1')
+    unrelated = (root / "bin/clash").read_bytes()
     run(install)
     run(uninstall, ok=False, fault="softcenter_module_routepanel_version")
     assert (registry / "softcenter_module_routepanel_version").exists()
@@ -265,7 +297,8 @@ exec /bin/rm "$@"
     run(uninstall, ok=False, fault="file")
     run(install, ok=False)
     assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
-    assert (root / "bin/clash").is_file() and (root / "scripts/base.sh").is_file()
+    assert (root / "bin/clash").read_bytes() == unrelated and (root / "scripts/base.sh").is_file()
+    assert not (registry / "core-query").exists()
     for name in sorted(payload):
         run(install, ok=False, fault="term-" + name)
         assert not any((root / f).exists() for f in payload), "published file left after TERM at " + name
@@ -305,3 +338,4 @@ if __name__ == "__main__":
         raise SystemExit("Verify without -O")
     with tempfile.TemporaryDirectory() as work:
         verify(Path(work).resolve())
+        verify_portable(Path(work).resolve())

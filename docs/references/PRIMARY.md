@@ -63,3 +63,10 @@
 - [Lauren Tan 原帖](https://x.com/poteto/status/2111133080526495985) 与 [逐字收录及回链](https://poteto.fyi/en/prompts/the-inverse-pyramid-of-trusting-agents/) 用于开发约束。原帖链接来自收录页，四层次序按可读的收录正文核对。
 - [Go 模块布局](https://go.dev/doc/modules/layout)、[GitHub Actions 安全约定](https://docs.github.com/en/actions/reference/security/secure-use) 用于实现项目约束。
 - [测量定义与边界](../architecture/BASELINE.md#带宽实测) 和 [视觉参考](../design/PROTOTYPE.md) 分别管理性能证据与体验证据。
+
+## 独立运行版
+
+2026-12-15 UTC 对照 [Mihomo v1.19.35 官方发布](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35) 的 Linux ARMv7 原件。上游压缩摘要、解压摘要及离线验证入口见[运行说明](../engineering/STANDALONE.md)。不从第三方插件提取执行文件。
+
+- [内嵌代理集合](https://wiki.metacubex.one/config/proxy-providers/) · [代理组](https://wiki.metacubex.one/config/proxy-groups/) · [规则](https://wiki.metacubex.one/config/rules/) · [本机端口](https://wiki.metacubex.one/config/inbound/port/)
+- [Hysteria2 出站](https://wiki.metacubex.one/config/proxies/hysteria2/) · [本地合成收端入口](https://wiki.metacubex.one/config/inbound/listeners/hysteria2/) · [v1.19.35 收端参数](https://github.com/MetaCubeX/mihomo/blob/v1.19.35/listener/inbound/hysteria2.go)

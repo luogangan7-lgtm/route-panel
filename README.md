@@ -2,9 +2,11 @@
 
 管理多条订阅，用订阅池分流，在真实路径上测带宽。面向 ASUS RT-AX82U V2 的中文管理界面。
 
+**[独立运行版](docs/engineering/STANDALONE.md)** 在 Linux 本机直接管理 Mihomo。可预览多来源和分流规则，确认后启动、读取流量及实际出口、回退或停止。自用 ARMv7 包独立校验，默认仅回环，未开放接管家中终端。
+
 **[华硕访问验证版](internal/telemetry/CONTRACT.md#华硕只读插件)** 仅用于核对登录保护与卸载回退。私有采样已关闭，无需选择查看凭证。路由器上的内核读数和实际出口尚未开放。
 
-**[本地仪表盘](internal/telemetry/CONTRACT.md#只读仪表盘)** 可打开华硕网络地图摘要或 [Mihomo 采样](internal/telemetry/CONTRACT.md#只读命令)。用 `-active` 查看内核上下行、实际节点、来源和连接数。获授权的 [Linux 本机采集](internal/telemetry/CONTRACT.md#linux-本机采集)连续读取后，在「连接与来源」查看每个出口的可比连接数和收发均速。采集不探测公网 IP，MC2 内核进程变化时停采。下方 Figma 原型使用示例数据。
+**[本地仪表盘](internal/telemetry/CONTRACT.md#只读仪表盘)** 可打开华硕网络地图摘要或 [Mihomo 采样](internal/telemetry/CONTRACT.md#只读命令)。用 `-active` 查看内核上下行、实际节点、来源和连接数。获授权的 [Linux 本机采集](internal/telemetry/CONTRACT.md#linux-本机采集)连续读取后，在「连接与来源」查看每个出口的可比连接数和收发均速。采集不探测公网 IP，内核进程变化时停采。下方 Figma 原型使用示例数据。
 
 在仓库根目录运行 `go run ./cmd/routepanel dashboard > /路径/新文件.html`，双击生成的网页，点「打开采样」。使用新的私有文件，别覆盖已有快照。Mac 上可[从已登录的网络地图采样](internal/telemetry/CONTRACT.md#华硕网络地图)。
 

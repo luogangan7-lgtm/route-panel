@@ -1,0 +1,49 @@
+"""Build a private, portable Linux ARMv7 runtime. No installer or network access."""
+import gzip
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from package import archive, digest, env, root
+
+
+release = "v1.19.35"
+compressed = "d25c93042cbb908e84b48a02eb048fd134954d275b79fbe60d1da726614c8a68"
+engine = "a1b30e5c4c5fb9107e091ce0b236a99ef41b7d7fb8ae9b9cf0dee7cc81624f73"
+folder = "routepanel-linux-armv7"
+
+
+def build(core=None):
+    files = {}
+    if core is not None:
+        if core.is_symlink() or not core.is_file() or core.stat().st_size != 21064406:
+            raise ValueError("expected the original Linux ARMv7 gzip")
+        raw = core.read_bytes()
+        if digest(raw) != compressed:
+            raise ValueError("unexpected Linux ARMv7 gzip digest")
+        image = gzip.decompress(raw)
+        if digest(image) != engine:
+            raise ValueError("unexpected core image")
+        files["bin/mihomo"] = image
+    with tempfile.TemporaryDirectory() as tmp:
+        binary = Path(tmp) / "routepanel"
+        subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-mod=readonly",
+                        "-ldflags=-s -w", "-o", binary, "./cmd/routepanel"],
+                       cwd=root, env={**env, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7"}, check=True)
+        files["bin/routepanel"] = binary.read_bytes()
+    for name in ("STANDALONE.md", "profile.example.json"):
+        files[name] = (root / "docs/engineering" / name).read_bytes()
+    files["SHA256SUMS"] = "".join(f"{digest(files[n])}  {n}\n" for n in sorted(files)).encode("ascii")
+    return archive(files, folder)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) not in (2, 3) or Path(sys.argv[1]).name != folder + ".tar.gz":
+        sys.exit("Pass a new routepanel-linux-armv7.tar.gz path and optionally the pinned upstream gzip")
+    os.umask(0o077)
+    blob = build(Path(sys.argv[2]) if len(sys.argv) == 3 else None)
+    with open(sys.argv[1], "xb") as out:
+        out.write(blob)
+    print(digest(blob), len(blob), "bytes", release, "with-core" if len(sys.argv) == 3 else "controller-only")
