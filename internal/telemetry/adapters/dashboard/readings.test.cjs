@@ -85,6 +85,131 @@ function dashboardElements() {
   return {byID,contents,document};
 }
 
+function exitFrame() {
+  const f = partialInventory(), first = f.activeExits.value.nodes[0];
+  const second = first.nodeId.slice(0, 23) + "e";
+  first.connections = 16;
+  Object.assign(f.activeExits.value, {total:96, direct:27, unresolved:51,
+    nodes:[first, {nodeId:second, index:1, connections:2}]});
+  f.bootId = "a".repeat(24);
+  f.evidenceAtMs = 9000;
+  f.exitWindow = {readAtMs:8000, elapsedMs:1500, previousUnmatched:3, nodes:[
+    {nodeId:first.nodeId, matched:12, moving:3, uploadBytes:"375000", downloadBytes:"187500"}
+  ]};
+  return f;
+}
+
+test("local exit windows reject invalid measurements and ambiguous node references", async () => {
+  const f = exitFrame(), w = f.exitWindow, n = w.nodes[0];
+  const read = patch => readLocal(new Blob([lines({...f, ...patch})]), false);
+  for (const patch of [{bootId:undefined}, {bootId:""}, {bootId:"bad"}, {activeExits:missing},
+    {controllerVersion:missing}, {exitWindow:null}]) await assert.rejects(read(patch));
+  for (const patch of [{readAtMs:undefined}, {readAtMs:0}, {readAtMs:9001}, {readAtMs:7000.5},
+    {elapsedMs:0}, {elapsedMs:6001}, {elapsedMs:1.5}, {elapsedMs:"2"},
+    {previousUnmatched:-1}, {previousUnmatched:4097}, {previousUnmatched:0.1}, {previousUnmatched:null},
+    {nodes:null}, {nodes:[n,n]}, {nodes:[{...n,nodeId:n.nodeId.slice(0,8)}]}]) {
+    await assert.rejects(read({exitWindow:{...w, ...patch}}));
+  }
+  for (const patch of [{nodeId:"f".repeat(24)}, {matched:0}, {matched:17}, {matched:1.5},
+    {moving:-1}, {moving:13}, {moving:0.5}, {moving:0}, {uploadBytes:"0", downloadBytes:"0"},
+    {uploadBytes:"18446744073709551616"}, {downloadBytes:0}, {downloadBytes:"01"}, {downloadBytes:null}]) {
+    await assert.rejects(read({exitWindow:{...w, nodes:[{...n,...patch}]}}));
+  }
+  for (const [elapsedMs, previousUnmatched, moving, uploadBytes, downloadBytes] of [
+    [1, 0, 0, "0", "0"], [6000, 4084, 12, "0", "18446744073709551615"]
+  ]) {
+    const v = await read({exitWindow:{...w, elapsedMs, previousUnmatched, nodes:[{...n, moving, uploadBytes, downloadBytes}]}});
+    assert.equal(v.active.exitWindow.elapsedMs, elapsedMs);
+    assert.equal(v.active.nodes[0].transfer.moving, moving);
+    assert.equal(v.active.nodes[1].transfer, undefined);
+    assert.ok(!JSON.stringify(v).includes(n.nodeId));
+  }
+});
+
+test("a local interval cannot credit more connections than bytes or exceed the previous list", async () => {
+  const f = exitFrame(), w = f.exitWindow, n = w.nodes[0];
+  const read = () => readLocal(new Blob([lines(f)]), false);
+  Object.assign(n, {moving:3, uploadBytes:"1", downloadBytes:"1"});
+  await assert.rejects(read(), /采样格式不匹配/);
+  n.downloadBytes = "2";
+  w.previousUnmatched = 4084;
+  await read();
+  w.nodes.push({...n, nodeId:f.activeExits.value.nodes[1].nodeId, matched:1, moving:1});
+  await assert.rejects(read(), /采样格式不匹配/);
+  w.nodes = [];
+  w.previousUnmatched = 4096;
+  await read();
+});
+
+test("local uncovered rows stay in unresolved and must balance its two existing causes", async () => {
+  const f = exitFrame(), a = f.activeExits.value;
+  const read = () => readLocal(new Blob([lines(f)]), false);
+  a.unresolvedReasons = {incompleteChain:0, unmatchedInventory:0, uncovered:51};
+  const {active} = await read();
+  assert.deepEqual([active.total, active.direct, active.proxy, active.unresolved], [96,27,18,51]);
+  assert.equal(active.unresolvedReasons.uncovered, 51);
+  for (const value of [undefined, 0, 50, 52, -1, 50.5, "51", null]) {
+    a.unresolvedReasons.uncovered = value;
+    await assert.rejects(read());
+  }
+});
+
+test("embedded and imported details show observed window rates, coverage and fresh node rows", async () => {
+  const {readFileSync} = require("node:fs"), {runInNewContext} = require("node:vm");
+  const {byID,contents,document} = dashboardElements(), f = exitFrame();
+  byID("data").textContent = JSON.stringify({...f, window:[{at:f.evidenceAtMs, traffic:f.kernelTraffic.value}]});
+  document.querySelectorAll = () => [];
+  document.addEventListener = () => {};
+  const page = {document,window:{addEventListener(){}},ResizeObserver:class { observe() {} },clearTimeout};
+  runInNewContext(["readings.js","dashboard.js"].map(name=>readFileSync(__dirname+"/"+name,"utf8")).join("\n"),page);
+  const details = () => { page.showPanel("details"); return contents(byID("panelBody")); };
+  const load = async frame => {
+    page.showPanel("open");
+    await byID("file").onchange({target:{files:[new Blob([lines(frame)])]}});
+    assert.equal(byID("notice").hidden, true);
+    return details();
+  };
+  const embedded = details();
+  assert.match(embedded, /1\.5 秒/);
+  assert.match(embedded, /连接列表.*:08.*内核速率单独取样/);
+  assert.match(embedded, /节点 02 编号 dddddddd.*当前 16 条.*可比 12 条.*有收发 3 条.*下载均速 1 Mbps.*上传均速 2 Mbps/);
+  assert.match(embedded, /节点 01 编号 dddddddd 当前 2 条 · 无法比较 仅覆盖部分连接/);
+  assert.match(embedded, /部分.*上一帧.*3 条.*未配对/);
+  assert.match(contents(byID("events")), /节点 02.*有收发.*节点 01.*无法比较/);
+  assert.match(embedded, /直连 27 条.*来源未知 51 条.*活动连接 96 条/);
+  assert.doesNotMatch(embedded, /未覆盖/);
+  assert.match(embedded, /不能推算线路带宽/);
+  f.activeExits.value.unresolvedReasons = {incompleteChain:0, unmatchedInventory:0, uncovered:51};
+  f.exitWindow.previousUnmatched = 0;
+  assert.match(await load(f), /未覆盖 51 条/);
+  assert.match(details(), /部分/);
+  delete f.activeExits.value.unresolvedReasons;
+  const [n] = f.exitWindow.nodes;
+  n.matched = 16;
+  f.exitWindow.nodes.push({...n, nodeId:f.activeExits.value.nodes[1].nodeId, matched:2, moving:0, uploadBytes:"0", downloadBytes:"0"});
+  f.exitWindow.previousUnmatched = 1;
+  assert.match(await load(f), /部分.*上一帧.*1 条.*未配对/);
+  f.exitWindow.previousUnmatched = 0;
+  assert.match(await load(f), /部分/);
+  Object.assign(f.activeExits.value, {total:45, unresolved:0});
+  const complete = await load(f);
+  assert.match(complete, /节点 01.*当前 2 条.*可比 2 条.*有收发 0 条.*下载均速 0 Mbps.*上传均速 0 Mbps/);
+  assert.match(contents(byID("events")), /节点 01.*未见收发/);
+  assert.doesNotMatch(complete, /部分|未覆盖|无法比较/);
+  f.exitWindow.nodes.shift();
+  const secondOnly = await load(f);
+  assert.match(secondOnly, /节点 02 编号 dddddddd 当前 16 条 · 无法比较/);
+  assert.match(secondOnly, /节点 01.*可比 2 条.*有收发 0 条/);
+  f.exitWindow.nodes = [];
+  assert.match(await load(f), /无法比较.*无法比较/);
+  assert.doesNotMatch(details(), /均速/);
+  delete f.exitWindow;
+  assert.doesNotMatch(await load(f), /均速|可比|无法比较|未配对|未覆盖/);
+  assert.doesNotMatch(await load({...frame(2000), controllerVersion:missing}), /节点 02|均速|可比|无法比较|未配对|未覆盖/);
+  byID("back").onclick();
+  assert.equal(details(), embedded);
+});
+
 test("the private page offers only active exits, rates and sampling information", () => {
   const {readFileSync} = require("node:fs");
   const {runInNewContext} = require("node:vm");
@@ -306,7 +431,7 @@ test("the experimental viewer drops authorization and stops on a locked or uncon
         if (fail && result==="numeric error") return Response.json({id,result:-1});
         if (fail && result==="login") return new Response("<html>login</html>");
         if (fail && result==="redirect") throw new TypeError("redirect blocked");
-        const data = {...partialInventory(), bootId:"a".repeat(24), evidenceAtMs:Date.now()};
+        const data = {...partialInventory(), bootId:"a".repeat(24), evidenceAtMs:Date.now(), exitWindow:{elapsedMs:-1}};
         const value = fail ? result : step==="prepare" ? "ready" : btoa(lines(data));
         return Response.json({id,result:"rp1."+value});
       }
@@ -315,6 +440,7 @@ test("the experimental viewer drops authorization and stops on a locked or uncon
     await file.onchange();
     await new Promise(setImmediate);
     assert.equal(context.current.active.total,4);
+    assert.equal(context.current.active.exitWindow, undefined);
     fault = true;
     const next = timers.get(2000);
     timers.delete(2000);

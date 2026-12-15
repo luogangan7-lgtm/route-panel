@@ -181,7 +181,12 @@ func TestTailnetExpiry(t *testing.T) {
 
 func TestTailnetBothChecksBeforeRead(t *testing.T) {
 	var calls atomic.Int32
-	read := func(context.Context) domain.Snapshot { calls.Add(1); return testFrame() }
+	read := func(context.Context) domain.Snapshot {
+		calls.Add(1)
+		frame := testFrame()
+		frame.ExitWindow = &domain.ExitWindow{ElapsedMS: 2000, Nodes: []domain.NodeTransfer{{Download: 6743}}}
+		return frame
+	}
 	v := newView(t, os.Getpid(), read)
 	page := privateRequest("/", "")
 	page.Header.Del("Origin")
