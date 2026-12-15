@@ -205,15 +205,25 @@ function parseSamples(text, localInput = false) {
     const version = observed(f.controllerVersion);
     check(version === null || version === "v1.19.35");
     const p = point(at, version && observed(f.kernelTraffic));
+    while (points.length && at - points[0].at >= 60000) points.shift();
     const prev = points.at(-1);
     const lastTraffic = points.findLast(q => q.downTotal != null);
     const rollback = lastTraffic && p.downTotal != null &&
       (BigInt(p.downTotal) < BigInt(lastTraffic.downTotal) || BigInt(p.upTotal) < BigInt(lastTraffic.upTotal));
     if (!version || boot !== f.bootId || (prev && (at <= prev.at || stale(prev.at, at))) || rollback) points.length = 0;
-    while (points.length && at - points[0].at >= 60000) points.shift();
+    const interrupted = view && (!points.length || !view.active);
     if (version) points.push(p);
     view = kernelView(f, points, localInput);
-    if (localInput && view.active != null) p.exits = view.active;
+    if (localInput && view.active != null) {
+      const active = view.active;
+      // Validate the complete input first. A standalone sample can carry its own window.
+      if (interrupted && active.exitWindow) {
+        active.readAtMs = active.exitWindow.readAtMs;
+        delete active.exitWindow;
+        for (const node of active.nodes) delete node.transfer;
+      }
+      p.exits = active;
+    }
     boot = f.bootId;
   }
   return view;

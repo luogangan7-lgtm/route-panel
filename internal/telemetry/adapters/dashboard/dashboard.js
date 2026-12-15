@@ -114,7 +114,7 @@ function showActivity(v) {
       else if (t.moving) label = "有收发";
       else label = t.matched === n.count ? "未见收发" : "部分可比";
     }
-    eventRow(a.exitWindow?.readAtMs ?? v.at,n.source+"　/　"+n.name,n.count+" 条连接　·　编号 "+n.code,label);
+    eventRow(a.exitWindow?.readAtMs ?? a.readAtMs ?? v.at,n.source+"　/　"+n.name,n.count+" 条连接　·　编号 "+n.code,label);
   }
 }
 
@@ -347,7 +347,11 @@ function inspectActivity(a,at) {
     note(`未知连接中，连接链信息不完整 ${incompleteChain} 条，来源清单无法唯一匹配 ${unmatchedInventory} 条` +
       (uncovered ? `，采样未覆盖 ${uncovered} 条。` : "。"));
   }
-  const when = a.exitWindow ? "" : "取自 "+local(at,true)+" 的活动连接。";
+  if (!onRouter && !a.exitWindow) {
+    note(a.readAtMs ? "连接列表读取于 "+local(a.readAtMs,true)+"。" :
+      "采样完成于 "+local(at,true)+"，连接列表读取时刻未知。");
+  }
+  const when = onRouter ? "取自 "+local(at,true)+" 的活动连接。" : "";
   note(when+"连接数含空闲长连接。节点序号按对应来源中的配置顺序排列。短编号仅用于本次采集。");
   note("配置内节点由当前配置直接定义，无法据此判断原始订阅。");
 }

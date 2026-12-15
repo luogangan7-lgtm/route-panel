@@ -244,6 +244,7 @@ test("local history opens the chosen sample, preserves the latest frame and retu
   open(3).onclick();
   assert.match(contents(body),/内核下载 \/ 上传 —/);
   assert.match(contents(body),/没有可比较的收发窗口/);
+  assert.match(contents(body),/连接列表读取时刻未知/);
   assert.doesNotMatch(contents(body),/均速/);
   document.activeElement.onclick();
   open(1).onclick();
@@ -771,6 +772,39 @@ test("local exit history checks the last measured totals across a traffic gap", 
       const {points} = await readLocal(file, following);
       assert.deepEqual(points.map(p => p.exits.total), expected);
     }
+  }
+});
+
+test("a local restart keeps current counts but never presents transfers from the prior window", () => {
+  const f = exitFrame();
+  const first = {...f, evidenceAtMs:10000, exitWindow:undefined};
+  const gap = {...first, evidenceAtMs:12000, kernelTraffic:missing};
+  const end = {...f, evidenceAtMs:14000, exitWindow:{...f.exitWindow, readAtMs:13900, elapsedMs:2000}};
+  end.kernelTraffic = got({...first.kernelTraffic.value, downloadTotalBytes:"99"});
+  const read = (...records) => parseSamples(lines(...records), true);
+  const next = {...end, evidenceAtMs:16000, exitWindow:{...end.exitWindow, readAtMs:15900}};
+  for (const before of [[first,gap], [first], [{...gap, bootId:"b".repeat(24)}],
+    [{...gap, controllerVersion:missing}], [{...gap, activeExits:missing}], [{...gap, evidenceAtMs:7000}]]) {
+    const view = read(...before, end);
+    assert.equal(view.active.proxy, 18);
+    assert.equal(view.active.exitWindow, undefined);
+    assert.equal(view.last.exits, view.active);
+    assert.ok(view.active.nodes.every(n => !n.transfer));
+    assert.equal(read(...before, end, next).active.exitWindow.elapsedMs, 2000);
+  }
+  assert.equal(read(end).active.exitWindow.readAtMs, 13900);
+  assert.equal(read(gap, end).active.nodes[0].transfer.moving, 3);
+  assert.throws(() => read(first, gap, {...end, exitWindow:{...end.exitWindow, elapsedMs:0}}));
+});
+
+test("only totals still inside the local 60 second window can invalidate history", () => {
+  const first = {...partialInventory(), evidenceAtMs:10000};
+  const gap = Array.from({length:11}, (_, i) => ({...first, evidenceAtMs:15000+i*5000, kernelTraffic:missing}));
+  const end = {...first, kernelTraffic:got({...first.kernelTraffic.value, downloadTotalBytes:"99"})};
+  for (const at of [69999,70000,70001]) {
+    const {points} = parseSamples(lines(first, ...gap, {...end, evidenceAtMs:at}), true);
+    assert.deepEqual(points.map(p=>p.at), at<70000 ? [at] : [...gap.map(f=>f.evidenceAtMs),at]);
+    assert.ok(points.every(p=>p.exits.total===4));
   }
 });
 
