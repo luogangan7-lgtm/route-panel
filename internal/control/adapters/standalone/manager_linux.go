@@ -283,21 +283,20 @@ func (m *manager) run(r Request) Reply {
 	return m.reply("invalid_request")
 }
 
-func openManager(ctx context.Context, dir, work, bin string, pin [32]byte) (*manager, error) {
+func openManager(ctx context.Context, dir, work, bin string, pin [32]byte, resume string) (*manager, error) {
 	if !filepath.IsAbs(bin) || pin == [32]byte{} {
 		return nil, errState
 	}
-	m := &manager{ctx: ctx, dir: dir, work: work, file: filepath.Join(dir, "current"), binary: bin}
+	saved, pending, err := inspect(dir, pin)
+	if err != nil || pending != resume {
+		return nil, errState
+	}
 	for _, path := range stagePaths(work) {
 		if err := os.Mkdir(path, 0700); err != nil && !os.IsExist(err) || !privateHome(path) {
 			return nil, errState
 		}
 	}
-	saved, pending, err := inspect(dir, pin)
-	if err != nil || pending != "" {
-		return nil, errState
-	}
-	m.saved = saved
+	m := &manager{ctx: ctx, dir: dir, work: work, file: filepath.Join(dir, "current"), binary: bin, saved: saved}
 	if saved.Revision != 0 {
 		s, err := m.spec(saved.Current, saved.Revision)
 		if err != nil || m.start(s, nil) != nil {

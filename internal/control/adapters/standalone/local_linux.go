@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -168,7 +169,7 @@ func Serve(parent context.Context, dir, work, binary string, pin [32]byte, resum
 	}
 	if work != dir {
 		for _, path := range stagePaths(work) {
-			if dir == path {
+			if dir == path || strings.HasPrefix(dir, path+"/") {
 				return errState
 			}
 		}
@@ -178,14 +179,8 @@ func Serve(parent context.Context, dir, work, binary string, pin [32]byte, resum
 		}
 		defer stage.Close()
 	}
-	if resume != "" {
-		if !filepath.IsAbs(binary) || pin == [32]byte{} || lock.Sync() != nil {
-			return errState
-		}
-		_, id, err := inspect(dir, pin)
-		if err != nil || id != resume || os.Remove(filepath.Join(dir, "pending")) != nil {
-			return errState
-		}
+	if resume != "" && lock.Sync() != nil {
+		return errState
 	}
 	l, cleanup, err := controlSocket(dir)
 	if err != nil {
@@ -194,9 +189,17 @@ func Serve(parent context.Context, dir, work, binary string, pin [32]byte, resum
 	defer cleanup()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	m, err := openManager(ctx, dir, work, binary, pin)
+	m, err := openManager(ctx, dir, work, binary, pin, resume)
 	if err != nil {
 		return err
+	}
+	if resume != "" {
+		// Startup may take time or fail. Clear only the exact intent we restored.
+		_, id, err := inspect(dir, pin)
+		if err != nil || id != resume || ctx.Err() != nil || m.saved.Revision != 0 && !m.live() ||
+			os.Remove(filepath.Join(dir, "pending")) != nil {
+			return errors.Join(errState, m.stop())
+		}
 	}
 	context.AfterFunc(ctx, func() { l.Close() })
 	var wg sync.WaitGroup
