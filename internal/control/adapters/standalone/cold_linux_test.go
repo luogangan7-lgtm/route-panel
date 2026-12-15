@@ -12,6 +12,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/coreproc"
 )
 
 type assetTransport func(*http.Request) (*http.Response, error)
@@ -27,6 +29,62 @@ func testRelease(f assetTransport) coldRelease {
 
 func answer(code int, data string) *http.Response {
 	return &http.Response{StatusCode: code, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(data)), ContentLength: int64(len(data))}
+}
+
+func TestColdPrepareOnlyConfirmedState(t *testing.T) {
+	t.Setenv("TMPDIR", "/dev/shm")
+	dir, work := t.TempDir(), t.TempDir()
+	src := coreproc.Source{Binary: filepath.Join(work, "core.gz"), SHA256: [32]byte{4}}
+	profile, err := os.ReadFile("../../../../docs/engineering/profile.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := version{Pin: src.SHA256}
+	publish := func(data []byte) {
+		t.Helper()
+		v.Revision, v.LastChange = v.Revision+1, randomID()
+		v.Previous, v.Current = v.Current, data
+		if ok, err := save(filepath.Join(dir, "current"), v); !ok || err != nil {
+			t.Fatal("save", err)
+		}
+	}
+	calls := 0
+	confirmed := false
+	release := testRelease(func(*http.Request) (*http.Response, error) {
+		if !confirmed {
+			t.Fatal("request before confirmation")
+		}
+		calls++
+		// A replacement during the fetch must invalidate this startup.
+		publish(profile)
+		return answer(http.StatusOK, testAsset), nil
+	})
+	check := func(label, workspace string, want error, requests int) {
+		t.Helper()
+		if err := release.prepare(t.Context(), dir, workspace, src); err != want || calls != requests {
+			t.Fatalf("%s: error %v, requests %d, want %v and %d", label, err, calls, want, requests)
+		}
+	}
+	check("not tmpfs", "/proc", errAsset, 0)
+	check("empty", work, errState, 0)
+	publish(profile)
+	f, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := mark(f, version{Pin: src.SHA256}, v); err != nil {
+		t.Fatal(err)
+	}
+	check("pending", work, errState, 0)
+	if err := clearPending(f); err != nil {
+		t.Fatal(err)
+	}
+	confirmed = true
+	check("changed during fetch", work, errState, 1)
+	check("confirmed with verified cache", work, nil, 1)
+	publish([]byte("{}"))
+	check("invalid profile", work, errState, 1)
 }
 
 func TestColdDelayedNetworkAndCache(t *testing.T) {
