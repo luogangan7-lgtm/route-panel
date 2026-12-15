@@ -72,6 +72,23 @@ func TestChangedStateAndLocalScope(t *testing.T) {
 	}
 }
 
+func TestRejectStateInReservedStage(t *testing.T) {
+	for _, name := range []string{"odd", "even"} {
+		t.Run(name, func(t *testing.T) {
+			work := t.TempDir()
+			dir := filepath.Join(work, name)
+			if os.Chmod(work, 0700) != nil || os.Mkdir(dir, 0700) != nil {
+				t.Fatal("private fixture")
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if err := Serve(ctx, dir, work, "/missing", [32]byte{1}, "", nil); err != errState {
+				t.Fatal("accepted state directory reserved for kernel staging")
+			}
+		})
+	}
+}
+
 func TestLocalProtocol(t *testing.T) {
 	dir, err := os.MkdirTemp("", "rp-")
 	if err != nil {

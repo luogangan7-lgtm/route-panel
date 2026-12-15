@@ -167,6 +167,11 @@ func Serve(parent context.Context, dir, work, binary string, pin [32]byte, resum
 		work = dir
 	}
 	if work != dir {
+		for _, path := range stagePaths(work) {
+			if dir == path {
+				return errState
+			}
+		}
 		stage, err := acquire(work)
 		if err != nil {
 			return err

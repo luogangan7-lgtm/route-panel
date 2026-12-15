@@ -82,15 +82,18 @@ func randomID() string {
 	return hex.EncodeToString(raw[:])
 }
 
+// Consecutive generations have separate workspace locks during validation.
+func stagePaths(work string) [2]string {
+	return [2]string{filepath.Join(work, "even"), filepath.Join(work, "odd")}
+}
+
 func (m *manager) spec(raw []byte, rev uint64) (coreproc.Spec, error) {
-	// Consecutive generations have separate workspace locks during validation.
-	stage := [2]string{"even", "odd"}[rev%2]
 	secret := randomID()
 	built, err := coreconfig.Compile(raw, secret)
 	if err != nil {
 		return coreproc.Spec{}, err
 	}
-	return coreproc.Spec{Binary: m.binary, SHA256: m.saved.Pin, Dir: filepath.Join(m.work, stage), Config: built.Config,
+	return coreproc.Spec{Binary: m.binary, SHA256: m.saved.Pin, Dir: stagePaths(m.work)[rev%2], Config: built.Config,
 		ControllerPort: built.ControllerPort, MixedPort: built.MixedPort, Token: secret}, nil
 }
 
@@ -285,8 +288,7 @@ func openManager(ctx context.Context, dir, work, bin string, pin [32]byte) (*man
 		return nil, errState
 	}
 	m := &manager{ctx: ctx, dir: dir, work: work, file: filepath.Join(dir, "current"), binary: bin}
-	for _, part := range []string{"even", "odd"} {
-		path := filepath.Join(work, part)
+	for _, path := range stagePaths(work) {
 		if err := os.Mkdir(path, 0700); err != nil && !os.IsExist(err) || !privateHome(path) {
 			return nil, errState
 		}
