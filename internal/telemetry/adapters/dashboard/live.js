@@ -109,7 +109,7 @@
   async function reply(signal) {
     if (!await signedIn(signal)) return "login";
     const prepared = await rpc(signal,null);
-    if (prepared==="viewer" || prepared==="denied" || prepared==="login") return prepared;
+    if (["viewer","denied","login","locked"].includes(prepared)) return prepared;
     check(prepared==="ready");
     const r = await fetch("/user/routepanel-check.asp", {
       credentials: "same-origin", redirect: "error", cache:"no-store", signal
@@ -128,6 +128,7 @@
     try {
       const message = await reply(ctl.signal);
       if (id!==run || document.hidden) return;
+      if (message==="locked") return lock("读取已锁定","当前版本未开放内核读数。无需重新登录或更换查看凭证。");
       if (message==="login") return lock("需登录","请在华硕后台重新登录，再打开 RoutePanel。");
       if (message==="viewer") return lock("查看凭证未通过","请核对所选凭证及路由器与浏览器的时间。");
       if (message==="denied") return lock("读取被拒绝","请检查后台会话和 MC2 控制器授权。不会自动重试。");
@@ -135,8 +136,13 @@
       if (message==="limit") return stop("读数超限","本次摘要超出设备返回上限。");
       if (message==="busy") {
         status("badge","等待读数");
+      } else if (message==="offline") {
+        clearTimeout(expiry);
+        clearFrame();
+        delay = Math.min(delay*2,30000);
+        status("badge","读取中断","warn");
+        notice("暂时无法读取内核，将在 "+delay/1000+" 秒后重试。请检查 MC2 运行状态。");
       } else {
-        check(message!=="offline");
         const line = atob(message), f = JSON.parse(line);
         check(f.source==="mihomo" && typeof f.bootId==="string" && /^[0-9a-f]{24}$/.test(f.bootId));
         check(observed(f.controllerVersion)==="v1.19.35");
@@ -163,11 +169,7 @@
       }
     } catch {
       if (id!==run || document.hidden) return;
-      clearTimeout(expiry);
-      clearFrame();
-      delay = Math.min(delay*2,30000);
-      status("badge","读取中断","warn");
-      notice("暂时无法读取内核，将在 "+delay/1000+" 秒后重试。请检查后台登录和 MC2 运行状态。");
+      return lock("授权未确认","未收到可确认的后台回执，已停止读取。请核对后台登录和连接后重新选择查看凭证。");
     } finally {
       clearTimeout(timeout);
       if (request===ctl) request=null;
