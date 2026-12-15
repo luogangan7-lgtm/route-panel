@@ -295,6 +295,57 @@ func TestControlSocketReclaimsOnlyStaleEntry(t *testing.T) {
 	}
 }
 
+func TestControlSocketInterruptedBind(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, socketName)
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.SetUnlinkOnClose(false)
+	defer l.Close()
+	// The cold launcher uses umask 077. A crash before chmod leaves 0700.
+	if err := os.Chmod(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := controlSocket(dir); err != errLocal {
+		t.Fatal("live listener replaced")
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := controlSocket(dir); err != errLocal {
+		t.Fatal("nonprivate socket reclaimed")
+	}
+	if err := os.Chmod(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "alias")
+	if err := os.Link(path, alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := controlSocket(dir); err != errLocal {
+		t.Fatal("linked socket reclaimed")
+	}
+	if err := os.Remove(alias); err != nil {
+		t.Fatal(err)
+	}
+	_, release, err := controlSocket(dir)
+	if err != nil {
+		t.Fatal("interrupted bind blocked restart", err)
+	}
+	defer release()
+	if got, err := os.Lstat(path); err != nil || got.Mode() != os.ModeSocket|0600 {
+		t.Fatal("recovered socket is not private")
+	}
+}
+
 func TestReclaimOnlyAfterLastObserver(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := &manager{dir: t.TempDir(), ctx: t.Context(), proc: &coreproc.Process{}}

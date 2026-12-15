@@ -135,7 +135,7 @@ func TestPendingDeletionRequiresDirectorySync(t *testing.T) {
 		got.Revision != v.Revision || got.LastChange != v.LastChange {
 		t.Fatalf("lost recovery after failed sync: status=%q revision=%d err=%v", got.Status, got.Revision, err)
 	}
-	if _, err := openManager(t.Context(), dir, dir, coreproc.Source{SHA256: pin}, ""); err != errState {
+	if _, err := openManager(t.Context(), dir, dir, coreproc.Source{Binary: "/missing", SHA256: pin}, ""); err != errState {
 		t.Fatal("unconfirmed restart")
 	}
 }
