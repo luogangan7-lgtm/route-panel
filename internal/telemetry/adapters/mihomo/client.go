@@ -96,28 +96,41 @@ func (c *Client) read(parent context.Context, active bool) (s domain.Snapshot) {
 		} else {
 			s.Traffic = session.traffic()
 		}
+		if rejected(s.Traffic.Reason) {
+			return empty(s.Traffic.Reason)
+		}
 	} else {
-		// A stalled stream or a clipped connection list must not block inventory.
+		// Only a verified lane may degrade independently. Preserve the first
+		// failed handshake or denial before canceling the other requests.
 		var wg sync.WaitGroup
+		var failed sync.Once
+		var failure string
+		start := func(read func(*exchange) string) {
+			wg.Go(func() {
+				lane, why := c.connect(ctx)
+				if why == "" {
+					defer lane.close()
+					why = read(lane)
+					if !rejected(why) {
+						return
+					}
+				}
+				failed.Do(func() {
+					failure = why
+					cancel()
+				})
+			})
+		}
 		var rate domain.Reading[domain.Traffic]
 		var rows []connection
 		var connectionErr string
-		wg.Go(func() {
-			rate = c.liveTraffic(ctx)
-			if rejected(rate.Reason) {
-				cancel()
-			}
+		start(func(lane *exchange) string {
+			rate = lane.traffic()
+			return rate.Reason
 		})
-		wg.Go(func() {
-			lane, why := c.connect(ctx)
-			if why == "" {
-				defer lane.close()
-				rows, why = lane.connections()
-			}
-			connectionErr = why
-			if rejected(why) {
-				cancel()
-			}
+		start(func(lane *exchange) string {
+			rows, connectionErr = lane.connections()
+			return connectionErr
 		})
 		var providers proxyReply
 		s = session.inspect(&providers)
@@ -128,8 +141,8 @@ func (c *Client) read(parent context.Context, active bool) (s domain.Snapshot) {
 		if s.Controller.Reason != "" {
 			return empty(s.Controller.Reason)
 		}
-		if rejected(connectionErr) {
-			return empty(connectionErr)
+		if failure != "" {
+			return empty(failure)
 		}
 		s.Traffic = rate
 		a := missing[domain.Activity](connectionErr)
@@ -140,9 +153,6 @@ func (c *Client) read(parent context.Context, active bool) (s domain.Snapshot) {
 			}
 		}
 		s.Active = &a
-	}
-	if rejected(s.Traffic.Reason) {
-		return empty(s.Traffic.Reason)
 	}
 	return s
 }

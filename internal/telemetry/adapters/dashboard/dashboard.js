@@ -32,6 +32,12 @@ function status(id, text, tone = "") {
 }
 const raw = JSON.parse(el("data").textContent);
 const onRouter = raw?.live === true;
+const privatePage = raw?.tailnet === true;
+if (privatePage) {
+  el("resource").parentElement.hidden = true;
+  document.querySelector('nav [data-open="checks"]').hidden = true;
+  el("events").parentElement.style.gridColumn = "1 / -1";
+}
 const original = onRouter ? null : raw?.samples ? deviceView(raw) : raw ? kernelView(raw, raw.window.map(p => point(p.at, p.traffic))) : null;
 let current = original, handle = null, timer, generation = 0;
 const empty = {points: [], last: {down:null, up:null}};
@@ -87,7 +93,7 @@ function exitTitle(a) {
 function showActivity(v) {
   const a=v.active, nodes=a?.nodes ?? [], one=nodes.length===1;
   set("heroTitle","实际代理出口");
-  status("health",v.mode ?? (v.version ? "已读取" : "等待读数"),a ? "good" : "");
+  status("health",v.mode ?? (v.version || (privatePage && v.at) ? "已读取" : "等待读数"),a ? "good" : "");
   set("headline",exitTitle(a));
   const source=one ? nodes[0].source + " · " + nodes[0].code : "按活动连接统计";
   set("summary",!a ? "未取得活动连接，不能据此判断转发状态。" :
@@ -98,7 +104,7 @@ function showActivity(v) {
   set("eventTitle","正在使用的节点");
   if (!nodes.length) {
     eventRow(v.at, exitTitle(a), a?.unresolved ? "节点与来源无法核对，归属保持未知。" :
-      "只统计当前连接，不使用策略组的预选结果。","内核");
+      privatePage ? "只统计当前连接，含暂时没有流量的长连接。" : "只统计当前连接，不使用策略组的预选结果。","内核");
   }
   for (const n of nodes.slice(0,3)) {
     eventRow(v.at,n.source+"　/　"+n.name,n.count+" 条连接　·　编号 "+n.code,"已观测");
@@ -109,8 +115,13 @@ function showKernel(v) {
   const ready = !!v.version;
   set("sourceTitle","采样来源");
   set("device",v.at ? "Mihomo" : "未选择");
-  set("source",onRouter ? "路由器内核" : v.at ? "本地采样文件" : "等待读取");
+  set("source",privatePage ? "Tailscale 私网" : onRouter ? "路由器内核" : v.at ? "本地采样文件" : "等待读取");
   set("versionTitle","RoutePanel 只读");
+  if (privatePage) {
+    set("version","私网授权");
+    showActivity(v);
+    return;
+  }
   set("version", v.version || "版本未知");
   set("firmware","");
   set("heroTitle","内核观测");
@@ -151,9 +162,10 @@ function render() {
   if (device) showDevice(device);
   else showKernel(v);
   el("resource").querySelector("button").dataset.open = device ? "details" : "series";
-  set("byline",onRouter ? "RT-AX82U　/　Mihomo 内核 · 最近 60 秒" : device ? device.model + (device.plugin ? "　/　华硕网络地图与插件读数" : "　/　仅网络地图读数") :
+  set("byline",privatePage ? "Tailscale 私网　/　Mihomo 内核 · 最近 30 次读数" :
+    onRouter ? "RT-AX82U　/　Mihomo 内核 · 最近 60 秒" : device ? device.model + (device.plugin ? "　/　华硕网络地图与插件读数" : "　/　仅网络地图读数") :
       v.at ? "Mihomo 内核流量，按采样时间显示。" : "本地查看流量、策略组和规则集。");
-  set("rules",v.rules ? v.rules.sets + " 组" : "未取得");
+  if (!privatePage) set("rules",v.rules ? v.rules.sets + " 组" : "未取得");
   set("chartTitle",device ? "设备收发速率" : onRouter ? "内核实时流量" : "内核流量");
   set("unit",device ? "KB/s" : "Mbps");
   set("rx",device ? "接收" : "下载");
@@ -168,6 +180,7 @@ function render() {
   el("choose").hidden = !!handle;
   if (!onRouter) refreshBadge();
   if (panel.open && (panel.dataset.view!=="open" || !el("notice").hidden)) showPanel(panel.dataset.view,true);
+  if (privatePage && !panel.open && !current) body.replaceChildren();
   draw();
 }
 
@@ -193,10 +206,14 @@ function draw() {
   const data = current?.points ?? [], chart = el("chart"), cursor = el("cursor"), tip = el("tip");
   chart.replaceChildren();
   tip.hidden = true;
+  tip.textContent = "";
   cursor.hidden = true;
+  cursor.removeAttribute("aria-valuetext");
   const values = data.flatMap(p=>[p.down,p.up]).filter(n=>n != null);
   el("noData").hidden = values.length > 0;
   if (!values.length) {
+    cursor.oninput = cursor.onfocus = cursor.onpointermove = cursor.onblur = cursor.onpointerleave = null;
+    cursor.max = cursor.value = 0;
     set("noData",current ? "这个窗口没有流量读数" : onRouter ? "暂无内核流量读数" : "打开采样文件后可查看曲线");
     return;
   }
@@ -292,7 +309,8 @@ function inspectDevice(r) {
   }
 }
 function inspectKernel(v) {
-  detail([["内核",v.version ?? "不可用"],["模式",v.mode ?? "未知"],["活动出口",exitTitle(v.active)],["公网 IP","未探测"]]);
+  const exit = ["活动出口",exitTitle(v.active)];
+  detail(privatePage ? [exit] : [["内核",v.version ?? "不可用"],["模式",v.mode ?? "未知"],exit,["公网 IP","未探测"]]);
   if (v.active) {
     const a=v.active;
     body.append(node("h3","节点与连接数"));
@@ -305,6 +323,7 @@ function inspectKernel(v) {
     note("取自 "+local(v.at,true)+" 的活动连接，含空闲长连接。节点序号按对应来源中的配置顺序排列。短编号仅用于本次采集。");
     note("配置内节点由当前配置直接定义，无法据此判断原始订阅。");
   }
+  if (privatePage) return;
   body.append(node("h3","节点来源"));
   detail(v.providers?.length ? v.providers.map((n,i)=>["来源 "+(i+1),n === null ? "未知" : n+" 个节点"]) :
     [["来源数量",v.providers ? "0" : "未知"]]);
@@ -315,6 +334,7 @@ function inspectKernel(v) {
 }
 
 function showPanel(name,refresh=false) {
+  if (privatePage && !["details","series","about"].includes(name)) return;
   // A queued close event can arrive after the next dialog has started reading.
   if (!refresh && el("once").disabled) generation++;
   const v=current ?? empty, d=v.device;
@@ -335,7 +355,7 @@ function showPanel(name,refresh=false) {
   } else if (name==="series") {
     set("panelTitle",el("chartTitle").textContent);
     note(d ? "来自华硕网络地图。设备收发量包含管理流量，无法据此判断代理带宽。" : "仅统计 Mihomo 内核流量。换算使用十进制的兆比特每秒。");
-    if (!d) detail([["累计下载",v.last.downTotal == null ? "未知" : amount(v.last.downTotal)+" B"],
+    if (!d && !privatePage) detail([["累计下载",v.last.downTotal == null ? "未知" : amount(v.last.downTotal)+" B"],
                     ["累计上传",v.last.upTotal == null ? "未知" : amount(v.last.upTotal)+" B"]]);
     if (v.points.length) {
       const table=node("table");
@@ -362,6 +382,10 @@ function showPanel(name,refresh=false) {
         ["海外网站",t.overseas?"可访问":"未能打开"]]);
     }
     note("网站可以打开，仍需分别核对实际分流和终端隐私。这里不发起测速或泄漏检测。");
+  } else if (privatePage) {
+    set("panelTitle","采样说明");
+    note("每次读取都要核对私网账号和查看凭证。离开页面时暂停更新，不探测公网地址。");
+    note("只显示内核上下行速率和活动连接。来源按本轮连续读取中首次出现的顺序编号。");
   } else {
     set("panelTitle","采样说明");
     detail([["来源",d ? "华硕远程页面" : "RoutePanel 只读适配器"],["窗口读数",v.points.length],

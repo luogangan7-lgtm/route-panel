@@ -68,13 +68,18 @@ function stale(at, now) {
   return now < at || now - at > 6000;
 }
 
-function point(at, t) {
+function rates(at, t) {
   if (t == null) return {at, down: null, up: null};
   return {
     at, down: Number(counter(t.downloadBytesPerSecond)) / 125000,
-    up: Number(counter(t.uploadBytesPerSecond)) / 125000,
-    downTotal: counter(t.downloadTotalBytes), upTotal: counter(t.uploadTotalBytes)
+    up: Number(counter(t.uploadBytesPerSecond)) / 125000
   };
+}
+
+function point(at, t) {
+  const p = rates(at,t);
+  if (t == null) return p;
+  return {...p, downTotal: counter(t.downloadTotalBytes), upTotal: counter(t.uploadTotalBytes)};
 }
 
 function indexOfIDs(items) {
@@ -94,10 +99,8 @@ const groupKinds = new Map([
 ]);
 const modes = new Map([["rule", "规则模式"], ["global", "全局模式"], ["direct", "直连模式"]]);
 
-function activeView(input, providers, ids) {
-  if (input === undefined) return undefined;
-  const a = observed(input);
-  if (!a) return null;
+function activeView(a, sourceNumber) {
+  if (a == null) return a;
   const total = integer(a.total), direct = integer(a.direct), unresolved = integer(a.unresolved);
   check(total <= 4096 && Array.isArray(a.nodes) && a.nodes.length <= total);
   const seen = new Set();
@@ -107,12 +110,7 @@ function activeView(input, providers, ids) {
     check(index > 0 && index <= 65536 && count > 0 && count <= total);
     check(typeof n.nodeId === "string" && /^[a-f0-9]{24}$/.test(n.nodeId) && !seen.has(n.nodeId));
     seen.add(n.nodeId);
-    let source = "配置内节点";
-    if (n.providerId !== undefined) {
-      const i = ids.get(n.providerId);
-      check(i && providers[i - 1] !== null && index <= providers[i - 1]);
-      source = "来源 " + i;
-    }
+    const source = n.providerId === undefined ? "配置内节点" : "来源 " + sourceNumber(n.providerId,index);
     proxy += count;
     return {name: "节点 " + String(index).padStart(2,"0"), source, count, code:n.nodeId.slice(0,8)};
   });
@@ -139,7 +137,11 @@ function kernelView(f, points) {
   const providers = sources?.map(p => p.reportedNodes === null ? null : integer(p.reportedNodes));
   return {
     at, points, last: points.at(-1), version, mode: modes.get(mode),
-    active: activeView(f.activeExits, providers, sourceIDs),
+    active: activeView(f.activeExits === undefined ? undefined : observed(f.activeExits), (id,index) => {
+      const i = sourceIDs.get(id);
+      check(i && providers[i - 1] !== null && index <= providers[i - 1]);
+      return i;
+    }),
     rules: rules === null ? null : {sets: integer(rules.sets), entries: counter(rules.reportedEntries)},
     providers,
     groups: groups?.map(g => {

@@ -64,16 +64,15 @@ test("unknown exit reasons are optional, counted exactly and stripped of raw inp
   assert.throws(read, /采样格式不匹配/);
 });
 
-test("dashboard refreshes open details on loss, preserves good data on file errors and explains page time", async t => {
-  const {readFileSync} = require("node:fs");
-  const {runInNewContext} = require("node:vm");
+function dashboardElements() {
   function element() {
     return {
-      children:[], dataset:{}, style:{}, parentElement:{dataset:{}},
+      children:[], dataset:{}, style:{}, parentElement:{dataset:{},style:{}},
       append(...nodes) { this.children.push(...nodes); },
       replaceChildren(...nodes) { this.children = nodes; },
       showModal() { this.open = true; document.activeElement = byID("close"); }, close() { this.open = false; },
-      querySelector:element, setAttribute(key, value) { this[key] = value; }, addEventListener() {}
+      querySelector:element, setAttribute(key, value) { this[key] = value; },
+      removeAttribute(key) { delete this[key]; }, addEventListener() {}
     };
   }
   const elements = new Map();
@@ -82,6 +81,37 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
     return elements.get(id);
   }
   const contents = e => [e.textContent ?? "", ...e.children.map(contents)].join(" ").trim();
+  const document = {getElementById:byID, createElement:element, createElementNS:element};
+  return {byID,contents,document};
+}
+
+test("the private page offers only active exits, rates and sampling information", () => {
+  const {readFileSync} = require("node:fs");
+  const {runInNewContext} = require("node:vm");
+  const {byID,contents,document} = dashboardElements();
+  byID("data").textContent = JSON.stringify({live:true,tailnet:true});
+  document.querySelector = () => byID("checks");
+  document.querySelectorAll = () => [];
+  document.addEventListener = () => {};
+  const page = {document,window:{addEventListener(){}}, ResizeObserver:class { observe() {} }};
+  const src = ["readings.js","dashboard.js"].map(name=>readFileSync(__dirname+"/"+name,"utf8")).join("\n");
+  runInNewContext(src,page);
+  assert.equal(byID("resource").parentElement.hidden,true);
+  assert.equal(byID("checks").hidden,true);
+  page.showPanel("checks");
+  assert.ok(!byID("panel").open);
+  for (const [name,expected] of [["details","活动出口"],["series","内核流量"],["about","查看凭证"]]) {
+    page.showPanel(name);
+    const copy = contents(byID("panelBody"));
+    assert.ok(copy.includes(expected));
+    assert.doesNotMatch(copy,/策略组|来源数量|模式|累计|规则集|采样进程|公网 IP/);
+  }
+});
+
+test("dashboard refreshes open details on loss, preserves good data on file errors and explains page time", async t => {
+  const {readFileSync} = require("node:fs");
+  const {runInNewContext} = require("node:vm");
+  const {byID,contents,document} = dashboardElements();
   const details = byID("details"), open = byID("choose"), series = byID("series");
   details.dataset.open = "details";
   open.dataset.open = "open";
@@ -93,9 +123,8 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
   };
   let fileText = "", scheduled, visibilityChanged, reads = 0;
   const handle = {getFile() { reads++; return new Blob([fileText]); }};
-  const document = {getElementById:byID, createElement:element, createElementNS:element,
-    querySelectorAll:() => [details, open, series, byID("explore").parentElement],
-    addEventListener(type, fn) { if (type === "visibilitychange") visibilityChanged = fn; }};
+  document.querySelectorAll = () => [details, open, series, byID("explore").parentElement];
+  document.addEventListener = (type,fn) => { if (type === "visibilitychange") visibilityChanged = fn; };
   runInNewContext(["readings.js", "dashboard.js"].map(name => readFileSync(__dirname+"/"+name,"utf8")).join("\n"), {
     document, window:{showOpenFilePicker:async () => [handle], addEventListener() {}},
     ResizeObserver:class { observe() {} }, setTimeout(fn) { scheduled = fn; }, clearTimeout() { scheduled = undefined; }
@@ -178,8 +207,14 @@ test("dashboard refreshes open details on loss, preserves good data on file erro
   byID("panel").close();
   series.onclick();
   assert.match(contents(byID("panelBody")), /9,007,199,254,740,993 B/);
+  const cursor = byID("cursor");
+  cursor.onfocus();
+  assert.match(cursor["aria-valuetext"],/下载 1/);
   fileText += lines(lost(2100,"denied")) + "\n";
   await scheduled();
+  assert.equal(byID("tip").textContent,"");
+  assert.equal(cursor["aria-valuetext"],undefined);
+  assert.equal(cursor.onfocus,null);
   assert.equal(byID("panel").open, true);
   assert.match(contents(byID("panelBody")), /没有取得可显示的流量样本/);
   assert.doesNotMatch(contents(byID("panelBody")), /9,007,199,254,740,993|本机时间/);
@@ -253,7 +288,7 @@ test("the experimental viewer drops authorization and stops on a locked or uncon
     const window = {addEventListener() {}};
     window.top = window;
     const context = {
-      window, location:{protocol:"https:",pathname:"/Module_routepanel.asp"},
+      raw:{live:true},window, location:{protocol:"https:",pathname:"/Module_routepanel.asp"},
       document:{querySelector:()=>({append() {}, content:"test-csp"}), addEventListener(_, fn) { visible=fn; }},
       node:()=>({}), el:id=>id==="choose" ? choose : file, current:null,
       render() {}, notice() {}, status(_, text) { label = text; },
@@ -294,6 +329,85 @@ test("the experimental viewer drops authorization and stops on a locked or uncon
     assert.equal(requests,before);
     assert.deepEqual(calls,phase==="sample" ? ["prepare","sample","prepare","sample"] : ["prepare","sample","prepare"]);
   });
+});
+
+test("private view signs one read for this origin and stops when either check fails", async t => {
+  const {readFileSync} = require("node:fs");
+  const {runInNewContext} = require("node:vm");
+  const {webcrypto,generateKeyPairSync,verify} = require("node:crypto");
+  const source = ["readings.js","live.js"].map(name=>readFileSync(__dirname+"/"+name,"utf8")).join("\n");
+  const origin = "https://router.example.ts.net";
+  for (const [phase, code] of [["challenge",403],["sample",403],["sample",401],["sample",302],["challenge",200],
+    ["sample","denied"],["sample","version"],["sample","limit"],["sample","stale"],
+    ["sample","same time"],["sample","invalid same time"]]) {
+    await t.test(phase+" "+code,async()=>{
+      const pair = generateKeyPairSync("ed25519");
+      const at = Date.now();
+      const file = {files:[{name:"test.rpkey",size:48,arrayBuffer:async()=>pair.privateKey.export({format:"der",type:"pkcs8"})}]};
+      const window = {}, choose = {}, calls = [], timers = new Map();
+      let nonce, label, visible, ready, stop=false;
+      const firstRead = new Promise(resolve=>{ready=resolve;});
+      window.top = window;
+      window.addEventListener=()=>{};
+      const context = {
+        raw:{live:true,tailnet:true},window,location:{origin,protocol:"https:",pathname:"/"},
+        document:{querySelector:()=>({append(){}}),addEventListener(_,fn){visible=fn;}},
+        node:()=>({}),el:id=>id==="choose"?choose:file,current:null,
+        render(){},notice(){},status(_,text){label=text;},
+        setTimeout(fn,ms){timers.set(ms,fn);return ms;},
+        clearTimeout(ms){timers.delete(ms);if(ms===5500) ready();},
+        AbortController,TextDecoder,TextEncoder,atob,crypto:webcrypto,
+        async fetch(url,opts){
+          calls.push([url,opts.method,opts.credentials,opts.redirect,opts.cache,opts.mode]);
+          if(stop && url==="/"+phase && typeof code==="number") return new Response("invalid",{status:code});
+          if(url==="/challenge"){
+            nonce=webcrypto.randomUUID().replaceAll("-","").repeat(2);
+            return new Response(nonce);
+          }
+          const proof=Buffer.from(opts.body.slice(64),"hex");
+          const text="RoutePanel.tailnet.v1.read\n"+origin+"\n"+nonce;
+          if(url!=="/sample" || opts.body.slice(0,64)!==nonce || opts.body.length!==192 ||
+             !verify(null,Buffer.from(text),pair.publicKey,proof)) return new Response(null,{status:401});
+          if(stop && ["denied","version","limit"].includes(code)) return new Response("rp1."+code);
+          const data={bootId:"c".repeat(24),evidenceAtMs:at,activeExits:partialInventory().activeExits.value,
+            kernelTraffic:{downloadBytesPerSecond:"125000",uploadBytesPerSecond:"0"}};
+          if(stop && code==="stale") data.evidenceAtMs=at-7000;
+          if(stop && code==="invalid same time") delete data.activeExits;
+          if(stop && code==="same time") data.activeExits={total:0,direct:0,unresolved:0,nodes:[]};
+          return new Response("rp1."+btoa(lines(data)));
+        }
+      };
+      runInNewContext(source,context);
+      assert.equal(calls.length,0);
+      await file.onchange();
+      await firstRead;
+      const next=timers.get(2000);
+      assert.equal(typeof next,"function",label);
+      assert.equal(context.current.active.total,4);
+      assert.equal(context.current.active.nodes[0].source,"来源 1");
+      assert.equal(context.current.last.down,1);
+      assert.equal(context.current.last.downTotal,undefined);
+      assert.equal(context.current.groups,undefined);
+      stop=true;
+      timers.delete(2000);
+      await next();
+      if(code==="same time") {
+        assert.equal(context.current.active.total,0);
+        assert.equal(context.current.points.length,1);
+        return;
+      }
+      assert.equal(context.current,null);
+      const labels={403:"读取被拒绝",denied:"读取被拒绝",401:"查看凭证未通过",version:"版本不匹配",limit:"读数超限",stale:"读数已过期"};
+      assert.equal(label,labels[code]??"授权未确认");
+      assert.equal(choose.textContent,"选择查看凭证");
+      visible();
+      await new Promise(setImmediate);
+      assert.equal(timers.size,0);
+      const paths=["/challenge","/sample","/challenge"];
+      if(phase==="sample") paths.push("/sample");
+      assert.deepEqual(calls,paths.map(p=>[p,"POST","omit","error","no-store","same-origin"]));
+    });
+  }
 });
 
 test("follow waits for LF and rejects each completed bad record, including a blank line", async () => {

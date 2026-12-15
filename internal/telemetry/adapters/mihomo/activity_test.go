@@ -123,6 +123,43 @@ func TestActiveDropsAllLanesOnDenial(t *testing.T) {
 	}
 }
 
+func TestActiveRequiresEachVersion(t *testing.T) {
+	for _, failAt := range []int32{2, 3} {
+		t.Run(fmt.Sprintf("handshake-%d", failAt), func(t *testing.T) {
+			var versions atomic.Int32
+			healthy := make(chan string, 2)
+			c := local(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/version":
+					if r.Header.Get("Authorization") != "" && versions.Add(1) == failAt {
+						// Let the other lane return valid data before this handshake fails.
+						select {
+						case path := <-healthy:
+							t.Log("independent response", path)
+						case <-r.Context().Done():
+							t.Error("missing independent response")
+							return
+						}
+						w.Header().Set("Content-Type", "application/json")
+						fmt.Fprint(w, `{"meta":true}`)
+						return
+					}
+				case "/traffic", "/connections":
+					activeFixture(w, r)
+					healthy <- r.URL.Path
+					return
+				}
+				activeFixture(w, r)
+			})
+			s := c.ReadActive(t.Context())
+			if versions.Load() != 3 || s.Controller.Reason != "invalid" || s.Active != nil ||
+				s.Traffic.Value != nil || s.Providers.Value != nil || s.Mode.Value != nil {
+				t.Fatalf("incomplete handshake kept a partial frame: controller=%s rate=%s activity=%t", s.Controller.State, s.Traffic.State, s.Active != nil)
+			}
+		})
+	}
+}
+
 func TestProviderChainNeedsExplicitString(t *testing.T) {
 	for _, invalid := range []string{"null", "false", "7", "{}"} {
 		t.Run(invalid, func(t *testing.T) {
