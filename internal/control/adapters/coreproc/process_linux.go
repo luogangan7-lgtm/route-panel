@@ -3,6 +3,7 @@ package coreproc
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -220,10 +221,63 @@ func snapshot(s Spec, dir string) (*os.File, error) {
 		return nil, errors.New("core executable must be a regular file")
 	}
 	uid := info.Sys().(*syscall.Stat_t).Uid
-	if (uid != 0 && uid != uint32(os.Geteuid())) || info.Mode().Perm()&0022 != 0 ||
-		info.Mode().Perm()&0111 == 0 || syscall.Access(fdPath(src), 1) != nil {
+	if (uid != 0 && uid != uint32(os.Geteuid())) || info.Mode().Perm()&0022 != 0 {
 		return nil, errors.New("unsafe core executable permissions")
 	}
+	if s.Gzip != nil {
+		return s.Gzip.open(src, info.Size(), dir, s.SHA256)
+	}
+	if info.Mode().Perm()&0111 == 0 || syscall.Access(fdPath(src), 1) != nil {
+		return nil, errors.New("unsafe core executable permissions")
+	}
+	return copyImage(src, info.Size(), dir, s.SHA256)
+}
+
+const maxImage = 64 << 20
+
+// The archive must still match on every check and handover. Each workspace
+// owns a separate read-only descriptor, never a second copy of the image.
+func (g *GzipImage) open(src *os.File, size int64, dir string, pin [32]byte) (*os.File, error) {
+	const maxArchive = 32 << 20
+	if size <= 0 || size > maxArchive {
+		return nil, errImage
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	packed := sha256.New()
+	input := &io.LimitedReader{R: src, N: size + 1}
+	if g.file != nil {
+		n, err := io.Copy(packed, input)
+		if err != nil || n != size || !bytes.Equal(packed.Sum(nil), g.packed[:]) {
+			return nil, errImage
+		}
+		image := sha256.New()
+		n, err = io.Copy(image, io.NewSectionReader(g.file, 0, maxImage+1))
+		if err != nil || n == 0 || n > maxImage || !bytes.Equal(image.Sum(nil), pin[:]) {
+			return nil, errImage
+		}
+	} else {
+		compressed := io.TeeReader(input, packed)
+		z, err := gzip.NewReader(compressed)
+		if err != nil {
+			return nil, errImage
+		}
+		image, err := copyImage(z, -1, dir, pin)
+		closeErr := z.Close()
+		if err != nil {
+			return nil, err
+		}
+		if closeErr != nil || input.N != 1 {
+			image.Close()
+			return nil, errImage
+		}
+		g.file = image
+		copy(g.packed[:], packed.Sum(nil))
+	}
+	return os.Open(fdPath(g.file))
+}
+
+func copyImage(src io.Reader, size int64, dir string, pin [32]byte) (*os.File, error) {
 	name := filepath.Join(dir, "image")
 	dst, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0500)
 	if err != nil {
@@ -240,13 +294,23 @@ func snapshot(s Spec, dir string) (*os.File, error) {
 		return nil, errImage
 	}
 	h := sha256.New()
-	_, copyErr := io.CopyN(io.MultiWriter(dst, h), src, info.Size())
+	out := io.MultiWriter(dst, h)
+	var copyErr error
+	if size >= 0 {
+		_, copyErr = io.CopyN(out, src, size)
+	} else {
+		var n int64
+		n, copyErr = io.Copy(out, io.LimitReader(src, maxImage+1))
+		if n == 0 || n > maxImage {
+			copyErr = errImage
+		}
+	}
 	closeErr := dst.Close()
 	if copyErr != nil || closeErr != nil {
 		image.Close()
 		return nil, errImage
 	}
-	if !bytes.Equal(h.Sum(nil), s.SHA256[:]) {
+	if !bytes.Equal(h.Sum(nil), pin[:]) {
 		image.Close()
 		return nil, errors.New("core executable SHA-256 mismatch")
 	}

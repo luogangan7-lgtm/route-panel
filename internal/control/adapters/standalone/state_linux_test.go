@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/coreproc"
 )
 
 func TestPrivateState(t *testing.T) {
@@ -123,14 +125,14 @@ func TestPendingReadbackBindsPublishedSide(t *testing.T) {
 		if err != nil || r.Status != "readback_required" || r.Running || r.Revision != want.Revision || r.LastChange != want.LastChange || len(r.RecoveryID) != 64 || r.RecoveryID == prev {
 			t.Fatalf("wrong readback %+v %v", r, err)
 		}
-		if _, err := openManager(t.Context(), dir, dir, "/missing", pin, ""); err != errState {
+		if _, err := openManager(t.Context(), dir, dir, coreproc.Source{Binary: "/missing", SHA256: pin}, ""); err != errState {
 			t.Fatal("unconfirmed restart")
 		}
 		if _, err := SavedStatus(dir, [32]byte{7}); err == nil {
 			t.Fatal("wrong core pin")
 		}
 		if prev != "" {
-			if Serve(t.Context(), dir, "", "/missing", pin, prev, nil) != errState {
+			if Serve(t.Context(), dir, "", coreproc.Source{Binary: "/missing", SHA256: pin}, prev, nil) != errState {
 				t.Fatal("wrong recovery id")
 			}
 			break

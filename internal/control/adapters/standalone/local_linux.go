@@ -158,7 +158,7 @@ func sameUser(c *net.UnixConn) bool {
 	return err == nil && ok
 }
 
-func Serve(parent context.Context, dir, work, binary string, pin [32]byte, resume string, watch Observe) error {
+func Serve(parent context.Context, dir, work string, source coreproc.Source, resume string, watch Observe) error {
 	lock, err := acquire(dir)
 	if err != nil {
 		return err
@@ -189,13 +189,13 @@ func Serve(parent context.Context, dir, work, binary string, pin [32]byte, resum
 	defer cleanup()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	m, err := openManager(ctx, dir, work, binary, pin, resume)
+	m, err := openManager(ctx, dir, work, source, resume)
 	if err != nil {
 		return err
 	}
 	if resume != "" {
 		// Startup may take time or fail. Clear only the exact intent we restored.
-		_, id, err := inspect(dir, pin)
+		_, id, err := inspect(dir, source.SHA256)
 		if err != nil || id != resume || ctx.Err() != nil || m.saved.Revision != 0 && !m.live() ||
 			os.Remove(filepath.Join(dir, "pending")) != nil {
 			return errors.Join(errState, m.stop())

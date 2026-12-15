@@ -42,7 +42,7 @@ func TestChangedStateAndLocalScope(t *testing.T) {
 		t.Fatal("private dir")
 	}
 	pin := [32]byte{1}
-	m, err := openManager(t.Context(), dir, dir, "/not-installed", pin, "")
+	m, err := openManager(t.Context(), dir, dir, coreproc.Source{Binary: "/not-installed", SHA256: pin}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestChangedStateAndLocalScope(t *testing.T) {
 	if got := m.run(Request{Action: "stop"}); got.Status != "stopped" {
 		t.Fatal("stop should remain possible")
 	}
-	if _, err := openManager(t.Context(), dir, dir, "/not-installed", pin, ""); err == nil {
+	if _, err := openManager(t.Context(), dir, dir, coreproc.Source{Binary: "/not-installed", SHA256: pin}, ""); err == nil {
 		t.Fatal("corrupt restart")
 	}
 }
@@ -82,7 +82,7 @@ func TestRejectStateInReservedStage(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
-			if err := Serve(ctx, dir, work, "/missing", [32]byte{1}, "", nil); err != errState {
+			if err := Serve(ctx, dir, work, coreproc.Source{Binary: "/missing", SHA256: [32]byte{1}}, "", nil); err != errState {
 				t.Fatal("accepted state directory reserved for kernel staging")
 			}
 		})
@@ -113,7 +113,7 @@ func TestFailedResumeKeepsReceipt(t *testing.T) {
 	}
 	fail := func(reason string) {
 		t.Helper()
-		if Serve(t.Context(), dir, work, "/missing", pin, before.RecoveryID, nil) == nil {
+		if Serve(t.Context(), dir, work, coreproc.Source{Binary: "/missing", SHA256: pin}, before.RecoveryID, nil) == nil {
 			t.Fatal(reason, "unexpected start")
 		}
 		if after, err := SavedStatus(dir, pin); err != nil || after != before {
@@ -144,7 +144,7 @@ func TestLocalProtocol(t *testing.T) {
 		t.Fatal("fixture")
 	}
 	pin := [32]byte{1}
-	if Serve(ctx, dir, "", "/missing", pin, "", nil) == nil {
+	if Serve(ctx, dir, "", coreproc.Source{Binary: "/missing", SHA256: pin}, "", nil) == nil {
 		t.Fatal("socket collision")
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != "unrelated" {
@@ -158,7 +158,7 @@ func TestLocalProtocol(t *testing.T) {
 	if os.Chmod(work, 0700) != nil {
 		t.Fatal("private workspace")
 	}
-	go func() { result <- Serve(ctx, dir, work, "/missing", pin, "", nil) }()
+	go func() { result <- Serve(ctx, dir, work, coreproc.Source{Binary: "/missing", SHA256: pin}, "", nil) }()
 	call := func(action string) (Reply, error) { return Call(ctx, dir, Request{Action: action}, "", io.Discard) }
 	deadline := time.Now().Add(3 * time.Second)
 	for {
@@ -174,7 +174,7 @@ func TestLocalProtocol(t *testing.T) {
 			t.Fatal("status timed out")
 		}
 	}
-	if Serve(ctx, dir, "", "/other", pin, "", nil) == nil {
+	if Serve(ctx, dir, "", coreproc.Source{Binary: "/other", SHA256: pin}, "", nil) == nil {
 		t.Fatal("duplicate manager")
 	}
 	for _, stage := range []string{"even", "odd"} {
@@ -224,7 +224,7 @@ func TestLocalProtocol(t *testing.T) {
 	probe, done := context.WithTimeout(ctx, time.Second)
 	defer done()
 	for _, bad := range []string{work, filepath.Join(dir, "missing"), "."} {
-		if err := Serve(probe, dir, bad, "/missing", pin, "", nil); err != errState {
+		if err := Serve(probe, dir, bad, coreproc.Source{Binary: "/missing", SHA256: pin}, "", nil); err != errState {
 			t.Fatal("invalid or occupied workspace silently accepted")
 		}
 	}
@@ -258,7 +258,7 @@ func TestDoNotReplaceForeignSocket(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	if Serve(ctx, dir, "", "/none", [32]byte{1}, "", nil) == nil {
+	if Serve(ctx, dir, "", coreproc.Source{Binary: "/none", SHA256: [32]byte{1}}, "", nil) == nil {
 		t.Error("foreign listener displaced")
 	}
 	if got, err := os.Lstat(path); err != nil || !os.SameFile(original, got) {
@@ -301,7 +301,7 @@ func TestObserverDisconnect(t *testing.T) {
 	defer os.RemoveAll(dir)
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
-	m, err := openManager(ctx, dir, dir, "/none", [32]byte{1}, "")
+	m, err := openManager(ctx, dir, dir, coreproc.Source{Binary: "/none", SHA256: [32]byte{1}}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

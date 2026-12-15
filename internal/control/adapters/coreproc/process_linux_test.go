@@ -1,6 +1,8 @@
 package coreproc
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -191,7 +193,7 @@ func fixtureSpec(t *testing.T, mode string) (Spec, fixture) {
 		t.Fatal(err)
 	}
 	f := fixture{Controller: first.Addr().(*net.TCPAddr).Port, Mixed: second.Addr().(*net.TCPAddr).Port, Token: fixtureToken, Mode: mode, Report: privateDir(t)}
-	s := Spec{Binary: exe, Dir: privateDir(t), ControllerPort: f.Controller, MixedPort: f.Mixed, Token: f.Token}
+	s := Spec{Source: Source{Binary: exe}, Dir: privateDir(t), ControllerPort: f.Controller, MixedPort: f.Mixed, Token: f.Token}
 	copy(s.SHA256[:], h.Sum(nil))
 	s.Config, err = json.Marshal(f)
 	if err != nil {
@@ -735,4 +737,105 @@ func TestStartAfterValidatesBeforeHandover(t *testing.T) {
 	if err != nil || p.Image() == nil || !os.SameFile(live, p.Image()) {
 		t.Fatal("readiness image mismatch")
 	}
+}
+
+// A running core and a candidate have separate configurations but share only
+// the verified executable. Reopening the source is still mandatory.
+func TestGzipSharedImage(t *testing.T) {
+	s, _ := fixtureSpec(t, "")
+	input, err := os.ReadFile(s.Binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var packed bytes.Buffer
+	z := gzip.NewWriter(&packed)
+	if _, err := z.Write(input); err != nil || z.Close() != nil {
+		t.Fatal("cannot compress test executable")
+	}
+	s.Binary = filepath.Join(privateDir(t), "core.gz")
+	write := func(b []byte) {
+		t.Helper()
+		if err := os.WriteFile(s.Binary, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Gzip = new(GzipImage)
+	defer s.Gzip.Close()
+	if Check(t.Context(), s) == nil {
+		t.Fatal("missing source accepted")
+	}
+	write(packed.Bytes()[:packed.Len()-1])
+	if Check(t.Context(), s) == nil {
+		t.Fatal("truncated gzip accepted")
+	}
+	write(packed.Bytes())
+	bad := s
+	bad.SHA256[0] ^= 1
+	if Check(t.Context(), bad) == nil {
+		t.Fatal("wrong uncompressed digest accepted")
+	}
+	p := startFixture(t, t.Context(), s)
+	other := s
+	other.Dir = privateDir(t)
+	w, err := prepare(t.Context(), other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := w.image.Stat()
+	if err != nil || !os.SameFile(info, p.Image()) {
+		t.Fatal("candidate copied the active executable")
+	}
+	if err := w.check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.close(); err != nil {
+		t.Fatal(err)
+	}
+	bad.Dir = other.Dir
+	if Check(t.Context(), bad) == nil {
+		t.Fatal("cached image ignored changed pin")
+	}
+	if os.Chmod(s.Binary, 0666) != nil || Check(t.Context(), other) == nil || os.Chmod(s.Binary, 0600) != nil {
+		t.Fatal("archive permission check missing")
+	}
+	write(packed.Bytes()[:packed.Len()-1])
+	stopped := false
+	if _, err := StartAfter(t.Context(), other, func() error {
+		stopped = true
+		return p.Stop()
+	}); err == nil || stopped {
+		t.Fatal("changed archive handed over active ports")
+	}
+	if err := syscall.Kill(p.PID(), 0); err != nil {
+		t.Fatal("previous instance lost")
+	}
+	write(packed.Bytes())
+	next, err := StartAfter(t.Context(), other, p.Stop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(p.Image(), next.Image()) {
+		t.Error("second generation replaced the verified image")
+	}
+	if err := next.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	// Inject a different cached image while leaving the archive intact.
+	corrupt := filepath.Join(privateDir(t), "changed")
+	input[0] ^= 1
+	if err := os.WriteFile(corrupt, input, 0500); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Gzip.file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if s.Gzip.file, err = os.Open(corrupt); err != nil {
+		t.Fatal(err)
+	}
+	if w, err := prepare(t.Context(), other); err == nil {
+		w.close()
+		t.Fatal("reused a changed private executable")
+	}
+	assertDir(t, s.Dir)
+	assertDir(t, other.Dir)
 }

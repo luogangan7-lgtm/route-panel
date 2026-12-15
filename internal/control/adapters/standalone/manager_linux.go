@@ -65,15 +65,16 @@ func (a approval) matches(r Request, rev uint64, now time.Time) bool {
 // previews, never grant access. Holding the lock serializes changes and readback.
 type manager struct {
 	sync.Mutex
-	ctx                     context.Context
-	dir, file, work, binary string
-	saved                   version
-	pending                 approval
-	proc                    *coreproc.Process
-	token                   string
-	mixed, controller       int
-	closed                  bool
-	failure                 error
+	ctx               context.Context
+	dir, file, work   string
+	source            coreproc.Source
+	saved             version
+	pending           approval
+	proc              *coreproc.Process
+	token             string
+	mixed, controller int
+	closed            bool
+	failure           error
 }
 
 func randomID() string {
@@ -93,7 +94,7 @@ func (m *manager) spec(raw []byte, rev uint64) (coreproc.Spec, error) {
 	if err != nil {
 		return coreproc.Spec{}, err
 	}
-	return coreproc.Spec{Binary: m.binary, SHA256: m.saved.Pin, Dir: stagePaths(m.work)[rev%2], Config: built.Config,
+	return coreproc.Spec{Source: m.source, Dir: stagePaths(m.work)[rev%2], Config: built.Config,
 		ControllerPort: built.ControllerPort, MixedPort: built.MixedPort, Token: secret}, nil
 }
 
@@ -283,11 +284,11 @@ func (m *manager) run(r Request) Reply {
 	return m.reply("invalid_request")
 }
 
-func openManager(ctx context.Context, dir, work, bin string, pin [32]byte, resume string) (*manager, error) {
-	if !filepath.IsAbs(bin) || pin == [32]byte{} {
+func openManager(ctx context.Context, dir, work string, source coreproc.Source, resume string) (*manager, error) {
+	if !filepath.IsAbs(source.Binary) || source.SHA256 == [32]byte{} {
 		return nil, errState
 	}
-	saved, pending, err := inspect(dir, pin)
+	saved, pending, err := inspect(dir, source.SHA256)
 	if err != nil || pending != resume {
 		return nil, errState
 	}
@@ -296,7 +297,7 @@ func openManager(ctx context.Context, dir, work, bin string, pin [32]byte, resum
 			return nil, errState
 		}
 	}
-	m := &manager{ctx: ctx, dir: dir, work: work, file: filepath.Join(dir, "current"), binary: bin, saved: saved}
+	m := &manager{ctx: ctx, dir: dir, work: work, file: filepath.Join(dir, "current"), source: source, saved: saved}
 	if saved.Revision != 0 {
 		s, err := m.spec(saved.Current, saved.Revision)
 		if err != nil || m.start(s, nil) != nil {
