@@ -42,7 +42,7 @@ func TestChangedStateAndLocalScope(t *testing.T) {
 		t.Fatal("private dir")
 	}
 	pin := [32]byte{1}
-	m, err := openManager(t.Context(), dir, "/not-installed", pin)
+	m, err := openManager(t.Context(), dir, dir, "/not-installed", pin, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,9 +67,68 @@ func TestChangedStateAndLocalScope(t *testing.T) {
 	if got := m.run(Request{Action: "stop"}); got.Status != "stopped" {
 		t.Fatal("stop should remain possible")
 	}
-	if _, err := openManager(t.Context(), dir, "/not-installed", pin); err == nil {
+	if _, err := openManager(t.Context(), dir, dir, "/not-installed", pin, ""); err == nil {
 		t.Fatal("corrupt restart")
 	}
+}
+
+func TestRejectStateInReservedStage(t *testing.T) {
+	for _, name := range []string{"odd", "even", "odd/persist", "even/sub/persist"} {
+		t.Run(name, func(t *testing.T) {
+			work := t.TempDir()
+			dir := filepath.Join(work, name)
+			if os.Chmod(work, 0700) != nil || os.MkdirAll(dir, 0700) != nil {
+				t.Fatal("private fixture")
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if err := Serve(ctx, dir, work, "/missing", [32]byte{1}, "", nil); err != errState {
+				t.Fatal("accepted state directory reserved for kernel staging")
+			}
+		})
+	}
+}
+
+func TestFailedResumeKeepsReceipt(t *testing.T) {
+	dir, work := t.TempDir(), t.TempDir()
+	if os.Chmod(dir, 0700) != nil || os.Chmod(work, 0700) != nil {
+		t.Fatal("private fixture")
+	}
+	pin := [32]byte{4}
+	v := version{Pin: pin, Revision: 1, Current: []byte("invalid profile"), LastChange: randomID()}
+	if ok, err := save(filepath.Join(dir, "current"), v); !ok || err != nil {
+		t.Fatal("save fixture", err)
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if mark(f, version{Pin: pin}, v) != nil {
+		t.Fatal("pending fixture")
+	}
+	before, err := SavedStatus(dir, pin)
+	if err != nil || before.Status != "readback_required" || before.RecoveryID == "" {
+		t.Fatal("missing receipt")
+	}
+	fail := func(reason string) {
+		t.Helper()
+		if Serve(t.Context(), dir, work, "/missing", pin, before.RecoveryID, nil) == nil {
+			t.Fatal(reason, "unexpected start")
+		}
+		if after, err := SavedStatus(dir, pin); err != nil || after != before {
+			t.Fatal(reason, "failed start consumed recovery")
+		}
+	}
+	even := filepath.Join(work, "even")
+	if os.WriteFile(even, []byte("occupied"), 0600) != nil {
+		t.Fatal("stage collision fixture")
+	}
+	fail("invalid stage")
+	if os.Remove(even) != nil {
+		t.Fatal("clear fixture")
+	}
+	fail("invalid saved profile")
 }
 
 func TestLocalProtocol(t *testing.T) {
@@ -85,7 +144,7 @@ func TestLocalProtocol(t *testing.T) {
 		t.Fatal("fixture")
 	}
 	pin := [32]byte{1}
-	if Serve(ctx, dir, "/missing", pin, "", nil) == nil {
+	if Serve(ctx, dir, "", "/missing", pin, "", nil) == nil {
 		t.Fatal("socket collision")
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != "unrelated" {
@@ -95,7 +154,11 @@ func TestLocalProtocol(t *testing.T) {
 		t.Fatal("remove fixture")
 	}
 	result := make(chan error, 1)
-	go func() { result <- Serve(ctx, dir, "/missing", pin, "", nil) }()
+	work := t.TempDir()
+	if os.Chmod(work, 0700) != nil {
+		t.Fatal("private workspace")
+	}
+	go func() { result <- Serve(ctx, dir, work, "/missing", pin, "", nil) }()
 	call := func(action string) (Reply, error) { return Call(ctx, dir, Request{Action: action}, "", io.Discard) }
 	deadline := time.Now().Add(3 * time.Second)
 	for {
@@ -111,8 +174,20 @@ func TestLocalProtocol(t *testing.T) {
 			t.Fatal("status timed out")
 		}
 	}
-	if Serve(ctx, dir, "/other", pin, "", nil) == nil {
+	if Serve(ctx, dir, "", "/other", pin, "", nil) == nil {
 		t.Fatal("duplicate manager")
+	}
+	for _, stage := range []string{"even", "odd"} {
+		if !privateHome(filepath.Join(work, stage)) {
+			t.Fatal("missing private stage")
+		}
+		if _, err := os.Stat(filepath.Join(dir, stage)); !os.IsNotExist(err) {
+			t.Fatal("staging in persistent directory")
+		}
+	}
+	if lock, err := acquire(work); err == nil {
+		lock.Close()
+		t.Fatal("running workspace is not exclusive")
 	}
 	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
@@ -140,6 +215,18 @@ func TestLocalProtocol(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("listener leaked")
+	}
+	lock, err := acquire(work)
+	if err != nil {
+		t.Fatal("workspace not released")
+	}
+	defer lock.Close()
+	probe, done := context.WithTimeout(ctx, time.Second)
+	defer done()
+	for _, bad := range []string{work, filepath.Join(dir, "missing"), "."} {
+		if err := Serve(probe, dir, bad, "/missing", pin, "", nil); err != errState {
+			t.Fatal("invalid or occupied workspace silently accepted")
+		}
 	}
 }
 
@@ -171,7 +258,7 @@ func TestDoNotReplaceForeignSocket(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	if Serve(ctx, dir, "/none", [32]byte{1}, "", nil) == nil {
+	if Serve(ctx, dir, "", "/none", [32]byte{1}, "", nil) == nil {
 		t.Error("foreign listener displaced")
 	}
 	if got, err := os.Lstat(path); err != nil || !os.SameFile(original, got) {
@@ -214,7 +301,7 @@ func TestObserverDisconnect(t *testing.T) {
 	defer os.RemoveAll(dir)
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
-	m, err := openManager(ctx, dir, "/none", [32]byte{1})
+	m, err := openManager(ctx, dir, dir, "/none", [32]byte{1}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

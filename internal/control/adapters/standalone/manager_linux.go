@@ -65,15 +65,15 @@ func (a approval) matches(r Request, rev uint64, now time.Time) bool {
 // previews, never grant access. Holding the lock serializes changes and readback.
 type manager struct {
 	sync.Mutex
-	ctx               context.Context
-	dir, file, binary string
-	saved             version
-	pending           approval
-	proc              *coreproc.Process
-	token             string
-	mixed, controller int
-	closed            bool
-	failure           error
+	ctx                     context.Context
+	dir, file, work, binary string
+	saved                   version
+	pending                 approval
+	proc                    *coreproc.Process
+	token                   string
+	mixed, controller       int
+	closed                  bool
+	failure                 error
 }
 
 func randomID() string {
@@ -82,15 +82,18 @@ func randomID() string {
 	return hex.EncodeToString(raw[:])
 }
 
+// Consecutive generations have separate workspace locks during validation.
+func stagePaths(work string) [2]string {
+	return [2]string{filepath.Join(work, "even"), filepath.Join(work, "odd")}
+}
+
 func (m *manager) spec(raw []byte, rev uint64) (coreproc.Spec, error) {
-	// Consecutive generations have separate workspace locks during validation.
-	stage := [2]string{"even", "odd"}[rev%2]
 	secret := randomID()
 	built, err := coreconfig.Compile(raw, secret)
 	if err != nil {
 		return coreproc.Spec{}, err
 	}
-	return coreproc.Spec{Binary: m.binary, SHA256: m.saved.Pin, Dir: filepath.Join(m.dir, stage), Config: built.Config,
+	return coreproc.Spec{Binary: m.binary, SHA256: m.saved.Pin, Dir: stagePaths(m.work)[rev%2], Config: built.Config,
 		ControllerPort: built.ControllerPort, MixedPort: built.MixedPort, Token: secret}, nil
 }
 
@@ -280,22 +283,20 @@ func (m *manager) run(r Request) Reply {
 	return m.reply("invalid_request")
 }
 
-func openManager(ctx context.Context, dir, bin string, pin [32]byte) (*manager, error) {
+func openManager(ctx context.Context, dir, work, bin string, pin [32]byte, resume string) (*manager, error) {
 	if !filepath.IsAbs(bin) || pin == [32]byte{} {
 		return nil, errState
 	}
-	m := &manager{ctx: ctx, dir: dir, file: filepath.Join(dir, "current"), binary: bin}
-	for _, part := range []string{"even", "odd"} {
-		path := filepath.Join(dir, part)
+	saved, pending, err := inspect(dir, pin)
+	if err != nil || pending != resume {
+		return nil, errState
+	}
+	for _, path := range stagePaths(work) {
 		if err := os.Mkdir(path, 0700); err != nil && !os.IsExist(err) || !privateHome(path) {
 			return nil, errState
 		}
 	}
-	saved, pending, err := inspect(dir, pin)
-	if err != nil || pending != "" {
-		return nil, errState
-	}
-	m.saved = saved
+	m := &manager{ctx: ctx, dir: dir, work: work, file: filepath.Join(dir, "current"), binary: bin, saved: saved}
 	if saved.Revision != 0 {
 		s, err := m.spec(saved.Current, saved.Revision)
 		if err != nil || m.start(s, nil) != nil {

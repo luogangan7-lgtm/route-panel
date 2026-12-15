@@ -18,7 +18,7 @@ import (
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
 
-const localUsage = `独立运行  routepanel serve -state <私有目录> -core <内核绝对路径> -sha256 <可信摘要> [-resume <核对编号>]
+const localUsage = `独立运行  routepanel serve -state <私有目录> -core <内核绝对路径> -sha256 <可信摘要> [-work <临时工作目录绝对路径>] [-resume <核对编号>]
           routepanel preview -state <目录> -profile <私有 JSON 文件>
           routepanel apply -state <目录> -profile <同一文件> -confirm <预览编号>
           routepanel rollback -state <目录> [-confirm <回退预览编号>]
@@ -37,12 +37,19 @@ func local(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 	f := flag.NewFlagSet(action, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	dir := f.String("state", "", "")
-	var core, pin, path, resume string
+	var core, pin, path, resume, work string
 	r := standalone.Request{Action: action}
 	switch action {
 	case "serve":
 		f.StringVar(&core, "core", "", "")
 		f.StringVar(&resume, "resume", "", "")
+		f.Func("work", "", func(v string) error {
+			if !filepath.IsAbs(v) {
+				return flag.ErrHelp
+			}
+			work = v
+			return nil
+		})
 		fallthrough
 	case "status":
 		f.StringVar(&pin, "sha256", "", "")
@@ -73,7 +80,7 @@ func local(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 		return 2
 	}
 	if action == "serve" {
-		if standalone.Serve(ctx, home, core, [32]byte(digest), resume, observeChild) != nil {
+		if standalone.Serve(ctx, home, work, core, [32]byte(digest), resume, observeChild) != nil {
 			fmt.Fprintln(diagnostic, "独立运行失败，请核对私有目录、占用情况、内核与已保存配置。")
 			return 1
 		}
