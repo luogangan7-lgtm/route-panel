@@ -55,10 +55,14 @@ func readPrivate(name string, limit int64) ([]byte, error) {
 	if st.Uid != uint32(os.Geteuid()) || st.Nlink != 1 {
 		return nil, errState
 	}
+	return readAtStatSize(f, fi.Size())
+}
+
+func readAtStatSize(f *os.File, size int64) ([]byte, error) {
 	// One spare byte distinguishes the advertised length from a growing file.
-	b := make([]byte, fi.Size()+1)
+	b := make([]byte, size+1)
 	n, err := io.ReadFull(f, b)
-	if err != io.ErrUnexpectedEOF || int64(n) != fi.Size() {
+	if err != io.ErrUnexpectedEOF || int64(n) != size {
 		return nil, errState
 	}
 	return b[:n], nil

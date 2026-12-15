@@ -2,12 +2,52 @@ package standalone
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/coreproc"
 )
+
+func TestReadAtStatSize(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "state-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	data := bytes.Repeat([]byte("x"), profileLimit)
+	if _, err := f.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func() ([]byte, error) {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			t.Fatal(err)
+		}
+		return readAtStatSize(f, info.Size())
+	}
+	allocs := testing.AllocsPerRun(5, func() {
+		got, err := read()
+		if err != nil || !bytes.Equal(got, data) {
+			t.Fatal("unchanged file not read exactly", err)
+		}
+	})
+	if allocs != 1 {
+		t.Fatalf("expected one data buffer, got %v allocations", allocs)
+	}
+	for _, delta := range []int64{1, -1} {
+		if err := f.Truncate(info.Size() + delta); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := read(); err != errState || got != nil {
+			t.Fatalf("accepted size change of %d bytes", delta)
+		}
+	}
+}
 
 func TestPrivateState(t *testing.T) {
 	dir := t.TempDir()
