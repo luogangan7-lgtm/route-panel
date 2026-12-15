@@ -214,6 +214,7 @@ function parseSamples(text, localInput = false) {
     while (points.length && at - points[0].at >= 60000) points.shift();
     if (version) points.push(p);
     view = kernelView(f, points, localInput);
+    if (localInput && view.active != null) p.exits = view.active;
     boot = f.bootId;
   }
   return view;

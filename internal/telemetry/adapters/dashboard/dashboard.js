@@ -165,6 +165,7 @@ function showKernel(v) {
 function render() {
   const v = current ?? empty, device = v.device;
   el("events").replaceChildren();
+  el("events").dataset.transfers = v.active?.exitWindow ? "true" : "false";
   el("explore").parentElement.dataset.open = "details";
   if (device) showDevice(device);
   else showKernel(v);
@@ -317,7 +318,8 @@ function inspectDevice(r) {
 }
 function inspectTransfers(a) {
   const w = a.exitWindow, list = node("dl",null,"transfers");
-  body.append(node("h3",`出口收发 · ${w.elapsedMs / 1000} 秒`),list);
+  body.append(node("h3",`出口收发 · ${w.elapsedMs / 1000} 秒`),
+    node("small","连接列表读取于 "+local(w.readAtMs,true)+"，内核速率单独取样。"),list);
   for (const n of a.nodes) {
     const t = n.transfer, row = node("div"), title = node("dt",null,"spread");
     title.append(node("strong",n.source+" / "+n.name),node("small","编号 "+n.code));
@@ -334,25 +336,44 @@ function inspectTransfers(a) {
     (w.previousUnmatched ? `上一帧有 ${w.previousUnmatched} 条代理连接未配对。` : "") +
     (w.matched ? "均速只统计两帧都能确认的代理连接，不能推算线路带宽。" : "两帧间没有可比较的代理连接。"));
 }
+function inspectActivity(a,at) {
+  if (a.exitWindow) inspectTransfers(a);
+  body.append(node("h3",a.exitWindow ? "连接汇总" : "节点与连接数"));
+  const rows = a.exitWindow ? [] : a.nodes.map(n=>[n.source+" / "+n.name, n.count+" 条 · "+n.code]);
+  detail([...rows,
+    ["直连",a.direct+" 条"],["来源未知",a.unresolved+" 条"],["活动连接",a.total+" 条"]]);
+  if (a.unresolvedReasons) {
+    const {incompleteChain, unmatchedInventory, uncovered} = a.unresolvedReasons;
+    note(`未知连接中，连接链信息不完整 ${incompleteChain} 条，来源清单无法唯一匹配 ${unmatchedInventory} 条` +
+      (uncovered ? `，采样未覆盖 ${uncovered} 条。` : "。"));
+  }
+  const when = a.exitWindow ? "" : "取自 "+local(at,true)+" 的活动连接。";
+  note(when+"连接数含空闲长连接。节点序号按对应来源中的配置顺序排列。短编号仅用于本次采集。");
+  note("配置内节点由当前配置直接定义，无法据此判断原始订阅。");
+}
+function inspectPast(p,from) {
+  const table=[...body.children], before=panel.scrollTop;
+  const back=node("button","返回流量明细","link");
+  set("panelTitle","历史出口");
+  body.replaceChildren(back);
+  detail([["采样时间",local(p.at,true)],
+    ["内核下载 / 上传",p.down == null ? "—" : displayRate(p.down)+" / "+displayRate(p.up)+" Mbps"],
+    ["活动出口",exitTitle(p.exits)]]);
+  if (!p.exits.exitWindow) note("本帧只有连接计数，没有可比较的收发窗口。");
+  inspectActivity(p.exits,p.at);
+  panel.scrollTop=0;
+  back.onclick=()=>{
+    set("panelTitle",el("chartTitle").textContent);
+    body.replaceChildren(...table);
+    panel.scrollTop=before;
+    from.focus({preventScroll:true});
+  };
+  back.focus({preventScroll:true});
+}
 function inspectKernel(v) {
   const exit = ["活动出口",exitTitle(v.active)];
   detail(privatePage ? [exit] : [["内核",v.version ?? "不可用"],["模式",v.mode ?? "未知"],exit,["公网 IP","未探测"]]);
-  if (v.active) {
-    const a=v.active;
-    if (a.exitWindow) inspectTransfers(a);
-    body.append(node("h3",a.exitWindow ? "连接汇总" : "节点与连接数"));
-    const rows = a.exitWindow ? [] : a.nodes.map(n=>[n.source+" / "+n.name, n.count+" 条 · "+n.code]);
-    detail([...rows,
-      ["直连",a.direct+" 条"],["来源未知",a.unresolved+" 条"],["活动连接",a.total+" 条"]]);
-    if (a.unresolvedReasons) {
-      const {incompleteChain, unmatchedInventory, uncovered} = a.unresolvedReasons;
-      note(`未知连接中，连接链信息不完整 ${incompleteChain} 条，来源清单无法唯一匹配 ${unmatchedInventory} 条` +
-        (uncovered ? `，采样未覆盖 ${uncovered} 条。` : "。"));
-    }
-    const when = a.exitWindow ? "连接列表读取于 "+local(a.exitWindow.readAtMs,true)+"，内核速率单独取样。" : "取自 "+local(v.at,true)+" 的活动连接。";
-    note(when+"连接数含空闲长连接。节点序号按对应来源中的配置顺序排列。短编号仅用于本次采集。");
-    note("配置内节点由当前配置直接定义，无法据此判断原始订阅。");
-  }
+  if (v.active) inspectActivity(v.active,v.at);
   if (privatePage) return;
   body.append(node("h3","节点来源"));
   detail(v.providers?.length ? v.providers.map((n,i)=>["来源 "+(i+1),n === null ? "未知" : n+" 个节点"]) :
@@ -390,12 +411,25 @@ function showPanel(name,refresh=false) {
     if (v.points.length) {
       const table=node("table");
       const tr=node("tr");
+      const history=!onRouter && v.points.some(p=>p.exits);
+      if (history && handle) note("停止跟随后，可按时间回看出口。");
       for (const s of ["本机时间",el("rx").textContent,el("tx").textContent]) tr.append(node("th",s));
+      if (history && !handle) tr.append(node("th","出口"));
       table.append(tr);
       note("单位为 "+el("unit").textContent+"。空值用横线表示。");
       for (const p of v.points.slice().reverse()) {
         const row=node("tr");
         for (const s of [local(p.at),displayRate(p.down),displayRate(p.up)]) row.append(node("td",s));
+        if (history && !handle) {
+          const cell=node("td",p.exits ? null : "—");
+          if (p.exits) {
+            const button=node("button","回看","link");
+            button.setAttribute("aria-label","回看 "+local(p.at)+" 的出口");
+            button.onclick=()=>inspectPast(p,button);
+            cell.append(button);
+          }
+          row.append(cell);
+        }
         table.append(row);
       }
       body.append(table);
@@ -434,6 +468,9 @@ function showPanel(name,refresh=false) {
 }
 for (const button of document.querySelectorAll("[data-open]")) button.onclick=()=>showPanel(button.dataset.open);
 el("close").onclick=()=>panel.close();
+panel.addEventListener("close",()=>{
+  if (!panel.open && panel.dataset.view==="series") body.replaceChildren();
+});
 panel.onclick=e=>{
   if (e.target!==panel) return;
   const r=panel.getBoundingClientRect();

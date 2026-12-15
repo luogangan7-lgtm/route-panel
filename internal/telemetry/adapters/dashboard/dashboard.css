@@ -204,6 +204,7 @@ dialog h2 { font-size: var(--type-title); }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: right; padding: var(--space-sm) 0; border-bottom: 1px solid var(--line); }
 th:first-child,td:first-child { text-align: left; }
+td .link { min-width: 44px; }
 #fileButtons { display: flex; justify-content: flex-end; gap: var(--space-md); margin-top: var(--space-xl); }
 #fileButtons button { flex: 1; min-height: 44px; }
 #follow { background: var(--accent); color: var(--paper); }
@@ -215,6 +216,8 @@ th:first-child,td:first-child { text-align: left; }
   #hero { padding-inline: var(--space-xl); }
   #events li { grid-template-columns: 72px 1fr; }
   #events .tag { display: none; }
+  #events[data-transfers="true"] li { grid-template-columns: auto minmax(0, 1fr) auto; }
+  #events[data-transfers="true"] .tag { display: inline-flex; }
 }
 @media (max-width: 1050px) {
   aside { position: static; background: none; padding: 18px 20px 0; width: 100%; border: 0; }
