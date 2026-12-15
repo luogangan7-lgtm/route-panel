@@ -2,17 +2,25 @@ package mihomo
 
 import (
 	"fmt"
+	"net"
 	"net/http"
+	"strconv"
 	"testing"
 )
 
 func TestDeviceNeverDialsAnotherHost(t *testing.T) {
 	var seed [32]byte
 	seed[0] = 1
-	for _, addr := range []string{"localhost:9090", "0.0.0.0:9090", "[::1]:9090", "192.0.2.1:9090", "192.168.1.1:8123", "169.254.1.2:8200", "127.0.0.1:0", "127.0.0.1:1/", "127.0.0.1:80?x=1"} {
-		if c, err := NewDevice(addr, "192.168.1.2", fixtureToken, seed); err == nil || c != nil {
-			t.Fatal("accepted", addr)
+	for _, invalid := range []int{-1, 0, 65536} {
+		if c, err := NewDevice(invalid, fixtureToken, seed); err == nil || c != nil {
+			t.Fatalf("accepted port %d", invalid)
 		}
+	}
+	if c, err := NewDevice(1, fixtureToken, [32]byte{}); err == nil || c != nil {
+		t.Fatal("accepted missing seed")
+	}
+	if c, err := NewDevice(1, "", seed); err == nil || c != nil {
+		t.Fatal("accepted missing token")
 	}
 	base := local(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/connections" {
@@ -22,9 +30,20 @@ func TestDeviceNeverDialsAnotherHost(t *testing.T) {
 		}
 		fixture(w, r)
 	})
-	c, err := NewDevice(base.addr, "192.168.1.2", fixtureToken, seed)
+	_, rawPort, err := net.SplitHostPort(base.addr)
 	if err != nil {
 		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(rawPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewDevice(port, fixtureToken, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.addr != base.addr || !c.dialer.LocalAddr.(*net.TCPAddr).IP.Equal(net.IPv4(127, 0, 0, 1)) || c.salt != seed {
+		t.Fatal("unexpected loopback endpoint or seed")
 	}
 	s := c.ReadActive(t.Context())
 	if s.Active == nil || s.Active.Value == nil || s.Active.Value.Total != 0 {

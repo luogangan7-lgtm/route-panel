@@ -1,0 +1,129 @@
+# RoutePanel 独立运行版
+
+适用于可信的单用户 Linux 环境，需有可读的 procfs、回环网络和允许执行的私有工作目录。ARMv7 包在干净目录即可使用，不查找其他代理插件。只接收本机显式发往 127.0.0.1 的 HTTP 或 SOCKS 代理请求。控制器使用独立的随机授权，管理命令只能由同一系统用户通过私有 Unix 套接字发送。
+
+**家庭设备尚未切换。** 此包不能在软件中心直接安装。不会改 DNS、路由、防火墙、Wi-Fi、开机项或现有插件。管理页面和查看凭证仍沿用单独的访问验证流程。请勿把本机代理或控制器端口映射到公网。回环代理没有按本机用户隔离，勿部署到有不可信本地进程的主机。
+
+## 准备
+
+在仓库根目录运行。目标为新的输出路径。提供原版压缩文件时，打包器先后检查发布文件和解压后映像的 SHA-256。省略最后一个参数时，仅构建管理程序、说明和示例，需要自行放入经过核对的内核。
+
+```sh
+umask 077
+python3 -B scripts/merlin/standalone.py "$out/routepanel-linux-armv7.tar.gz" "$out/mihomo-linux-armv7-v1.19.35.gz"
+```
+
+- [Mihomo v1.19.35 官方发布页](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35) · [对应源码和许可](https://github.com/MetaCubeX/mihomo/tree/v1.19.35)。2026-12-15 UTC 核对的文件为 `mihomo-linux-armv7-v1.19.35.gz`，SHA-256 为 `d25c93042cbb908e84b48a02eb048fd134954d275b79fbe60d1da726614c8a68`。
+- 未压缩内核 56,164,478 字节。工作目录在运行时还要容纳同尺寸的私有执行映像，预览或交接时最多再需一份。另计进程内存、临时文件与安装空间。此成本超过原有 5 MiB 访问验证包预算。在设备上使用前必须单独核实介质、空间和内存。不可直接写入路由器闪存。
+- 自用包不附订阅、真实端点或凭据。确认压缩包来自预期构建并核对外部摘要，再解压到一个新建的私有目录。在解压后的 `routepanel-linux-armv7` 目录运行 `sha256sum -c SHA256SUMS`。包内清单只检查文件一致性。
+
+## 第一次运行
+
+在同一受信用户下使用两个终端。以下命令只针对隔离 Linux 环境。先在解压目录创建新状态目录，保持第一个终端前台运行。首次启动不转发，已有状态时只载入最后确认并保存的版本。内核与目录路径不得含软链接。
+
+```sh
+umask 077
+mkdir -m 700 state
+./bin/routepanel serve -state "$PWD/state" -core "$PWD/bin/mihomo" \
+  -sha256 a1b30e5c4c5fb9107e091ce0b236a99ef41b7d7fb8ae9b9cf0dee7cc81624f73
+```
+
+第二个终端进入同一解压目录。示例的上游为本机测试接收端，只有 `example.org` 及子域进入该池，其余请求拒绝。示例本身不提供互联网接入。先准备属于自己的私有输入。不要将其放入仓库、日志或共享目录。
+
+```sh
+umask 077
+set -C
+cat profile.example.json > input.json
+./bin/routepanel status -state state
+./bin/routepanel preview -state state -profile input.json
+```
+
+核对 `preview` 的来源、池、规则条数、两个端口及 `allowsDirect`。该字段为真表示至少有一条规则或兜底允许直连。核对手中的原始配置后，将本次 `preview.confirm` 的值代入下方命令。编号只标识预览，权限来自本机用户和目录归属。确认会切换转发进程并中断旧连接。
+
+```sh
+./bin/routepanel apply -state state -profile input.json -confirm '<本次预览编号>'
+./bin/routepanel status -state state
+./bin/routepanel observe -state state -samples 3 > sample.jsonl
+./bin/routepanel observe -state state -samples 3 -html > dashboard.html
+```
+
+确认成功返回 `applied`、新版本和 `running: true`。本机应用可使用 `127.0.0.1` 上的 `mixedPort`。用浏览器本地打开生成的 HTML。首帧只显示即时读数，后续可比连接才有相邻窗口收发。采集不发起测速，不会显示访问目标。中断观察命令时，服务端停止本次采样，其他观察和转发不受影响。采集提前停止或读数不完整时返回非零，保留的片段不可当作完整记录。
+
+## 更新、撤回与退出
+
+- 编辑私有输入后重新预览。新的预览替换旧编号。确认限时两分钟，只接受同一实例、同一配置字节、同一代和同一操作。已送达的确认不得重放。没有确认不会切换。
+- 回退时先运行 `./bin/routepanel rollback -state state`，核对上一版本摘要后运行 `./bin/routepanel rollback -state state -confirm '<回退预览编号>'`。回退成功也会产生新版本。
+- `conflict` 或 `check_failed` 表示未交接。`restored` 表示切换失败但原配置已重新启动，仍以失败码返回。`stop_failed`、`restore_failed`、`exited`、`state_changed`、`readback_required` 或连接丢失都需要人工检查。先读 `status`，核对版本和在运行的实例。`lastChange` 对应最近一次成功保存的预览编号，重启后仍可比对。不得盲目重试或删状态目录。
+- `./bin/routepanel stop -state state` 同步回收本实例并退出。重新执行前台命令会重新校验并启动已保存配置。没有自动开机或自动拉起逻辑。
+- `state/current` 存有当前和上一份原始输入，编码不是加密。目录权限 0700，输入文件仅限当前用户的单链接普通文件，权限 0600 或 0400。强制终止可能留下私有工作文件。保持隔离，不把状态或临时目录打包。
+
+### 停机核对
+
+确认命令断线后，先查在线状态，将 `lastChange` 与本次预览编号比对。若托管已退出，在第二个终端运行以下只读命令。它独占状态目录，不启动内核。
+
+```sh
+./bin/routepanel status -state state -sha256 a1b30e5c4c5fb9107e091ce0b236a99ef41b7d7fb8ae9b9cf0dee7cc81624f73
+```
+
+- `saved` 表示已读到磁盘状态。`running` 为假，版本 0 表示尚无已保存配置。
+- 保存时无法确认改名结果，托管将以非零码停止。若目录中有未清除的 `pending`，普通启动会拒绝。停机核对返回 `readback_required` 和非零码时，核对 `revision`、`lastChange` 以及本地留存的预览，判明保存的是变更前还是变更后的版本。只有愿意运行该版本时，才在原 `serve` 命令后追加 `-resume '<本次 recoveryId>'`，启动后用在线 `status` 再核对一次。
+- 没有可核对的结果或内容不符时保持停机，保留原目录。不得删除标记、重发确认或把版本回读视作断电耐久证明。
+
+## 私有输入字段
+
+UTF-8 JSON 单对象，含空白的整个文件最多 262144 字节。键区分大小写，重复键（包括转义后相同的键）、未知字段、`null`、非法编码、替换字符 U+FFFD 和第二个顶层值均拒绝。整数使用无符号 JSON 十进制整数字面量。各项均必填，表中标明可选的除外。
+
+| 位置 | 字段 | 类型与范围 |
+|---|---|---|
+| 根 | `version` | 整数 `1` |
+| 根 | `mixedPort`、`controllerPort` | 两个不同的整数，均为 1 到 65535 |
+| 根 | `sources` | 1 到 64 个来源对象 |
+| 根 | `pools` | 1 到 64 个池对象 |
+| 根 | `rules` | 可省略，或给 0 到 4096 个有序规则对象 |
+| 根 | `fallback` | 已定义的池 ID，或精确的 `DIRECT`、`REJECT` |
+| 来源 | `id`、`nodes` | 唯一来源 ID。每源 1 到 256 个节点，保留数组顺序 |
+| 池 | `id`、`sources` | 唯一池 ID。按选择顺序列出 1 到 64 个不同且存在的来源 ID |
+| 规则 | `type`、`value`、`target` | 三个字符串。类型限定 `DOMAIN`、`DOMAIN-SUFFIX`、`IP-CIDR`。目标同 `fallback` |
+| 函数参数 | `token` | 托管方用密码学随机源生成 32 字节并编码为 64 位小写十六进制。编译器校验编码，熵来自调用方 |
+
+来源和池各有独立命名空间，ID 均满足 `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`，按原大小写引用。池保留字为 `DIRECT`、`REJECT`、`REJECT-DROP`、`PASS`、`COMPATIBLE`、`GLOBAL`、`DNS`、`MATCH` 的任意大小写形式。
+
+域名最多 253 字节，使用 1 到 63 字节的 ASCII 字母、数字或连字符标签，每个标签首尾为字母或数字。拒绝全为数字及点的名称、通配符、空标签、端口、末尾点和 URL。国际化域名需先转成 ASCII 标签。`IP-CIDR` 接收网络地址形式的 IPv4 或 IPv6 前缀，要求主机位全为零。输出使用规范化前缀并带 `no-resolve`。IPv6 规则的存在不会启用 IPv6。没有规则时仅生成最后一条显式 `MATCH`。
+
+## 节点
+
+| 公共字段 | 类型与范围 |
+|---|---|
+| `name` | 非空、同来源唯一，UTF-8 最多 128 字节。允许中文和内部空格，拒绝不可打印字符、首尾空白、英文逗号、单引号、双引号和正反斜杠 |
+| `type` | 下表中一种，小写精确匹配 |
+| `server` | 裸 IPv4 地址或上述 ASCII 域名。`socks5` 和 `http` 仅接受数字形式的 IPv4 回环地址 |
+| `port` | 1 到 65535 的整数。回环地址和 `localhost` 上游的端口须与两个本地监听端口都不同 |
+
+| `type` | 额外必填字段 | 可选字段及内核映射 |
+|---|---|---|
+| `socks5`、`http` | 无 | `username` 与 `password` 成对出现，各 1 到 255 字节。HTTP 用户名禁冒号。本地明文测试节点 |
+| `hysteria2` | `password` | QUIC TLS，允许下述 `tls`、`sni`、`alpn` |
+| `tuic` | `uuid`、`password` | TUIC v5 UUID 和密码认证，QUIC TLS，允许 `tls`、`sni`、`alpn` |
+| `vless` | `uuid` | TCP + TLS，允许 `tls`、`sni`、`alpn` 和 `network`。`network` 省略或取 `"tcp"` |
+| `vmess` | `uuid` | 同 VLESS 的传输与 TLS 字段，另支持 `cipher` 和 `alterId`。`cipher` 默认 `"auto"`，可取 `"aes-128-gcm"` 或 `"chacha20-poly1305"`。`alterId` 省略或为整数 0 |
+
+- `uuid` 是 8-4-4-4-12 的十六进制字符串，拒绝全零。Hysteria2 和 TUIC 的密码为 1 到 1024 个 UTF-8 字节。所有凭据拒绝控制字符，保留合法的空格、引号和逗号。
+- 四种加密协议始终验证服务端证书。`tls` 省略或为布尔值 `true`。`sni` 可选，值为证书对应的 ASCII 域名。Hysteria2/TUIC 输出 `sni`，VLESS/VMess 输出 `servername`。省略时沿用内核对服务地址的验证。
+- `alpn` 可选。QUIC 仅接受 `["h3"]`。TCP 可列 `"h2"` 和 `"http/1.1"` 中的一到两个不同值，按序输出。省略时使用内核协议默认值。
+- 以上为每种协议的完整字段集合。WS、gRPC、REALITY、Vision、TUIC v4、证书跳验、自定义 CA 文件、订阅 URL、外部脚本和任意内核字段均会被拒绝。
+
+同名节点按来源区分，池为静态顺序选择，默认从所列来源的首个节点开始。调整顺序需重新预览和确认。暂不自动下载订阅、探测优选或更新远程规则。
+
+## 无外网复验
+
+从仓库根运行。使用已具备 ARMv7 执行能力的 Linux Docker 主机，镜像须提前准备。将 `bundle` 指向已解压且包含核心的包目录。测试仅在回环内启动接收端。容器内为证书准备独立空内存盘，不写宿主信任库。
+
+```sh
+docker run --rm --init --pull=never --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges --tmpfs /tmp:exec,nosuid,size=220m \
+  --tmpfs /etc/ssl/certs:nosuid,noexec,size=1m \
+  -v "$bundle:/bundle:ro" -v "$PWD/scripts/merlin/verify_standalone.py:/lab.py:ro" \
+  python:3.13-slim timeout 350s python3 -u -B /lab.py /bundle
+```
+
+核对同名来源 A、B 与直连的接收次数、出口窗口与实际字节、联合池顺序、未命中时的拒绝、丢失回执后的版本核对、重复确认、候选内核变化、端口占用、重启和回退。Hysteria2 使用容器内生成的证书与本地接收端。上述核对不测量运营商网络、真实订阅、光猫、终端或设备掉电恢复。

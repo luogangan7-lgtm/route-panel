@@ -29,7 +29,6 @@ type Snapshot struct {
 	Active        *Reading[Activity]  `json:"activeExits,omitempty"`
 	ExitWindow    *ExitWindow         `json:"exitWindow,omitempty"`
 	Collector     *Usage              `json:"collector,omitempty"`
-	MC2           State               `json:"mc2Management"`
 	Forwarding    State               `json:"forwarding"`
 	EffectiveExit State               `json:"effectiveExit"`
 	Reachability  State               `json:"internetReachability"`

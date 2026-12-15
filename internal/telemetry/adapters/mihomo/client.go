@@ -53,7 +53,7 @@ func empty(reason string) domain.Snapshot {
 		Controller: missing[string](reason), Mode: missing[string]("not_observed"),
 		Groups: missing[[]domain.Group]("not_observed"), Providers: missing[[]domain.Provider]("not_observed"),
 		Rules: missing[domain.RuleStats]("not_observed"), Traffic: missing[domain.Traffic]("not_observed"),
-		MC2: domain.Unknown, Forwarding: domain.Unknown, EffectiveExit: domain.Unknown, Reachability: domain.Unknown, Privacy: domain.Unknown,
+		Forwarding: domain.Unknown, EffectiveExit: domain.Unknown, Reachability: domain.Unknown, Privacy: domain.Unknown,
 	}
 }
 

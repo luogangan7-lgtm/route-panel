@@ -1,8 +1,12 @@
+//go:build !routepanel_trial
+
 package merlin
 
 import (
+	"bufio"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,41 +15,96 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
 
-func TestLocalCollectorPinnedLifetime(t *testing.T) {
-	// Run our own child. Some coreutils builds refuse a renamed sleep.
-	if filepath.Base(os.Args[0]) == "clash" {
-		_, _ = io.Copy(io.Discard, os.Stdin)
+// The fixture can exec a second image without changing its PID or start time.
+func TestCollectorFixture(t *testing.T) {
+	if os.Args[0] != "routepanel-test-core" {
 		return
 	}
-	// The fake controller and the disposable process have separate lifetimes.
-	// Killing just the process must end collection even if HTTP is still up.
-	executable, err := os.Executable()
+	fmt.Println("ready")
+	path, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err == io.EOF {
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "clash")
-	if err := os.Symlink(executable, path); err != nil {
+	t.Fatal(syscall.Exec(strings.TrimSuffix(path, "\n"), os.Args, os.Environ()))
+}
+
+func collectorImage(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile("/proc/self/exe")
+	if err != nil {
 		t.Fatal(err)
 	}
-	core := exec.CommandContext(t.Context(), path, "-test.run=^TestLocalCollectorPinnedLifetime$")
-	if _, err := core.StdinPipe(); err != nil {
+	path := filepath.Join(t.TempDir(), "mihomo")
+	if err := os.WriteFile(path, data, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := core.Start(); err != nil {
-		t.Fatal(err)
-	}
-	stop := func() { _ = core.Process.Kill(); _ = core.Wait() }
-	defer func() {
-		if core.ProcessState == nil {
-			stop()
+	return path
+}
+
+type coreFixture struct {
+	cmd    *exec.Cmd
+	input  io.WriteCloser
+	output *bufio.Reader
+}
+
+func startCore(t *testing.T, path string, byFD bool) coreFixture {
+	t.Helper()
+	entry := path
+	var extra []*os.File
+	if byFD {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
+		defer f.Close()
+		extra = []*os.File{f}
+		entry = "/proc/self/fd/3"
+	}
+	cmd := exec.CommandContext(t.Context(), entry, "-test.run=^TestCollectorFixture$")
+	cmd.Args[0] = "routepanel-test-core"
+	cmd.ExtraFiles = extra
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	c := coreFixture{cmd, in, bufio.NewReader(out)}
+	c.ready(t)
+	return c
+}
+
+func (c coreFixture) ready(t *testing.T) {
+	t.Helper()
+	if line, err := c.output.ReadString('\n'); err != nil || line != "ready\n" {
+		t.Fatalf("child did not start: %q %v", line, err)
+	}
+}
+
+func TestLocalCollectorPinnedLifetime(t *testing.T) {
+	core := startCore(t, collectorImage(t), true).cmd
+	stop := func() { _ = core.Process.Kill(); _ = core.Wait() }
 	var calls atomic.Int32
 	var reading atomic.Int32
 	var terminate atomic.Bool
@@ -87,19 +146,17 @@ func TestLocalCollectorPinnedLifetime(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	t.Setenv("ROUTEPANEL_MC2_ENDPOINT", strings.TrimPrefix(server.URL, "http://"))
-	t.Setenv("ROUTEPANEL_LAN", "127.0.0.1")
-	for _, pid := range []string{"", "01", "-1", "1", strconv.Itoa(os.Getpid())} {
-		t.Setenv("ROUTEPANEL_MC2_PID", pid)
-		if _, err := LocalCollector("fixture"); err == nil {
+	port := server.Listener.Addr().(*net.TCPAddr).Port
+	for _, pid := range []int{0, -1, 1, os.Getpid()} {
+		if _, err := LocalCollector(pid, port, "fixture"); err == nil {
 			t.Fatal("invalid process")
 		}
 	}
-	t.Setenv("ROUTEPANEL_MC2_PID", strconv.Itoa(core.Process.Pid))
-	if _, err := LocalCollector(""); err == nil || calls.Load() != 0 {
+	pid := core.Process.Pid
+	if _, err := LocalCollector(pid, port, ""); err == nil || calls.Load() != 0 {
 		t.Fatal("read without local settings")
 	}
-	read, err := LocalCollector("fixture")
+	read, err := LocalCollector(pid, port, "fixture")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,5 +211,132 @@ func TestLocalCollectorPinnedLifetime(t *testing.T) {
 			s.Collector != nil || s.ExitWindow != nil || s.Providers.Value != nil || s.EffectiveExit != domain.Unknown || s.AtMS == 0 || calls.Load() != before {
 			t.Fatal("reused a stale core")
 		}
+	}
+}
+
+func TestLocalCollectorRejectsUnrelatedImage(t *testing.T) {
+	for _, name := range []string{"clash", "mihomo"} {
+		t.Run(name, func(t *testing.T) {
+			alias := filepath.Join(t.TempDir(), name)
+			if err := os.Symlink("/proc/self/exe", alias); err != nil {
+				t.Fatal(err)
+			}
+			c := startCore(t, alias, false)
+			if _, err := LocalCollector(c.cmd.Process.Pid, 1, "fixture"); err == nil {
+				t.Fatal("an executable alias or process name cannot establish core identity")
+			}
+		})
+	}
+}
+
+func TestLocalCollectorRejectsExecReplacement(t *testing.T) {
+	first, second := collectorImage(t), collectorImage(t)
+	child := startCore(t, first, false)
+	pid := child.cmd.Process.Pid
+	before, err := coreInstance(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
+	defer server.Close()
+	read, err := LocalCollector(pid, server.Listener.Addr().(*net.TCPAddr).Port, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replace := func(path string) {
+		t.Helper()
+		if _, err := fmt.Fprintln(child.input, path); err != nil {
+			t.Fatal(err)
+		}
+		child.ready(t)
+	}
+	replace(second)
+	after, err := coreInstance(pid)
+	if err != nil || before.start != after.start || before.pid != after.pid || before == after {
+		t.Fatalf("same-PID replacement not distinguished: %+v %+v %v", before, after, err)
+	}
+	if got := read(t.Context()); got.Controller.Reason != "process_changed" || got.BootID != "" {
+		t.Fatal("accepted replacement image")
+	}
+	replace(first)
+	if got := read(t.Context()); got.Controller.Reason != "process_changed" || calls.Load() != 0 {
+		t.Fatal("revoked collector resumed or contacted a controller")
+	}
+}
+
+func TestLocalCollectorRejectsStoppedZombieAndGone(t *testing.T) {
+	child := startCore(t, collectorImage(t), false)
+	pid := child.cmd.Process.Pid
+	if err := child.cmd.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	var status syscall.WaitStatus
+	if _, err := syscall.Wait4(pid, &status, syscall.WUNTRACED, nil); err != nil || !status.Stopped() {
+		t.Fatal("child did not stop", err)
+	}
+	if _, err := coreInstance(pid); err == nil {
+		t.Fatal("accepted stopped core")
+	}
+	if err := child.cmd.Process.Signal(syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.input.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, child.output); err != nil {
+		t.Fatal(err)
+	}
+	statPath := "/proc/" + strconv.Itoa(pid) + "/stat"
+	deadline := time.Now().Add(time.Second)
+	for {
+		stat, err := os.ReadFile(statPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(stat), ") Z ") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("child did not enter zombie state")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := coreInstance(pid); err == nil {
+		t.Fatal("accepted zombie")
+	}
+	if err := child.cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coreInstance(pid); err == nil {
+		t.Fatal("accepted missing identity")
+	}
+}
+
+func TestManagedCollectorAcceptsOnlyPinnedImage(t *testing.T) {
+	path := collectorImage(t)
+	want, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := startCore(t, path, true)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	pid := child.cmd.Process.Pid
+	if _, err := ManagedCollector(pid, 19090, "fixture", want); err != nil {
+		t.Fatal("verified unlinked image rejected")
+	}
+	other, err := os.Stat(collectorImage(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []os.FileInfo{nil, other} {
+		if _, err := ManagedCollector(pid, 19090, "fixture", bad); err == nil {
+			t.Fatal("wrong identity accepted")
+		}
+	}
+	if _, err := LocalCollector(pid, 19090, "fixture"); err == nil {
+		t.Fatal("unverified image accepted")
 	}
 }

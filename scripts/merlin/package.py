@@ -54,10 +54,14 @@ def build(public_file):
     # Include 4 KiB allocation rounding and staging metadata in the gate.
     if sum((len(data) + 4095) // 4096 for data in files.values()) > 1280:
         raise ValueError("exceeds 5 MiB device budget")
+    return archive(files, "routepanel")
+
+
+def archive(files, directory):
     buf = io.BytesIO()
     with tarfile.open(mode="w", fileobj=buf, format=tarfile.USTAR_FORMAT) as tar:
         for name, data in sorted(files.items()):
-            m = tarfile.TarInfo("routepanel/" + name)
+            m = tarfile.TarInfo(directory + "/" + name)
             m.size = len(data)
             m.mode = 0o755 if name.endswith(".sh") or name.startswith("bin/") else 0o644
             tar.addfile(m, io.BytesIO(data))

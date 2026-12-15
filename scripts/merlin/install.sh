@@ -15,8 +15,7 @@ check_firmware firmver 3.0.0.4
 check_firmware buildno 388.10
 check_firmware extendno 2
 [ "$(cat .soft_ver)" = 1.9.67 ] || fail '软件中心版本不匹配。'
-[ "$(dbus get merlinclash_version)" = 1.3.1.A32 ] || fail 'MC2 版本不匹配。'
-[ -x bin/clash ] && [ -r scripts/base.sh ] || fail '缺少运行依赖。'
+[ -r scripts/base.sh ] || fail '缺少运行依赖。'
 @VERIFY@
 (cd /tmp/routepanel && check_payload complete) || fail '安装文件不完整。'
 exec 9<.

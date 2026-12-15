@@ -8,7 +8,7 @@ import (
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
 
-func LocalCollector(string) (func(context.Context) domain.Snapshot, error) {
+func LocalCollector(int, int, string) (func(context.Context) domain.Snapshot, error) {
 	return nil, errDevice
 }
 
@@ -18,4 +18,4 @@ func RemovePage() bool    { return false }
 func PrepareViewer() bool { return false }
 func CheckViewer() bool   { return false }
 
-func Reply(context.Context, string) string { return "rp1.version" }
+func Reply(context.Context, string) string { return "rp1.locked" }

@@ -36,6 +36,12 @@ Go 测试入口为 [架构](../../architecture/boundaries_test.go)、[原型](..
 
 在仓库根运行 `go test -count=1 ./internal/measurement/...`，可同时检查应用层的[延迟对照用例](../../internal/measurement/application/latency.go)（[测试](../../internal/measurement/application/latency_test.go)）与[传输窗口核算测试](../../internal/measurement/application/window_test.go)，以及领域层的[速率换算测试](../../internal/measurement/domain/rate_test.go)。速率算法使用 128 位中间乘积，最终取整到 bit/s。前端再按展示单位格式化。
 
+### 独立运行
+
+- 定向验证使用 `go test -count=1 ./internal/control/adapters/coreconfig ./internal/control/adapters/coreproc ./cmd/routepanel ./internal/telemetry/adapters/merlin ./internal/telemetry/adapters/mihomo ./architecture`。Linux 还要运行 `go test -count=1 ./internal/control/adapters/standalone`。进程身份测试需要 procfs 和非零父 PID，容器内请用 `--init`。
+- 门禁构建不附内核的 ARMv7 包，检查指纹拒绝、清单、文件模式和旧依赖缺席。访问验证包单独在没有第三方插件的目录安装和撤回，另验无关程序未改变。没有下载或写入设备的步骤。
+- 实际转发以[独立包复验](STANDALONE.md#无外网复验)为准。保留归档摘要、内核与程序各自的摘要、收端和逐窗的交叉核对、故障与重启结果。CI 中的替身不代替实际内核测试。
+
 ## 工作顺序
 
 1. 对照唯一基线和该上下文契约。新增功能先写能观察到的行为和反例，修复先复现失败。外部输入在适配器验证，业务不变量由领域保持。

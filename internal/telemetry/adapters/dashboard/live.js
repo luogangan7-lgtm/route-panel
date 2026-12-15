@@ -177,7 +177,7 @@
       if (message==="locked") return lock("读取已锁定","当前版本未开放内核读数。无需重新登录或更换查看凭证。");
       if (message==="login") return lock("需登录","请在华硕后台重新登录，再打开 RoutePanel。");
       if (message==="viewer") return lock("查看凭证未通过",tailnet ? "请核对并重新选择本机的查看凭证。" : "请核对所选凭证及路由器与浏览器的时间。");
-      if (message==="denied") return lock("读取被拒绝",tailnet ? "请确认当前私网账号和内核授权。已停止读取。" : "请检查后台会话和 MC2 控制器授权。不会自动重试。");
+      if (message==="denied") return lock("读取被拒绝",tailnet ? "请确认当前私网账号和内核授权。已停止读取。" : "请检查后台会话和内核读取授权。不会自动重试。");
       const endRead = tailnet ? lock : stop;
       if (message==="version") return endRead("版本不匹配","仅支持已核对的 Mihomo v1.19.35。");
       if (message==="limit") return endRead("读数超限","本次摘要超出设备返回上限。");
@@ -188,7 +188,7 @@
         clearFrame();
         delay = Math.min(delay*2,30000);
         status("badge","读取中断","warn");
-        notice("暂时无法读取内核，将在 "+delay/1000+" 秒后重试。请检查 MC2 运行状态。");
+        notice("暂时无法读取内核，将在 "+delay/1000+" 秒后重试。请检查内核运行状态。");
       } else {
         const line = atob(message), f = JSON.parse(line);
         check(typeof f.bootId==="string" && /^[0-9a-f]{24}$/.test(f.bootId));

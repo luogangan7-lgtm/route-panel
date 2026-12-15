@@ -12,7 +12,7 @@
 
 ## 只读命令
 
-本机 [命令行入口](../../cmd/routepanel/main.go) 只直连同一主机上已授权的 Mihomo v1.19.35。它不监听端口，不连接华硕远程域名，不处理 MC2 管理会话。[华硕访问验证版](#华硕只读插件)关闭内核采样，[网络地图](#华硕网络地图)独立显示设备数据。Figma 原型仍用示例。[实机交付门槛](../../docs/architecture/BASELINE.md#交付门槛)保持不变。
+本机 [命令行入口](../../cmd/routepanel/main.go) 只直连同一主机上已授权的 Mihomo v1.19.35。它不监听端口，不连接华硕远程域名，不处理第三方管理会话。[华硕访问验证版](#华硕只读插件)关闭内核采样，[网络地图](#华硕网络地图)独立显示设备数据。Figma 原型仍用示例。[实机交付门槛](../../docs/architecture/BASELINE.md#交付门槛)保持不变。
 
 ```sh
 go run ./cmd/routepanel --help
@@ -29,11 +29,11 @@ go run ./cmd/routepanel snapshot -port 9090 -samples 2
 
 ### Linux 本机采集
 
-已授权的本机前台进程可执行 `routepanel snapshot -mc2 -active -samples 3` 输出 JSONL，或把 `snapshot` 换为 `dashboard` 生成独立 HTML。不得同时指定 `-port`。此入口没有打进华硕验证包。
+[独立运行版](../../docs/engineering/STANDALONE.md)首选 `routepanel observe -state "$state" -samples 3`。每次观察从受管实例取得 PID、就绪时的执行映像、回环端口和临时授权。采集器不查找进程或读取第三方插件参数。每次观察单独生成匿名标识，JSONL 可回看，`-html` 直接生成独立仪表盘。
 
-调用方须事先核实进程与控制器的对应关系，除上述凭据外，另在环境中提供 `ROUTEPANEL_MC2_PID` 和 `ROUTEPANEL_MC2_ENDPOINT`（IPv4 地址和端口）。目标仅可为 `127.0.0.1` 或本机实际持有且与 `ROUTEPANEL_LAN` 相同的私有地址。程序不查找端口，不读取固件配置。
+已有独立内核的本机管理员也可用 `routepanel snapshot -local -active -port 19090 -samples 3` 或对应的 `dashboard`。该入口要求管理员事先核实名为 `mihomo` 的进程与本机控制器归属，通过环境单独提供 `ROUTEPANEL_CORE_PID` 和 `ROUTEPANEL_MIHOMO_TOKEN`。仅连接 IPv4 回环。旧插件专用入口已移除。
 
-每轮前后核对 [Linux 进程](adapters/merlin/device_linux.go)的 PID、名称、状态和启动时钟值。仅同一次前台采集使用相同的随机启动代号。进程消失或更换时丢弃该轮及历史窗口，返回 `process_changed` 并停采。新进程须另行核实后重新采集。进程检查本身不能证明端口归属。
+[采集器](adapters/merlin/collector_linux.go)每轮前后核对 Linux PID、状态、启动时钟和执行映像。受管实例以就绪时固定的设备号和 inode 判断，独立管理员入口另核对映像文件名。进程消失或更换后停采并丢弃该轮与旧窗口，返回 `process_changed`。省略以往恒为未知的第三方管理状态字段。以上采集入口不进入华硕访问验证包。
 
 ### 读取什么
 
@@ -44,7 +44,7 @@ go run ./cmd/routepanel snapshot -port 9090 -samples 2
 | `/group` 与 `/providers/proxies` | 组类型、报告的成员数、来源及节点数。单一匹配时可关联下一层组或来源内的节点。重名、多次出现、缺失来源或负载均衡保留未知 | 订阅地址、稳定的业务池身份、检测存活率或某条长连接的出口。Compatible 集合不单独计算为订阅 |
 | `/providers/rules` | 内核报告的集合数与条目数之和 | 规则生效顺序、首条命中或隐私保护 |
 | `/traffic` | 首个完整换行样本中的上传、下载字节每秒与累计字节。数值按十进制字符串输出 | 主动带宽实测、订阅扣费量、特定节点或设备流量 |
-| `/connections`（本机 `-active`） | 按连接链与来源链合计活动连接，空闲长连接也计入。仅 `-mc2` 连续采样比较可配对连接的收发量 | 公网 IP、目标、访问人、线路带宽、切换原因和下一次连接 |
+| `/connections`（本机 `-active`） | 按连接链与来源链合计活动连接，空闲长连接也计入。`observe` 或 `-local` 连续采样比较可配对连接的收发量 | 公网 IP、目标、访问人、线路带宽、切换原因和下一次连接 |
 
 普通 `-port` 只连 `127.0.0.1`，正常使用同一条 TCP 连接发送七次 GET。清单超过内容上限后，连接仍可复用就继续读取。若耗尽传输上限，或超限响应导致连接无法复用，只在剩余时间内对同址重新认证一次，单独读取速率。认证被拒则丢弃整轮。
 
@@ -58,7 +58,7 @@ go run ./cmd/routepanel snapshot -port 9090 -samples 2
 
 ### 出口收发
 
-在「连接与来源」查看 `-mc2 -active` 相邻两次采样的 `exitWindow`。每轮复用同一次连接列表。只在内存中为下一帧保留单连接计数、连接 ID 和启动时间的带密钥摘要及匿名出口。单连接记录不写入文件。普通 `-port`、华硕入口和私网响应均不提供此窗口。
+在「连接与来源」查看 `observe` 或 `-local -active` 相邻两次采样的 `exitWindow`。每轮复用同一次连接列表。只在内存中为下一帧保留单连接计数、连接 ID 和启动时间的带密钥摘要及匿名出口。单连接记录不写入文件。普通 `-port`、华硕入口和私网响应均不提供此窗口。
 
 - [读取](adapters/mihomo/exit_counters.go)要求本帧内唯一的 UUID v4、合法启动时间和非负双向计数。[配对](domain/exit_window.go)要求同一连接、启动时间、来源和出口，且两向计数都未回退。缺字段、重用、换出口及新连接仍按本次归属计数，不将历史流量计入窗口。
 - `nodes` 以完整匿名 `nodeId` 对应本帧代理节点。`matched` 是可比连接数，`moving` 是至少一向增加的连接数。上行与下行分别累加字节差，以十进制字符串 `uploadBytes`、`downloadBytes` 输出。无配对时不报零速率。上一帧代理连接中未配对的数量记为 `previousUnmatched`，含已关闭和缺少计数的连接。
@@ -70,14 +70,14 @@ go run ./cmd/routepanel snapshot -port 9090 -samples 2
 ### 不确定性与资源
 
 - `observed` 表示取得该项读数，`unknown` 表示证据不足，`unavailable` 表示采集不可用。空数组和 0 可被明确观察到。缺字段、非预期格式、请求失败或权限拒绝不会补成 0。认证中断时整轮丢弃，停止后续采集。来源与组使用每个客户端随机生成的密钥计算不透明标识，不跨客户端拼接历史。
-- `evidenceAtMs` 是本轮完成时的 Unix 毫秒。超过三个正常周期或时钟倒退，使用方按 `Snapshot.Stale` 视为过期。直接 API 无可信启动代号，省略 `bootId`、差值及切换记录。仅具备可靠代号的输入在连续区间比较累计计数和来源内的选择变化。未请求活动摘要时实际代理出口保持未知。MC2 管理状态、持续转发、互联网可达性和终端隐私不能从速率或连接摘要推算。
+- `evidenceAtMs` 是本轮完成时的 Unix 毫秒。超过三个正常周期或时钟倒退，使用方按 `Snapshot.Stale` 视为过期。直接 API 无可信启动代号，省略 `bootId`、差值及切换记录。仅具备可靠代号的输入在连续区间比较累计计数和来源内的选择变化。未请求活动摘要时实际代理出口保持未知。第三方管理状态、持续转发、互联网可达性和终端隐私不能从速率或连接摘要推算。
 - 每轮普通读取限 4 秒，活动读取三条连接共用 2 秒。响应头限制 16 KiB。版本和流量单行各 1 KiB，配置 64 KiB，组和规则各 256 KiB，节点来源 512 KiB。禁止跨主机、重定向、代理和压缩。只保留白名单字段，丢弃原始名称、地址、配置、连接及错误正文。
 - 每个 [Stream](adapters/polling/stream.go) 限一个受信控制器和授权上下文，订阅者共用两秒一次的采样。缺少控制器或流量读数时，允许重试的轮次结束后至少等待 2 秒，退避至最多 30 秒。只向慢消费者保留最新一帧。最后一个订阅者离开会取消在途采集。不同命令行进程不共享凭据或窗口。
 - [观测用例](application/observe.go) 在内存保留最近一分钟，最多 30 个点。无有效速率的点留空，计数器回退、启动变化、长缺口或失去授权时断开历史。命令行只输出当前帧。
 
 ### 依据与复验
 
-2026-12-14 UTC 对照 [官方 API](https://wiki.metacubex.one/api/) 和 [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35) 的 [认证与流量响应](https://github.com/MetaCubeX/mihomo/blob/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0/hub/route/server.go)、[统计窗口](https://github.com/MetaCubeX/mihomo/blob/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0/tunnel/statistic/manager.go)、[组列表](https://github.com/MetaCubeX/mihomo/blob/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0/hub/route/groups.go)、[提供方](https://github.com/MetaCubeX/mihomo/blob/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0/hub/route/provider.go) 与 [自动优选](https://github.com/MetaCubeX/mihomo/blob/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0/adapter/outboundgroup/urltest.go)。目标内核支持的读取能力不代表 MC2 已经提供可安全接入的入口。
+2026-12-14 UTC 对照 [官方 API](https://wiki.metacubex.one/api/) 和 [Mihomo v1.19.35](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35) 的 [认证与流量响应](https://github.com/MetaCubeX/mihomo/blob/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0/hub/route/server.go)、[统计窗口](https://github.com/MetaCubeX/mihomo/blob/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0/tunnel/statistic/manager.go)、[组列表](https://github.com/MetaCubeX/mihomo/blob/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0/hub/route/groups.go)、[提供方](https://github.com/MetaCubeX/mihomo/blob/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0/hub/route/provider.go) 与 [自动优选](https://github.com/MetaCubeX/mihomo/blob/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0/adapter/outboundgroup/urltest.go)。目标内核支持的读取能力不代表 固件已经提供可安全接入的入口。
 
 在 macOS ARM64 的隔离测试中，只允许本机入站，使用临时配置和两个 inline 代理来源、一个含两条域名的规则集。分别用不同名称和重复名称核对每轮两次输出、未知出口和命令退出后的内核存活。CI 使用 [回环服务](adapters/mihomo/client_test.go) 和 [虚拟时间](adapters/polling/stream_test.go)，不下载内核。华硕上的鉴权、可用接口、CPU、内存和关闭页面后的实际转发均需另验。
 
@@ -120,7 +120,7 @@ printf '%s\n' "$view/RoutePanel.html"
 
 **当前仅发布访问验证包。** 登录华硕 HTTPS 后台，从软件中心打开 RoutePanel。页面应显示「私有采样已关闭」，无需选择凭证。页面没有脚本、表单或后台请求，不能在设备上启用读数。
 
-- **发布边界**　[打包程序](../../scripts/merlin/package.py)固定编译独立的 [ARM 入口](../../cmd/routepanel/trial.go)，仅用于安装锁、暂存目录校验、写盘同步和验证页的创建与清理。不含桌面采样命令或控制器读取入口。[软件中心方法](../../scripts/merlin/routepanel_read.sh)拒绝非法格式，对格式正确的准备或读取请求只返回固定的 `rp1.locked`，不刷新随机码、不查询 MC2 控制参数、不读取缓存。没有端口、自启动、代理写入或对外探测。
+- **发布边界**　[打包程序](../../scripts/merlin/package.py)固定编译独立的 [ARM 入口](../../cmd/routepanel/trial.go)，仅用于安装锁、暂存目录校验、写盘同步和验证页的创建与清理。不含桌面采样命令或控制器读取入口。[软件中心方法](../../scripts/merlin/routepanel_read.sh)拒绝非法格式，对格式正确的准备或读取请求只返回固定的 `rp1.locked`，不刷新随机码、不查询其他插件的控制参数、不读取缓存。没有端口、自启动、代理写入或对外探测。
 - **临时页**　程序在内存的私有目录内生成一份 0600 文件，内容只有版本、时间和 128 位随机码。用同一文件的硬链接在 [内存网页目录](../../docs/references/PRIMARY.md#内核与软件中心)发布 `/user/routepanel-check.asp`，不覆盖已有路径。私有目录为 `/tmp/routepanel-live`，权限 0700。只生成一次，码过期后也不更新，不作为任何读数的授权。重启后不重建。
 - **启用前提**　按[运行形态](../../docs/architecture/BASELINE.md#运行形态)逐请求确认固件服务端校验当前管理会话与来源，状态变更还需防跨站保护。缺少会话、注销或失效、来源不可信时，即使附有有效查看签名也必须在访问私有状态之前拒绝。页面能要求登录、共享随机码、查看签名均不能单独证明调度层已履行该约束。当前缺少证据，私有采样保持关闭。禁止映射控制器、HTTPDB 或传递后台会话材料。
 - **隔离开发**　仓库保留实时页面、查看签名与读取适配器的离线测试。实验代码以连接链和来源清单统计活动代理、直连与未知，页面暂停或隐藏时停止发出请求。样本仅在同一内核进程的两秒内复用。24 KiB 私有帧中为摘要保留 22 KiB，超限时依次省略组、活动明细、来源列表，保留已取得的独立速率。损坏的非空帧等待去重窗口结束。实验页面和采样器均不交付到设备。
@@ -128,7 +128,7 @@ printf '%s\n' "$view/RoutePanel.html"
 
 ### 试装与回退
 
-目标为 RT-AX82U V2、388.10_2、KoolCenter 1.9.67、MC2 1.3.1 ARM32 和 Mihomo v1.19.35。构建只用查看公钥，验证版不接受私钥。已有公钥时省略第一行。创建凭证须有单独许可，使用仓库外新的私有目录。私钥不得进入安装包、版本控制或日志。
+目标为 RT-AX82U V2、388.10_2、KoolCenter 1.9.67。安装程序不检查第三方插件或转发内核。构建只用查看公钥，验证版不接受私钥。已有公钥时省略第一行。创建凭证须有单独许可，使用仓库外新的私有目录。私钥不得进入安装包、版本控制或日志。
 
 后台须显示 `3004.388.10_2`。安装器在发布文件前逐项读取[固件版本字段](../../docs/references/PRIMARY.md#内核与软件中心)，只接受 `firmver=3.0.0.4`、`buildno=388.10`、`extendno=2`。任一字段不符、缺失或读取失败都停止安装。
 
@@ -140,7 +140,7 @@ python3 -B scripts/merlin/package.py "$out/routepanel.tar.gz" "$keys/viewer.pub"
 1. 仅首次安装，拒绝覆盖完整安装。独审和 CI 通过后，核对型号、版本、无并行安装、无同名注册及可用空间至少 13 MiB。保留回退资料，说明影响并取得授权。
 2. 在「软件中心 → 手动安装」上传已核验的原名包。厂商脚本可能清理临时目录及待装压缩包、同步皮肤。厂商卸载器还会清理同名前缀设置和无效启动链接，因此插件在安装和卸载时均检查这两类冲突。提交一次，结果不明先核对安装记录。先运行 ARMv7 程序确认平台，用打开的目录描述符加排他锁，进程结束后系统释放锁。五个文件逐个在同一文件系统的私有目录中完成比对和写盘同步，经硬链接发布并同步目录，先发布卸载脚本。正式路径完整后才生成临时页和注册。新增程序、固定拒绝方法、卸载脚本、图标、静态页面五个持久文件及软件中心注册。
 3. 先核对未登录时不能读取验证页或插件页，再核对登录后临时页格式以及静态页与包内摘要一致。状态码 200 也可能是登录页。只记录是否符合，不留存随机码。两页结果只适用于这两个页面，不能证明软件中心方法的管理会话校验。
-4. 验证失败、资源异常或转发受影响时，关闭页面，经「已安装 → RoutePanel → 卸载」回退。仅删除能以同一文件身份确认归属的临时页，截断或清空也可回收。遇到异物、符号链接或持久文件校验异常时停止并核对。注册清理失败时保留卸载脚本，不报告成功。清理期间先核对仍存在的文件，已清理的文件可以跳过，所有其他文件清理后才移除卸载入口。复查原 MC2 运行状态、管理访问和剩余空间。试装不等于 A05 验收。
+4. 验证失败、资源异常或转发受影响时，关闭页面，经「已安装 → RoutePanel → 卸载」回退。仅删除能以同一文件身份确认归属的临时页，截断或清空也可回收。遇到异物、符号链接或持久文件校验异常时停止并核对。注册清理失败时保留卸载脚本，不报告成功。清理期间先核对仍存在的文件，已清理的文件可以跳过，所有其他文件清理后才移除卸载入口。复查原有转发状态、管理访问和剩余空间。试装不等于 A05 验收。
 
 ### 恢复中断的回退
 
