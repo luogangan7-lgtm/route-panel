@@ -47,10 +47,13 @@ func (m *manager) observe(ctx context.Context, r Request, out io.Writer, watch O
 		return result
 	}
 	p, port, token := m.proc, m.controller, m.token
+	m.observers++
 	m.Unlock()
 	code := watch(ctx, p, port, token, r.Samples, r.HTML, out)
 	m.Lock()
 	defer m.Unlock()
+	m.observers--
+	m.releaseAfterIdle()
 	if code != 0 || m.proc != p || !m.live() {
 		return m.reply("incomplete")
 	}
@@ -200,6 +203,11 @@ func Serve(parent context.Context, dir, work string, source coreproc.Source, res
 			os.Remove(filepath.Join(dir, "pending")) != nil {
 			return errors.Join(errState, m.stop())
 		}
+	}
+	if m.saved.Revision != 0 {
+		m.Lock()
+		m.releaseAfterIdle()
+		m.Unlock()
 	}
 	context.AfterFunc(ctx, func() { l.Close() })
 	var wg sync.WaitGroup
