@@ -101,17 +101,23 @@ func intent(v version) [32]byte {
 
 func mark(dir *os.File, before, after version) error {
 	a, b := intent(before), intent(after)
+	return writePending(dir, append(a[:], b[:]...), false)
+}
+
+func writePending(dir *os.File, data []byte, restoring bool) error {
 	name := filepath.Join(dir.Name(), "pending")
 	f, err := os.OpenFile(name, os.O_EXCL|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
 		return errState
 	}
-	_, err = f.Write(append(a[:], b[:]...))
+	_, err = f.Write(data)
 	if err == nil {
 		err = f.Sync()
 	}
 	if e := f.Close(); e != nil || err != nil || dir.Sync() != nil {
-		os.Remove(name)
+		if !restoring {
+			os.Remove(name)
+		}
 		return errState
 	}
 	return nil
@@ -156,6 +162,24 @@ func SavedStatus(dir string, pin [32]byte) (Reply, error) {
 	return r, nil
 }
 
+// Without the second directory sync a power cut can bring pending back
+// after the caller has already received a successful commit or recovery.
+func clearPending(dir *os.File) error {
+	name := filepath.Join(dir.Name(), "pending")
+	data, err := readPrivate(name, 64)
+	if err != nil || len(data) != 64 {
+		return errState
+	}
+	if err := os.Remove(name); err != nil {
+		return err
+	}
+	if err := dir.Sync(); err != nil {
+		// Keep the same recovery ID visible even if the second sync fails too.
+		return errors.Join(err, writePending(dir, data, true))
+	}
+	return nil
+}
+
 // A failure after rename is ambiguous. Never restart a possibly superseded version.
 func save(name string, v version) (published bool, err error) {
 	data, err := json.Marshal(v)
@@ -184,15 +208,14 @@ func save(name string, v version) (published bool, err error) {
 	if err != nil || before.Revision+1 != v.Revision || !bytes.Equal(before.Current, v.Previous) || mark(dir, before, v) != nil {
 		return false, errState
 	}
-	pending := filepath.Join(dir.Name(), "pending")
 	if os.Rename(f.Name(), name) != nil {
-		if os.Remove(pending) != nil {
+		if clearPending(dir) != nil {
 			return true, errState
 		}
 		return false, errState
 	}
 	got, err := load(name, v.Pin)
-	if dir.Sync() != nil || err != nil || !v.equal(got) || os.Remove(pending) != nil {
+	if dir.Sync() != nil || err != nil || !v.equal(got) || clearPending(dir) != nil {
 		return true, errState
 	}
 	return true, nil

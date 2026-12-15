@@ -37,6 +37,18 @@ def verify_portable(tmp):
     assert b"routepanel serve" in arm and b"routepanel observe" in arm
     assert all(x not in arm.lower() for x in (b"merlinclash", b"routepanel_mc2_", b"routepanel_lan", b"bin/clash"))
     print("Standalone ARM controller, isolated payload and wrong core digest OK", digest(blob))
+    entry = standalone.cold_start(blob)
+    assert digest(blob).encode() in entry and digest(arm).encode() in entry
+    assert b"@PACKAGE@" not in entry and b"@MANAGER@" not in entry
+    assert b"cold-start" in arm and b"cold-start -state" in entry
+    assert standalone.compressed.encode() in arm and standalone.engine.encode() in arm
+    assert b"/releases/download/" + standalone.release.encode() + b"/mihomo-linux-armv7-" in arm
+    subprocess.run(["sh", "-n"], input=entry, check=True)
+    # Count whole 4 KiB blocks for the pair plus the largest input, two
+    # full state files and the intent marker during replacement.
+    blocks = sum((size + 4095) // 4096 for size in (len(blob), len(entry), 256 << 10, 768 << 10, 768 << 10, 64))
+    assert blocks <= 1280, "controller and replacement state exceed 5 MiB"
+    print("Cold entry and 5 MiB reservation OK", digest(entry), blocks * 4096)
 
 
 def verify(tmp):

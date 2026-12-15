@@ -1,9 +1,11 @@
 """Build a private, portable Linux ARMv7 runtime. No installer or network access."""
 import gzip
+import io
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 from package import archive, digest, env, root
@@ -39,11 +41,30 @@ def build(core=None):
     return archive(files, folder)
 
 
+def cold_start(blob):
+    with tarfile.open(mode="r:gz", fileobj=io.BytesIO(blob)) as tar:
+        manager = tar.extractfile(folder + "/bin/routepanel").read()
+    template = Path(__file__).with_name("cold-start.sh").read_text()
+    return template.replace("@PACKAGE@", digest(blob)).replace("@MANAGER@", digest(manager)).encode()
+
+
 if __name__ == "__main__":
     if len(sys.argv) not in (2, 3) or Path(sys.argv[1]).name != folder + ".tar.gz":
-        sys.exit("Pass a new routepanel-linux-armv7.tar.gz path and optionally the pinned upstream gzip")
+        sys.exit("Pass a new routepanel-linux-armv7.tar.gz path and optionally --cold-start or the pinned upstream gzip")
     os.umask(0o077)
-    blob = build(Path(sys.argv[2]) if len(sys.argv) == 3 else None)
-    with open(sys.argv[1], "xb") as out:
+    output = Path(sys.argv[1])
+    cold = sys.argv[2:] == ["--cold-start"]
+    launcher = output.with_name("cold-start.sh")
+    if cold and os.path.lexists(launcher):
+        sys.exit("Use a new directory for the cold-start pair")
+    core = Path(sys.argv[2]) if not cold and len(sys.argv) == 3 else None
+    blob = build(core)
+    with output.open("xb") as out:
         out.write(blob)
-    print(digest(blob), len(blob), "bytes", release, "with-core" if len(sys.argv) == 3 else "controller-only")
+    print(digest(blob), len(blob), "bytes", release, "with-core" if core else "controller-only")
+    if cold:
+        script = cold_start(blob)
+        with launcher.open("xb") as out:
+            out.write(script)
+        launcher.chmod(0o700)
+        print(digest(script), len(script), "bytes", launcher.name)

@@ -113,7 +113,10 @@ func (m *manager) handle(c net.Conn, cancel context.CancelFunc, watch Observe) {
 func controlSocket(dir string) (*net.UnixListener, func(), error) {
 	addr := &net.UnixAddr{Name: filepath.Join(dir, socketName), Net: "unix"}
 	if f, err := os.Lstat(addr.Name); err == nil {
-		if f.Mode() != os.ModeSocket|0600 || f.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		// A crash between bind (umask 077) and chmod can leave a 0700 socket.
+		st := f.Sys().(*syscall.Stat_t)
+		if (f.Mode() != os.ModeSocket|0600 && f.Mode() != os.ModeSocket|0700) ||
+			st.Uid != uint32(os.Geteuid()) || st.Nlink != 1 {
 			return nil, nil, errLocal
 		}
 		// After a crash only reclaim a refused, unchanged private socket.
@@ -123,7 +126,9 @@ func controlSocket(dir string) (*net.UnixListener, func(), error) {
 			return nil, nil, errLocal
 		}
 		again, statErr := os.Lstat(addr.Name)
-		if !errors.Is(err, syscall.ECONNREFUSED) || statErr != nil || !os.SameFile(f, again) || os.Remove(addr.Name) != nil {
+		if !errors.Is(err, syscall.ECONNREFUSED) || statErr != nil || !os.SameFile(f, again) ||
+			again.Mode() != f.Mode() || again.Sys().(*syscall.Stat_t).Uid != st.Uid ||
+			again.Sys().(*syscall.Stat_t).Nlink != 1 || os.Remove(addr.Name) != nil {
 			return nil, nil, errLocal
 		}
 	} else if !os.IsNotExist(err) {
@@ -162,6 +167,10 @@ func sameUser(c *net.UnixConn) bool {
 }
 
 func Serve(parent context.Context, dir, work string, source coreproc.Source, resume string, watch Observe) error {
+	return serve(parent, dir, work, source, resume, watch, nil)
+}
+
+func serve(parent context.Context, dir, work string, source coreproc.Source, resume string, watch Observe, cold *coldRelease) error {
 	lock, err := acquire(dir)
 	if err != nil {
 		return err
@@ -182,6 +191,11 @@ func Serve(parent context.Context, dir, work string, source coreproc.Source, res
 		}
 		defer stage.Close()
 	}
+	if cold != nil {
+		if err := cold.prepare(parent, dir, work, source); err != nil {
+			return err
+		}
+	}
 	if resume != "" && lock.Sync() != nil {
 		return errState
 	}
@@ -200,7 +214,7 @@ func Serve(parent context.Context, dir, work string, source coreproc.Source, res
 		// Startup may take time or fail. Clear only the exact intent we restored.
 		_, id, err := inspect(dir, source.SHA256)
 		if err != nil || id != resume || ctx.Err() != nil || m.saved.Revision != 0 && !m.live() ||
-			os.Remove(filepath.Join(dir, "pending")) != nil {
+			clearPending(lock) != nil {
 			return errors.Join(errState, m.stop())
 		}
 	}

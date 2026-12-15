@@ -102,6 +102,44 @@ func TestExclusiveHome(t *testing.T) {
 	f.Close()
 }
 
+func TestPendingDeletionRequiresDirectorySync(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := [32]byte{4}
+	v := version{Pin: pin, Revision: 1, Current: []byte("first"), LastChange: randomID()}
+	if ok, err := save(filepath.Join(dir, "current"), v); !ok || err != nil {
+		t.Fatal("save", err)
+	}
+	if err := mark(f, version{Pin: pin}, v); err != nil {
+		t.Fatal(err)
+	}
+	before, err := SavedStatus(dir, pin)
+	if err != nil || before.Status != "readback_required" || len(before.RecoveryID) != 64 {
+		t.Fatal("missing recovery fixture")
+	}
+	// The pathname still works after close. Only the directory sync will fail.
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearPending(f); err == nil {
+		t.Fatal("unsynced deletion reported success")
+	}
+	got, err := SavedStatus(dir, pin)
+	if err != nil || got.Status != "readback_required" || got.RecoveryID != before.RecoveryID ||
+		got.Revision != v.Revision || got.LastChange != v.LastChange {
+		t.Fatalf("lost recovery after failed sync: status=%q revision=%d err=%v", got.Status, got.Revision, err)
+	}
+	if _, err := openManager(t.Context(), dir, dir, coreproc.Source{Binary: "/missing", SHA256: pin}, ""); err != errState {
+		t.Fatal("unconfirmed restart")
+	}
+}
+
 func TestPendingReadbackBindsPublishedSide(t *testing.T) {
 	dir := t.TempDir()
 	if os.Chmod(dir, 0700) != nil {

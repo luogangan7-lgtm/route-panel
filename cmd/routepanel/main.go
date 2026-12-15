@@ -39,7 +39,7 @@ func main() {
 func run(ctx context.Context, args []string, token string, out, diagnostic io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
-		case "serve", "status", "preview", "apply", "rollback", "observe", "stop":
+		case "cold-start", "serve", "status", "preview", "apply", "rollback", "observe", "stop":
 			return local(ctx, args, out, diagnostic)
 		}
 	}
