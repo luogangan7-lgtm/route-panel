@@ -178,8 +178,9 @@
       if (message==="login") return lock("需登录","请在华硕后台重新登录，再打开 RoutePanel。");
       if (message==="viewer") return lock("查看凭证未通过",tailnet ? "请核对并重新选择本机的查看凭证。" : "请核对所选凭证及路由器与浏览器的时间。");
       if (message==="denied") return lock("读取被拒绝",tailnet ? "请确认当前私网账号和内核授权。已停止读取。" : "请检查后台会话和 MC2 控制器授权。不会自动重试。");
-      if (message==="version") return stop("版本不匹配","仅支持已核对的 Mihomo v1.19.35。");
-      if (message==="limit") return stop("读数超限","本次摘要超出设备返回上限。");
+      const endRead = tailnet ? lock : stop;
+      if (message==="version") return endRead("版本不匹配","仅支持已核对的 Mihomo v1.19.35。");
+      if (message==="limit") return endRead("读数超限","本次摘要超出设备返回上限。");
       if (message==="busy") {
         status("badge","等待读数");
       } else if (message==="offline") {
@@ -192,7 +193,7 @@
         const line = atob(message), f = JSON.parse(line);
         check(typeof f.bootId==="string" && /^[0-9a-f]{24}$/.test(f.bootId));
         if (!tailnet) check(f.source==="mihomo" && observed(f.controllerVersion)==="v1.19.35");
-        if (stale(f.evidenceAtMs, Date.now())) return stop("读数已过期","请核对路由器与浏览器时间后继续更新。");
+        if (stale(f.evidenceAtMs, Date.now())) return endRead("读数已过期","请核对路由器与浏览器时间后继续更新。");
         // Each signed private read is independent, even if the clock repeats.
         if (tailnet || current?.at!==f.evidenceAtMs || current?.boot!==f.bootId) {
           if (tailnet) {

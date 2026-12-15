@@ -180,6 +180,7 @@ function render() {
   el("choose").hidden = !!handle;
   if (!onRouter) refreshBadge();
   if (panel.open && (panel.dataset.view!=="open" || !el("notice").hidden)) showPanel(panel.dataset.view,true);
+  if (privatePage && !panel.open && !current) body.replaceChildren();
   draw();
 }
 

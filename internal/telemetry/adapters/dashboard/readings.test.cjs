@@ -338,7 +338,8 @@ test("private view signs one read for this origin and stops when either check fa
   const source = ["readings.js","live.js"].map(name=>readFileSync(__dirname+"/"+name,"utf8")).join("\n");
   const origin = "https://router.example.ts.net";
   for (const [phase, code] of [["challenge",403],["sample",403],["sample",401],["sample",302],["challenge",200],
-    ["sample","denied"],["sample","same time"],["sample","invalid same time"]]) {
+    ["sample","denied"],["sample","version"],["sample","limit"],["sample","stale"],
+    ["sample","same time"],["sample","invalid same time"]]) {
     await t.test(phase+" "+code,async()=>{
       const pair = generateKeyPairSync("ed25519");
       const at = Date.now();
@@ -367,9 +368,10 @@ test("private view signs one read for this origin and stops when either check fa
           const text="RoutePanel.tailnet.v1.read\n"+origin+"\n"+nonce;
           if(url!=="/sample" || opts.body.slice(0,64)!==nonce || opts.body.length!==192 ||
              !verify(null,Buffer.from(text),pair.publicKey,proof)) return new Response(null,{status:401});
-          if(stop && code==="denied") return new Response("rp1.denied");
+          if(stop && ["denied","version","limit"].includes(code)) return new Response("rp1."+code);
           const data={bootId:"c".repeat(24),evidenceAtMs:at,activeExits:partialInventory().activeExits.value,
             kernelTraffic:{downloadBytesPerSecond:"125000",uploadBytesPerSecond:"0"}};
+          if(stop && code==="stale") data.evidenceAtMs=at-7000;
           if(stop && code==="invalid same time") delete data.activeExits;
           if(stop && code==="same time") data.activeExits={total:0,direct:0,unresolved:0,nodes:[]};
           return new Response("rp1."+btoa(lines(data)));
@@ -395,7 +397,8 @@ test("private view signs one read for this origin and stops when either check fa
         return;
       }
       assert.equal(context.current,null);
-      assert.equal(label,code===403 || code==="denied"?"读取被拒绝":code===401?"查看凭证未通过":"授权未确认");
+      const labels={403:"读取被拒绝",denied:"读取被拒绝",401:"查看凭证未通过",version:"版本不匹配",limit:"读数超限",stale:"读数已过期"};
+      assert.equal(label,labels[code]??"授权未确认");
       assert.equal(choose.textContent,"选择查看凭证");
       visible();
       await new Promise(setImmediate);
