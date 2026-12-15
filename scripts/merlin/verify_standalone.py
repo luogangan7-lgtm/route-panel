@@ -127,17 +127,21 @@ def local_peers(core, work, procs):
             "sni": "rp-test.invalid", "password": secret, "alpn": ["h3"]}, node, receiver
 
 
-def run(root, work):
+def run(root, work, archive=None):
     binary, core = root / "bin/routepanel", root / "bin/mihomo"
     pin = hashlib.sha256(core.read_bytes()).hexdigest()
     assert pin == "a1b30e5c4c5fb9107e091ce0b236a99ef41b7d7fb8ae9b9cf0dee7cc81624f73"
     print("artifacts", hashlib.sha256(binary.read_bytes()).hexdigest(), pin, flush=True)
-    private_core = work / "mihomo"
-    shutil.copyfile(core, private_core)
-    private_core.chmod(0o500)
+    private_core = work / ("mihomo.gz" if archive else "mihomo")
+    shutil.copyfile(archive or core, private_core)
+    private_core.chmod(0o400 if archive else 0o500)
+    if archive:
+        packed = hashlib.sha256(private_core.read_bytes()).hexdigest()
+        assert packed == "d25c93042cbb908e84b48a02eb048fd134954d275b79fbe60d1da726614c8a68"
+        print("compressed source", packed, flush=True)
     state, profile = work / "state", work / "input.json"
     state.mkdir(mode=0o700)
-    server = [binary, "serve", "-state", state, "-core", private_core, "-sha256", pin]
+    server = [binary, "serve", "-state", state, "-core-gzip" if archive else "-core", private_core, "-sha256", pin]
     cmd = lambda action: [binary, action, "-state", state]
     a, b, direct = Peer(b"A"), Peer(b"B"), Peer(b"D")
     first = json.loads((root / "profile.example.json").read_bytes())
@@ -400,9 +404,9 @@ def run(root, work):
 if __name__ == "__main__":
     # Linux also enumerates dormant tunnel devices in a network-less namespace.
     up = {i for _, i in socket.if_nameindex() if int((Path("/sys/class/net") / i / "flags").read_text(), 0) & 1}
-    if not __debug__ or len(sys.argv) != 2 or up != {"lo"} or len(Path("/proc/net/route").read_text().splitlines()) != 1:
+    if not __debug__ or len(sys.argv) not in (2, 3) or up != {"lo"} or len(Path("/proc/net/route").read_text().splitlines()) != 1:
         raise SystemExit("Run without -O in an isolated Linux container with only loopback")
     assert not Path("/koolshare").exists()
     os.umask(0o077)
     with tempfile.TemporaryDirectory() as tmp:
-        run(Path(sys.argv[1]).resolve(), Path(tmp))
+        run(Path(sys.argv[1]).resolve(), Path(tmp), Path(sys.argv[2]) if len(sys.argv) == 3 else None)

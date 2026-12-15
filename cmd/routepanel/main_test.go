@@ -23,6 +23,21 @@ import (
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
 
+func TestServeRequiresOneCoreSource(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("standalone management is Linux-only")
+	}
+	for _, flags := range [][]string{
+		{}, {"-core-gzip", "relative.gz"}, {"-core", "/core", "-core-gzip", "/core.gz"},
+		{"-core-gzip", "/core.gz", "-core", "/core"}, {"-core-gzip", "", "-core", "/core"},
+	} {
+		args := []string{"serve", "-state", filepath.Join(t.TempDir(), "absent"), "-sha256", strings.Repeat("1", 64)}
+		if code := run(t.Context(), append(args, flags...), "", io.Discard, io.Discard); code != 2 {
+			t.Fatalf("ambiguous or missing core source %v returned %d", flags, code)
+		}
+	}
+}
+
 func TestLocalCollectorRequiresExplicitScope(t *testing.T) {
 	t.Setenv("ROUTEPANEL_CORE_PID", "")
 	for _, args := range [][]string{

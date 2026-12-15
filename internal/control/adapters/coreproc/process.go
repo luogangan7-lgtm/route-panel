@@ -4,11 +4,36 @@ package coreproc
 import (
 	"context"
 	"os"
+	"sync"
 )
 
+// GzipImage holds one verified executable for a local manager. Its zero value
+// loads on first use. Close it when the manager exits.
+type GzipImage struct {
+	mu     sync.Mutex
+	file   *os.File
+	packed [32]byte
+}
+
+func (g *GzipImage) Close() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.file == nil {
+		return nil
+	}
+	err := g.file.Close()
+	g.file = nil
+	return err
+}
+
+type Source struct {
+	Gzip   *GzipImage // When set, Binary names a gzip and SHA256 pins the executable.
+	Binary string
+	SHA256 [32]byte
+}
+
 type Spec struct {
-	Binary         string
-	SHA256         [32]byte
+	Source
 	Dir            string
 	Config         []byte
 	ControllerPort int

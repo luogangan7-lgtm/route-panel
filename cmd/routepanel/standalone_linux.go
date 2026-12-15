@@ -18,7 +18,7 @@ import (
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
 
-const localUsage = `独立运行  routepanel serve -state <私有目录> -core <内核绝对路径> -sha256 <可信摘要> [-work <临时工作目录绝对路径>] [-resume <核对编号>]
+const localUsage = `独立运行  routepanel serve -state <私有目录> (-core <内核绝对路径> | -core-gzip <压缩内核绝对路径>) -sha256 <解压后可信摘要> [-work <临时工作目录绝对路径>] [-resume <核对编号>]
           routepanel preview -state <目录> -profile <私有 JSON 文件>
           routepanel apply -state <目录> -profile <同一文件> -confirm <预览编号>
           routepanel rollback -state <目录> [-confirm <回退预览编号>]
@@ -37,11 +37,23 @@ func local(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 	f := flag.NewFlagSet(action, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	dir := f.String("state", "", "")
-	var core, pin, path, resume, work string
+	var source coreproc.Source
+	var pin, path, resume, work string
 	r := standalone.Request{Action: action}
 	switch action {
 	case "serve":
-		f.StringVar(&core, "core", "", "")
+		for _, name := range []string{"core", "core-gzip"} {
+			f.Func(name, "", func(v string) error {
+				if source.Binary != "" || !filepath.IsAbs(v) {
+					return flag.ErrHelp
+				}
+				source.Binary = v
+				if name == "core-gzip" {
+					source.Gzip = new(coreproc.GzipImage)
+				}
+				return nil
+			})
+		}
 		f.StringVar(&resume, "resume", "", "")
 		f.Func("work", "", func(v string) error {
 			if !filepath.IsAbs(v) {
@@ -67,7 +79,7 @@ func local(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 	parsed := f.Parse(args[1:])
 	digest, err := hex.DecodeString(pin)
 	if parsed != nil || f.NArg() != 0 || *dir == "" ||
-		action == "serve" && !filepath.IsAbs(core) ||
+		action == "serve" && source.Binary == "" ||
 		(action == "serve" || pin != "") && (err != nil || len(digest) != 32 || [32]byte(digest) == [32]byte{}) ||
 		(action == "preview" || action == "apply") && path == "" ||
 		action == "apply" && r.Confirm == "" ||
@@ -80,7 +92,11 @@ func local(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 		return 2
 	}
 	if action == "serve" {
-		if standalone.Serve(ctx, home, work, core, [32]byte(digest), resume, observeChild) != nil {
+		source.SHA256 = [32]byte(digest)
+		if source.Gzip != nil {
+			defer source.Gzip.Close()
+		}
+		if standalone.Serve(ctx, home, work, source, resume, observeChild) != nil {
 			fmt.Fprintln(diagnostic, "独立运行失败，请核对私有目录、占用情况、内核与已保存配置。")
 			return 1
 		}
