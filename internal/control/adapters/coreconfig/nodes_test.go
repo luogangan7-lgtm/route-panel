@@ -1,6 +1,7 @@
 package coreconfig
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"reflect"
 	"strconv"
@@ -60,6 +61,44 @@ func TestProtocolMappings(t *testing.T) {
 				t.Fatal("same input changed output")
 			}
 		})
+	}
+}
+
+func TestVLESSRealityVision(t *testing.T) {
+	key := base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("x", 32)))
+	node := func() map[string]any {
+		return map[string]any{
+			"name": "sample", "type": "vless", "server": "192.0.2.17", "port": 443, "uuid": testUUID,
+			"sni": "cert.example", "flow": "xtls-rprx-vision",
+			"reality": map[string]any{"publicKey": key, "shortId": "01ab"},
+		}
+	}
+	c := compileFixture(t, nodeProfile(t, node()))
+	out := c["proxy-providers"].(map[string]any)["src:home"].(map[string]any)["payload"].([]any)[0].(map[string]any)
+	if out["flow"] != "xtls-rprx-vision" || out["client-fingerprint"] != "chrome" || out["servername"] != "cert.example" ||
+		out["tls"] != true || out["skip-cert-verify"] != false || out["network"] != "tcp" ||
+		!reflect.DeepEqual(out["reality-opts"], map[string]any{"public-key": key, "short-id": "01ab"}) {
+		t.Fatal("VLESS Reality Vision fields lost or changed")
+	}
+	for _, field := range []string{"sni", "flow", "reality"} {
+		n := node()
+		delete(n, field)
+		rejected(t, []byte(nodeProfile(t, n)), token)
+	}
+	for field, wrong := range map[string]any{"type": "vmess", "network": "ws", "flow": "unknown", "tls": false, "alpn": []string{"http/1.1"}, "reality": true, "skip-cert-verify": true} {
+		n := node()
+		n[field] = wrong
+		rejected(t, []byte(nodeProfile(t, n)), token)
+	}
+	for _, bad := range []map[string]any{
+		{"publicKey": key}, {"shortId": "01"}, {"publicKey": key + "=", "shortId": "01"},
+		{"publicKey": strings.Repeat("A", 43), "shortId": "01"}, {"publicKey": "private-sentinel", "shortId": "01"},
+		{"publicKey": key, "shortId": "a"}, {"publicKey": key, "shortId": 0}, {"publicKey": key, "shortId": "gg"},
+		{"publicKey": key, "shortId": strings.Repeat("12", 9)}, {"publicKey": key, "shortId": "ab", "privateKey": "private-sentinel"},
+	} {
+		n := node()
+		n["reality"] = bad
+		rejected(t, []byte(nodeProfile(t, n)), token)
 	}
 }
 

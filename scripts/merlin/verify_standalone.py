@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
 
 class Echo(socketserver.StreamRequestHandler):
@@ -70,7 +71,32 @@ def transfer(sock):
     print("verified loopback echo, chunk lengths", [len(chunk) for chunk in chunks], flush=True)
 
 
-def hy2_peer(core, work, procs):
+def vision_peer(key, cert, procs):
+    # Test-only TLS origin. The listener, origin and client all use loopback.
+    origin = subprocess.Popen(["openssl", "s_server", "-quiet", "-www", "-tls1_3", "-alpn", "h2",
+                               "-accept", "127.0.0.1:19444", "-cert", cert, "-key", key],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    procs.append(origin)
+    private = subprocess.check_output(["openssl", "genpkey", "-algorithm", "X25519", "-outform", "DER"], timeout=5)
+    public = subprocess.check_output(["openssl", "pkey", "-inform", "DER", "-pubout", "-outform", "DER"],
+                                     input=private, timeout=5)
+    assert len(private) == 48 and len(public) == 44
+
+    def raw(value):
+        return base64.urlsafe_b64encode(value[-32:]).decode().rstrip("=")
+
+    uid, sid = str(uuid.uuid4()), secrets.token_hex(8)
+    node = {"name": "sample", "type": "vless", "server": "127.0.0.1", "port": 19445,
+            "sni": "rp-test.invalid", "flow": "xtls-rprx-vision", "uuid": uid,
+            "reality": {"publicKey": raw(public), "shortId": sid}}
+    listener = {"name": "vision", "type": "vless", "listen": "127.0.0.1", "port": node["port"],
+                "users": [{"username": "test", "uuid": uid, "flow": node["flow"]}],
+                "reality-config": {"dest": "127.0.0.1:19444", "private-key": raw(private),
+                                   "short-id": [sid], "server-names": [node["sni"]]}}
+    return listener, node, origin
+
+
+def local_peers(core, work, procs):
     # The test trust root exists only in an empty, disposable container mount.
     certs = Path("/etc/ssl/certs")
     assert any(row.split()[1:3] == [str(certs), "tmpfs"] for row in Path("/proc/mounts").read_text().splitlines())
@@ -84,7 +110,8 @@ def hy2_peer(core, work, procs):
     secret = secrets.token_hex(24)
     listener = {"name": "receiver", "type": "hysteria2", "listen": "127.0.0.1", "port": 19443,
                 "users": {"test": secret}, "certificate": str(cert), "private-key": str(key), "alpn": ["h3"]}
-    cfg = {"log-level": "silent", "listeners": [listener], "rules": ["IP-CIDR,127.0.0.1/32,DIRECT,no-resolve", "MATCH,REJECT"]}
+    vision, node, origin = vision_peer(key, cert, procs)
+    cfg = {"log-level": "silent", "listeners": [listener, vision], "rules": ["IP-CIDR,127.0.0.1/32,DIRECT,no-resolve", "MATCH,REJECT"]}
     conf = work / "receiver.json"
     conf.write_text(json.dumps(cfg))
     receiver = subprocess.Popen([core, "-d", work, "-f", conf], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -93,8 +120,11 @@ def hy2_peer(core, work, procs):
     while "0100007F:4BF3" not in Path("/proc/net/udp").read_text():
         assert time.monotonic() < limit and receiver.poll() is None, "Hysteria2 listener unavailable"
         time.sleep(.02)
+    while not all(f"0100007F:{port:04X} " in Path("/proc/net/tcp").read_text() for port in (19444, 19445)):
+        assert time.monotonic() < limit and receiver.poll() is None and origin.poll() is None, "local TLS listeners unavailable"
+        time.sleep(.02)
     return {"name": "sample", "type": "hysteria2", "server": "127.0.0.1", "port": 19443,
-            "sni": "rp-test.invalid", "password": secret, "alpn": ["h3"]}
+            "sni": "rp-test.invalid", "password": secret, "alpn": ["h3"]}, node, receiver
 
 
 def run(root, work):
@@ -269,7 +299,7 @@ def run(root, work):
         stop(manager)
         assert (a.hits, b.hits, direct.hits) == (3, 2, 1)
         print("independent forwarding A/B/direct hits 3/2/1, saved restart B, rollback A")
-        hy2 = hy2_peer(core, work, procs)
+        hy2, vision, receiver = local_peers(core, work, procs)
         manager = start()
         encrypted = copy.deepcopy(first)
         encrypted["sources"][0]["nodes"] = [hy2]
@@ -329,6 +359,34 @@ def run(root, work):
         assert (a.hits, b.hits, direct.hits) == (4, 3, 2)
         stop(manager)
         print("PASS joint pool B then A, unmatched loopback rejected, A/B/direct hits 4/3/2")
+        manager = start()
+        encrypted["sources"][0]["nodes"] = [vision]
+        put(encrypted)
+        proof = call("preview", "preview")["preview"]
+        assert not proof["allowsDirect"]
+        confirmed = call("apply", "applied", proof["confirm"], 8)
+        check_child(confirmed)
+        assert call("status", "ok", rev=8)["lastChange"] == proof["confirm"]
+        with tunnel(b"D", f"127.0.0.1:{direct.server_address[1]}") as s:
+            transfer(s)
+            frame = subprocess.check_output(cmd("observe"), timeout=20)
+            for value in (vision["uuid"], vision["sni"], *vision["reality"].values()):
+                assert value.encode() not in frame
+            stats = json.loads(frame)["activeExits"]["value"]
+            assert stats["total"] == 1 and not stats["unresolved"] and not stats["direct"]
+            assert len(stats["nodes"]) == 1 and stats["nodes"][0]["providerId"]
+        assert (a.hits, b.hits, direct.hits) == (4, 3, 3)
+        vision["reality"]["shortId"] = "bad"
+        put(encrypted)
+        assert call("preview", "invalid_profile", rev=8)["pid"] == confirmed["pid"]
+        # An unavailable peer must not let the same destination through directly.
+        receiver.terminate()
+        receiver.wait(timeout=10)
+        rejected()
+        assert (a.hits, b.hits, direct.hits) == (4, 3, 3)
+        assert call("status", "ok", rev=8)["pid"] == confirmed["pid"]
+        print("PASS VLESS Reality Vision, attributed 1, invalid change retained PID, receiver offline no direct fallback")
+        stop(manager)
     finally:
         for p in reversed(procs):
             if p.poll() is None:
