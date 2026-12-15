@@ -104,13 +104,14 @@ UTF-8 JSON 单对象，含空白的整个文件最多 262144 字节。键区分�
 | `socks5`、`http` | 无 | `username` 与 `password` 成对出现，各 1 到 255 字节。HTTP 用户名禁冒号。本地明文测试节点 |
 | `hysteria2` | `password` | QUIC TLS，允许下述 `tls`、`sni`、`alpn` |
 | `tuic` | `uuid`、`password` | TUIC v5 UUID 和密码认证，QUIC TLS，允许 `tls`、`sni`、`alpn` |
-| `vless` | `uuid` | TCP + TLS，允许 `tls`、`sni`、`alpn` 和 `network`。`network` 省略或取 `"tcp"` |
-| `vmess` | `uuid` | 同 VLESS 的传输与 TLS 字段，另支持 `cipher` 和 `alterId`。`cipher` 默认 `"auto"`，可取 `"aes-128-gcm"` 或 `"chacha20-poly1305"`。`alterId` 省略或为整数 0 |
+| `vless` | `uuid` | TCP + TLS，允许 `tls`、`sni`、`alpn` 和 `network`。`network` 省略或取 `"tcp"`。另支持下述 REALITY 与 Vision 组合 |
+| `vmess` | `uuid` | 同普通 VLESS 的传输与 TLS 字段，另支持 `cipher` 和 `alterId`。`cipher` 默认 `"auto"`，可取 `"aes-128-gcm"` 或 `"chacha20-poly1305"`。`alterId` 省略或为整数 0 |
 
 - `uuid` 是 8-4-4-4-12 的十六进制字符串，拒绝全零。Hysteria2 和 TUIC 的密码为 1 到 1024 个 UTF-8 字节。所有凭据拒绝控制字符，保留合法的空格、引号和逗号。
-- 四种加密协议始终验证服务端证书。`tls` 省略或为布尔值 `true`。`sni` 可选，值为证书对应的 ASCII 域名。Hysteria2/TUIC 输出 `sni`，VLESS/VMess 输出 `servername`。省略时沿用内核对服务地址的验证。
+- 加密协议不允许跳过验证。`tls` 省略或为布尔值 `true`。普通 TLS 下 `sni` 可选，值为证书对应的 ASCII 域名。Hysteria2/TUIC 输出 `sni`，VLESS/VMess 输出 `servername`。省略时沿用内核对服务地址的验证。
 - `alpn` 可选。QUIC 仅接受 `["h3"]`。TCP 可列 `"h2"` 和 `"http/1.1"` 中的一到两个不同值，按序输出。省略时使用内核协议默认值。
-- 以上为每种协议的完整字段集合。WS、gRPC、REALITY、Vision、TUIC v4、证书跳验、自定义 CA 文件、订阅 URL、外部脚本和任意内核字段均会被拒绝。
+- VLESS 的 REALITY 组合要求同时指定 `sni`、`flow`（固定为 `"xtls-rprx-vision"`）和 `reality`。后者仅含 `publicKey` 与 `shortId`。公钥为 32 字节非全零值的无填充 Base64URL 编码。短 ID 为 0 至 16 个十六进制字符，长度为偶数，空值也须显式写成 `""`。此组合固定用 TCP 和内核的 `chrome` 客户端指纹，不接受自定义 `alpn`、私钥或其他扩展。残缺配置在预览时被拒绝。节点显示名不参与判断。
+- 以上为每种协议的完整字段集合。WS、gRPC、TUIC v4、证书跳验、自定义 CA 文件、订阅 URL、外部脚本和任意内核字段均会被拒绝。
 
 同名节点按来源区分，池为静态顺序选择，默认从所列来源的首个节点开始。调整顺序需重新预览和确认。暂不自动下载订阅、探测优选或更新远程规则。
 
@@ -126,4 +127,4 @@ docker run --rm --init --pull=never --network none --read-only --cap-drop ALL \
   python:3.13-slim timeout 350s python3 -u -B /lab.py /bundle
 ```
 
-核对同名来源 A、B 与直连的接收次数、出口窗口与实际字节、联合池顺序、未命中时的拒绝、丢失回执后的版本核对、重复确认、候选内核变化、端口占用、重启和回退。Hysteria2 使用容器内生成的证书与本地接收端。上述核对不测量运营商网络、真实订阅、光猫、终端或设备掉电恢复。
+核对同名来源 A、B 与直连的接收次数、出口窗口与实际字节、联合池顺序、未命中时的拒绝、丢失回执后的版本核对、重复确认、候选内核变化、端口占用、重启和回退。Hysteria2 和 VLESS REALITY Vision 使用容器内生成的测试材料与回环接收端。另核对错误输入不替换当前实例，接收端停止后不转为直连。上述核对不测量运营商网络、真实订阅、光猫、终端或设备掉电恢复。

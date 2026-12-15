@@ -1,6 +1,8 @@
 package coreconfig
 
 import (
+	"encoding/base64"
+	"encoding/hex"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -39,6 +41,28 @@ func validName(s string) bool {
 
 func credential(s string, max int) bool {
 	return s != "" && len(s) <= max && strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
+// The supported Reality profile is a single combination. Missing pieces must
+// never turn it into an ordinary TLS connection.
+func realityOptions(n object) (object, bool) {
+	r, _ := n["reality"].(object)
+	if !r.only("publicKey", "shortId") || n.text("flow") != "xtls-rprx-vision" || n.text("sni") == "" || n["alpn"] != nil {
+		return nil, false
+	}
+	public := r.text("publicKey")
+	key, err := base64.RawURLEncoding.Strict().DecodeString(public)
+	if err != nil || len(public) != 43 || len(key) != 32 || [32]byte(key) == [32]byte{} {
+		return nil, false
+	}
+	id, ok := r["shortId"].(string)
+	if !ok || len(id) > 16 {
+		return nil, false
+	}
+	if _, err := hex.DecodeString(id); err != nil {
+		return nil, false
+	}
+	return object{"public-key": public, "short-id": id}, true
 }
 
 func compileNode(n object, source string, mixed, controller int) (object, bool) {
@@ -119,6 +143,14 @@ func compileNode(n object, source string, mixed, controller int) (object, bool) 
 			return nil, false
 		}
 		out["network"], out["tls"] = "tcp", true
+		if kind == "vless" && (n["flow"] != nil || n["reality"] != nil) {
+			opts, ok := realityOptions(n)
+			if !ok {
+				return nil, false
+			}
+			allowed = append(allowed, "flow", "reality")
+			out["flow"], out["reality-opts"], out["client-fingerprint"] = n["flow"], opts, "chrome"
+		}
 		if kind == "vmess" {
 			allowed = append(allowed, "cipher", "alterId")
 			cipher := "auto"
