@@ -55,11 +55,13 @@ func readPrivate(name string, limit int64) ([]byte, error) {
 	if st.Uid != uint32(os.Geteuid()) || st.Nlink != 1 {
 		return nil, errState
 	}
-	b, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || int64(len(b)) != fi.Size() {
+	// One spare byte distinguishes the advertised length from a growing file.
+	b := make([]byte, fi.Size()+1)
+	n, err := io.ReadFull(f, b)
+	if err != io.ErrUnexpectedEOF || int64(n) != fi.Size() {
 		return nil, errState
 	}
-	return b, nil
+	return b[:n], nil
 }
 
 type version struct {

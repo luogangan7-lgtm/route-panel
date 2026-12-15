@@ -8,8 +8,10 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/coreproc"
@@ -291,6 +293,53 @@ func TestControlSocketReclaimsOnlyStaleEntry(t *testing.T) {
 	if b, err := os.ReadFile(path); err != nil || string(b) != "other" {
 		t.Fatal("replacement removed")
 	}
+}
+
+func TestReclaimOnlyAfterLastObserver(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := &manager{dir: t.TempDir(), ctx: t.Context(), proc: &coreproc.Process{}}
+		forced := func() uint32 {
+			var stats runtime.MemStats
+			runtime.ReadMemStats(&stats)
+			return stats.NumForcedGC
+		}
+		release := make(chan struct{})
+		done := make(chan Reply, 1)
+		watch := func(ctx context.Context, _ *coreproc.Process, _ int, _ string, n int, _ bool, _ io.Writer) int {
+			if n == 30 {
+				<-release
+			}
+			return 0
+		}
+		before := forced()
+		go func() { done <- m.observe(t.Context(), Request{Samples: 30}, io.Discard, watch) }()
+		synctest.Wait()
+		if m.observe(t.Context(), Request{Samples: 1}, io.Discard, watch).Status != "observed" {
+			t.Error("second reader failed")
+		}
+		time.Sleep(10 * time.Second)
+		if forced() != before {
+			t.Error("released memory while still sampling")
+		}
+		close(release)
+		if (<-done).Status != "observed" {
+			t.Fatal("first reader failed")
+		}
+		for range 4 {
+			time.Sleep(2 * time.Second)
+			if m.run(Request{Action: "status"}).Status != "ok" {
+				t.Fatal("readback failed")
+			}
+		}
+		if forced() != before {
+			t.Fatal("forced a collection during a burst")
+		}
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		if forced() != before+1 {
+			t.Fatal("expected one release after the last reader went idle")
+		}
+	})
 }
 
 func TestObserverDisconnect(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -75,6 +76,8 @@ type manager struct {
 	mixed, controller int
 	closed            bool
 	failure           error
+	observers         int
+	idle              *time.Timer
 }
 
 func randomID() string {
@@ -240,9 +243,32 @@ func (m *manager) halt() Reply {
 	return Reply{Status: "readback_required"}
 }
 
+// Called under the manager lock. Coalesce a burst into a single release
+// after the last reader, never a collection per frame.
+func (m *manager) releaseAfterIdle() {
+	if m.idle != nil {
+		m.idle.Stop()
+		m.idle = nil
+	}
+	if m.closed || m.ctx.Err() != nil || m.observers != 0 {
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(5*time.Second, func() {
+		m.Lock()
+		defer m.Unlock()
+		if m.idle == timer && m.ctx.Err() == nil && !m.closed && m.observers == 0 {
+			m.idle = nil
+			debug.FreeOSMemory()
+		}
+	})
+	m.idle = timer
+}
+
 func (m *manager) run(r Request) Reply {
 	m.Lock()
 	defer m.Unlock()
+	defer m.releaseAfterIdle()
 	if m.closed || m.ctx.Err() != nil {
 		return m.reply("unavailable")
 	}
