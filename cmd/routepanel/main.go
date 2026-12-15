@@ -24,7 +24,8 @@ const usage = `用法  routepanel snapshot -port <本机控制器端口> [-sampl
       routepanel snapshot|dashboard -mc2 -active [-samples 1..30]
 -port 只读取 127.0.0.1。-mc2 仅用于已授权的 Linux 本机前台采集，须指定内核进程与本机地址。
 认证通过 ROUTEPANEL_MIHOMO_TOKEN 环境变量提供。每轮请新建一个私有文件。
--active 只统计内核当前连接的实际节点、来源与数量，不发起外部探测。
+-active 统计内核当前连接的节点、来源与数量，不发起外部探测。
+-mc2 连续采样可比较同一出口持续连接的收发，首帧没有差值。
 dashboard 向标准输出写入独立 HTML。无参数时在浏览器打开采样文件，-asus 从标准输入读取脱敏的华硕观测摘要。`
 
 func main() {

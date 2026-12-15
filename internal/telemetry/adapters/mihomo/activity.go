@@ -4,11 +4,16 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
 
-type connection struct{ Chains, ProviderChains chain }
+type connection struct {
+	Chains, ProviderChains  chain
+	ID                      trackerUUID
+	Start, Upload, Download json.RawMessage
+}
 type chain []string
 
 func (c *chain) UnmarshalJSON(b []byte) error {
@@ -32,26 +37,31 @@ func (c *chain) UnmarshalJSON(b []byte) error {
 type connectionList struct {
 	present bool
 	rows    []connection
+	at      time.Time
 }
 
 func (l *connectionList) UnmarshalJSON(b []byte) error {
 	// 1.19.35 encodes an empty list as null. A missing field is not evidence of zero.
 	l.present = true
-	return json.Unmarshal(b, &l.rows)
+	if err := json.Unmarshal(b, &l.rows); err != nil {
+		return err
+	}
+	l.at = time.Now()
+	return nil
 }
 
-func (x *exchange) connections() ([]connection, string) {
+func (x *exchange) connections() (connectionList, string) {
 	var r struct{ Connections connectionList }
 	if why := x.get("/connections", true, 1<<20, &r); why != "" {
-		return nil, why
+		return connectionList{}, why
 	}
 	if !r.Connections.present {
-		return nil, "invalid"
+		return connectionList{}, "invalid"
 	}
 	if len(r.Connections.rows) > 4096 {
-		return nil, "too_large"
+		return connectionList{}, "too_large"
 	}
-	return r.Connections.rows, ""
+	return r.Connections, ""
 }
 
 type pathKey struct{ source, node string }
@@ -91,10 +101,19 @@ func members(data proxyReply) map[pathKey]member {
 	return out
 }
 
-func (c *Client) countExits(rows []connection, providers proxyReply) domain.Activity {
+func (c *Client) countExits(rows []connection, providers proxyReply, sample *counterSample) domain.Activity {
 	result := domain.Activity{Total: len(rows), Nodes: []domain.ActiveNode{}}
 	inventory := members(providers)
-	counts := map[pathKey]int{}
+	nodes := map[pathKey]domain.ActiveNode{}
+	var occurrences map[trackerUUID]int
+	if sample != nil {
+		occurrences = make(map[trackerUUID]int)
+		for _, r := range rows {
+			if r.ID != "" {
+				occurrences[r.ID]++
+			}
+		}
+	}
 	for _, r := range rows {
 		if len(r.Chains) == 0 || len(r.Chains) != len(r.ProviderChains) || r.Chains[0] == "" {
 			result.Unresolved++
@@ -110,15 +129,25 @@ func (c *Client) countExits(rows []connection, providers proxyReply) domain.Acti
 		case "Direct":
 			result.Direct++
 		default:
-			counts[k]++
+			node := nodes[k]
+			if node.Connections == 0 {
+				if k.source != "" {
+					node.ProviderID = c.id("provider", k.source)
+				}
+				node.NodeID = c.id("node", node.ProviderID, k.node)
+				node.Index = inventory[k].index
+			}
+			node.Connections++
+			nodes[k] = node
+			if occurrences[r.ID] == 1 {
+				if counter, ok := c.counter(r, node); ok {
+					sample.records = append(sample.records, counter)
+				}
+			}
 		}
 	}
-	for k, n := range counts {
-		var owner string
-		if k.source != "" {
-			owner = c.id("provider", k.source)
-		}
-		result.Nodes = append(result.Nodes, domain.ActiveNode{ProviderID: owner, NodeID: c.id("node", owner, k.node), Index: inventory[k].index, Connections: n})
+	for _, node := range nodes {
+		result.Nodes = append(result.Nodes, node)
 	}
 	slices.SortFunc(result.Nodes, func(a, b domain.ActiveNode) int {
 		if a.Connections != b.Connections {

@@ -38,7 +38,7 @@ if (privatePage) {
   document.querySelector('nav [data-open="checks"]').hidden = true;
   el("events").parentElement.style.gridColumn = "1 / -1";
 }
-const original = onRouter ? null : raw?.samples ? deviceView(raw) : raw ? kernelView(raw, raw.window.map(p => point(p.at, p.traffic))) : null;
+const original = onRouter ? null : raw?.samples ? deviceView(raw) : raw ? kernelView(raw, raw.window.map(p => point(p.at, p.traffic)), true) : null;
 let current = original, handle = null, timer, generation = 0;
 const empty = {points: [], last: {down:null, up:null}};
 
@@ -107,7 +107,14 @@ function showActivity(v) {
       privatePage ? "只统计当前连接，含暂时没有流量的长连接。" : "只统计当前连接，不使用策略组的预选结果。","内核");
   }
   for (const n of nodes.slice(0,3)) {
-    eventRow(v.at,n.source+"　/　"+n.name,n.count+" 条连接　·　编号 "+n.code,"已观测");
+    const t = n.transfer;
+    let label = "已观测";
+    if (a.exitWindow) {
+      if (!t) label = "无法比较";
+      else if (t.moving) label = "有收发";
+      else label = t.matched === n.count ? "未见收发" : "部分可比";
+    }
+    eventRow(a.exitWindow?.readAtMs ?? v.at,n.source+"　/　"+n.name,n.count+" 条连接　·　编号 "+n.code,label);
   }
 }
 
@@ -308,19 +315,42 @@ function inspectDevice(r) {
     note("状态来自 MC2 页面。持续转发、节点选择与实际出口需要单独验证。");
   }
 }
+function inspectTransfers(a) {
+  const w = a.exitWindow, list = node("dl",null,"transfers");
+  body.append(node("h3",`出口收发 · ${w.elapsedMs / 1000} 秒`),list);
+  for (const n of a.nodes) {
+    const t = n.transfer, row = node("div"), title = node("dt",null,"spread");
+    title.append(node("strong",n.source+" / "+n.name),node("small","编号 "+n.code));
+    row.append(title,node("dd",`当前 ${n.count} 条 · ` + (t ? `可比 ${t.matched} 条 · 有收发 ${t.moving} 条` : "无法比较")));
+    if (t) {
+      const rates = node("dd",null,"spread");
+      rates.append(node("span","下载均速 "+displayRate(t.down)+" Mbps"),node("span","上传均速 "+displayRate(t.up)+" Mbps"));
+      row.append(rates);
+    }
+    list.append(row);
+  }
+  const partial = w.previousUnmatched || a.unresolved || w.matched < a.proxy;
+  note((partial && w.matched ? "仅覆盖部分连接。" : "") +
+    (w.previousUnmatched ? `上一帧有 ${w.previousUnmatched} 条代理连接未配对。` : "") +
+    (w.matched ? "均速只统计两帧都能确认的代理连接，不能推算线路带宽。" : "两帧间没有可比较的代理连接。"));
+}
 function inspectKernel(v) {
   const exit = ["活动出口",exitTitle(v.active)];
   detail(privatePage ? [exit] : [["内核",v.version ?? "不可用"],["模式",v.mode ?? "未知"],exit,["公网 IP","未探测"]]);
   if (v.active) {
     const a=v.active;
-    body.append(node("h3","节点与连接数"));
-    detail([...a.nodes.map(n=>[n.source+" / "+n.name, n.count+" 条 · "+n.code]),
+    if (a.exitWindow) inspectTransfers(a);
+    body.append(node("h3",a.exitWindow ? "连接汇总" : "节点与连接数"));
+    const rows = a.exitWindow ? [] : a.nodes.map(n=>[n.source+" / "+n.name, n.count+" 条 · "+n.code]);
+    detail([...rows,
       ["直连",a.direct+" 条"],["来源未知",a.unresolved+" 条"],["活动连接",a.total+" 条"]]);
     if (a.unresolvedReasons) {
-      const {incompleteChain, unmatchedInventory} = a.unresolvedReasons;
-      note(`未知连接中，连接链信息不完整 ${incompleteChain} 条，来源清单无法唯一匹配 ${unmatchedInventory} 条。`);
+      const {incompleteChain, unmatchedInventory, uncovered} = a.unresolvedReasons;
+      note(`未知连接中，连接链信息不完整 ${incompleteChain} 条，来源清单无法唯一匹配 ${unmatchedInventory} 条` +
+        (uncovered ? `，采样未覆盖 ${uncovered} 条。` : "。"));
     }
-    note("取自 "+local(v.at,true)+" 的活动连接，含空闲长连接。节点序号按对应来源中的配置顺序排列。短编号仅用于本次采集。");
+    const when = a.exitWindow ? "连接列表读取于 "+local(a.exitWindow.readAtMs,true)+"，内核速率单独取样。" : "取自 "+local(v.at,true)+" 的活动连接。";
+    note(when+"连接数含空闲长连接。节点序号按对应来源中的配置顺序排列。短编号仅用于本次采集。");
     note("配置内节点由当前配置直接定义，无法据此判断原始订阅。");
   }
   if (privatePage) return;

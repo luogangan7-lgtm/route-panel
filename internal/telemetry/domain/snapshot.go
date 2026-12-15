@@ -27,6 +27,7 @@ type Snapshot struct {
 	Rules         Reading[RuleStats]  `json:"ruleProviders"`
 	Traffic       Reading[Traffic]    `json:"kernelTraffic"`
 	Active        *Reading[Activity]  `json:"activeExits,omitempty"`
+	ExitWindow    *ExitWindow         `json:"exitWindow,omitempty"`
 	Collector     *Usage              `json:"collector,omitempty"`
 	MC2           State               `json:"mc2Management"`
 	Forwarding    State               `json:"forwarding"`

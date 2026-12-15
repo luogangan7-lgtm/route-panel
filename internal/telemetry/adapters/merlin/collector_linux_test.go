@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
@@ -46,6 +47,7 @@ func TestLocalCollectorPinnedLifetime(t *testing.T) {
 		}
 	}()
 	var calls atomic.Int32
+	var reading atomic.Int32
 	var terminate atomic.Bool
 	gone := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -61,12 +63,25 @@ func TestLocalCollectorPinnedLifetime(t *testing.T) {
 			fmt.Fprint(w, `{"meta":true,"version":"1.19.35"}`)
 		case "/traffic":
 			fmt.Fprintln(w, `{"up":1,"down":2,"upTotal":3,"downTotal":4}`)
+		case "/providers/proxies":
+			fmt.Fprint(w, `{"providers":{"p":{"name":"p","type":"Proxy","vehicleType":"HTTP","proxies":[{"name":"n","provider-name":"p","type":"Http"}]}}}`)
 		case "/connections":
 			if terminate.Load() {
 				stop()
 				close(gone)
 			}
-			fmt.Fprint(w, `{"connections":null}`)
+			switch n := reading.Load(); n {
+			case 0:
+				fmt.Fprint(w, `{"connections":null}`)
+			case 3:
+				fmt.Fprint(w, `{}`)
+			case 5:
+				w.WriteHeader(http.StatusUnauthorized)
+			default:
+				// Keep back-to-back test reads in distinct millisecond windows.
+				time.Sleep(3 * time.Millisecond)
+				fmt.Fprintf(w, `{"connections":[{"id":"00000000-7777-4444-8aaa-000000000001","start":"2026-01-02T03:04:05Z","chains":["n"],"providerChains":["p"],"download":%d,"upload":10}]}`, n*120)
+			}
 		default:
 			fmt.Fprint(w, `{"mode":"rule","providers":{},"proxies":[]}`)
 		}
@@ -94,6 +109,38 @@ func TestLocalCollectorPinnedLifetime(t *testing.T) {
 		read(t.Context()).BootID != first.BootID {
 		t.Fatal("same process readings unavailable")
 	}
+	for n := int32(1); n <= 7; n++ {
+		reading.Store(n)
+		frame := read(t.Context())
+		if n == 5 {
+			if frame.Controller.Reason != "denied" || frame.Active != nil || frame.ExitWindow != nil || frame.Traffic.Value != nil {
+				t.Fatal("denied read kept a private measurement")
+			}
+			continue
+		}
+		if frame.Traffic.Value == nil || frame.Traffic.Value.DownloadBPS != 2 || frame.BootID != first.BootID {
+			t.Fatalf("read %d lost independent telemetry", n)
+		}
+		window := frame.ExitWindow
+		if n == 2 || n == 7 {
+			if window == nil || len(window.Nodes) != 1 || window.ElapsedMS < 1 || window.PreviousUnmatched != 0 {
+				t.Fatalf("read %d missing comparable connection: %+v", n, window)
+			}
+			if window.ReadAtMS <= 0 || window.ReadAtMS > frame.AtMS {
+				t.Fatalf("missing connection list timestamp on read %d", n)
+			}
+			want := domain.NodeTransfer{NodeID: frame.Active.Value.Nodes[0].NodeID, Matched: 1, Moving: 1, Download: 120}
+			if window.Nodes[0] != want {
+				t.Fatalf("wrong node or bytes on read %d: %+v", n, window.Nodes)
+			}
+		} else if n == 1 {
+			if window != nil && len(window.Nodes) != 0 {
+				t.Fatal("new connection credited with its lifetime counters")
+			}
+		} else if window != nil {
+			t.Fatalf("read %d crossed a gap or denial", n)
+		}
+	}
 	terminate.Store(true)
 	lost := read(t.Context())
 	select {
@@ -104,7 +151,7 @@ func TestLocalCollectorPinnedLifetime(t *testing.T) {
 	before := calls.Load()
 	for _, s := range []domain.Snapshot{lost, read(t.Context())} {
 		if s.Controller.Reason != "process_changed" || s.BootID != "" || s.Active != nil || s.Traffic.Value != nil ||
-			s.Collector != nil || s.Providers.Value != nil || s.EffectiveExit != domain.Unknown || s.AtMS == 0 || calls.Load() != before {
+			s.Collector != nil || s.ExitWindow != nil || s.Providers.Value != nil || s.EffectiveExit != domain.Unknown || s.AtMS == 0 || calls.Load() != before {
 			t.Fatal("reused a stale core")
 		}
 	}

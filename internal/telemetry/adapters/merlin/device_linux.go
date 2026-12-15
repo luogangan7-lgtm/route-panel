@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -93,13 +94,38 @@ func localClient(token string, seed [32]byte) (*mihomo.Client, error) {
 	return mihomo.NewDevice(os.Getenv("ROUTEPANEL_MC2_ENDPOINT"), os.Getenv("ROUTEPANEL_LAN"), token, seed)
 }
 
-func observe(ctx context.Context, client *mihomo.Client) domain.Snapshot {
-	frame := client.ReadActive(ctx)
+func withUsage(frame domain.Snapshot) domain.Snapshot {
 	var u syscall.Rusage
 	if frame.Controller.State == domain.Observed && syscall.Getrusage(syscall.RUSAGE_SELF, &u) == nil && u.Maxrss > 0 {
 		frame.Collector = &domain.Usage{PeakRSSKiB: int64(u.Maxrss), CPUUs: (u.Utime.Nano() + u.Stime.Nano()) / 1000}
 	}
 	return frame
+}
+
+type exitHistory struct {
+	frame    domain.Snapshot
+	at       time.Time
+	counters []domain.ConnectionCounter
+	proxies  int
+}
+
+func (h *exitHistory) update(s *domain.Snapshot, rows []domain.ConnectionCounter, at time.Time) {
+	if s.BootID == "" || s.Active == nil || s.Active.State != domain.Observed || at.IsZero() || at.UnixMilli() > s.AtMS {
+		*h = exitHistory{}
+		return
+	}
+	// #71: use the interval between connection reads, not the slower of three lanes.
+	if !s.StartsWindow(h.frame) && at.UnixMilli() > h.at.UnixMilli() {
+		s.ExitWindow = domain.CompareExits(h.counters, rows, h.proxies, at.Sub(h.at).Milliseconds())
+		if s.ExitWindow != nil {
+			s.ExitWindow.ReadAtMS = at.UnixMilli()
+		}
+	}
+	a := s.Active.Value
+	*h = exitHistory{
+		frame: domain.Snapshot{Source: s.Source, AtMS: s.AtMS, BootID: s.BootID, Controller: s.Controller, Traffic: s.Traffic},
+		at:    at, counters: rows, proxies: a.Total - a.Direct - a.Unresolved,
+	}
 }
 
 // LocalCollector runs in an administrator's foreground process only. It never
@@ -117,18 +143,29 @@ func LocalCollector(token string) (func(context.Context) domain.Snapshot, error)
 		return nil, err
 	}
 	boot := bootLabel(seed)
+	var mu sync.Mutex
+	var previous exitHistory
 	return func(ctx context.Context) domain.Snapshot {
+		mu.Lock()
+		defer mu.Unlock()
 		if before, err := coreInstance(pid); err != nil || before != start {
+			previous = exitHistory{}
 			return mihomo.ProcessChanged()
 		}
-		s := observe(ctx, client)
+		s, rows, at := client.ReadActiveCounters(ctx)
 		if after, err := coreInstance(pid); err != nil || after != start {
+			previous = exitHistory{}
 			return mihomo.ProcessChanged()
 		}
 		if s.Controller.State == domain.Observed {
 			s.BootID = boot
 		}
-		return s
+		if ctx.Err() != nil {
+			previous = exitHistory{}
+		} else {
+			previous.update(&s, rows, at)
+		}
+		return withUsage(s)
 	}, nil
 }
 
@@ -152,7 +189,7 @@ func Reply(ctx context.Context, token string) string {
 		if err != nil {
 			return domain.Snapshot{}, errDevice
 		}
-		return observe(ctx, client), nil
+		return withUsage(client.ReadActive(ctx)), nil
 	})
 	if errors.Is(err, ErrBusy) {
 		return "rp1.busy"

@@ -58,7 +58,7 @@ func empty(reason string) domain.Snapshot {
 }
 
 func (c *Client) Read(parent context.Context) (s domain.Snapshot) {
-	return c.read(parent, false)
+	return c.read(parent, false, nil)
 }
 
 func ProcessChanged() domain.Snapshot {
@@ -69,10 +69,17 @@ func ProcessChanged() domain.Snapshot {
 
 // ReadActive is opt-in. An ordinary snapshot never requests connection metadata.
 func (c *Client) ReadActive(parent context.Context) domain.Snapshot {
-	return c.read(parent, true)
+	return c.read(parent, true, nil)
 }
 
-func (c *Client) read(parent context.Context, active bool) (s domain.Snapshot) {
+// ReadActiveCounters returns per-connection evidence for the caller's in-memory window.
+func (c *Client) ReadActiveCounters(ctx context.Context) (domain.Snapshot, []domain.ConnectionCounter, time.Time) {
+	var sample counterSample
+	s := c.read(ctx, true, &sample)
+	return s, sample.records, sample.at
+}
+
+func (c *Client) read(parent context.Context, active bool, sample *counterSample) (s domain.Snapshot) {
 	budget := 4 * time.Second
 	if active {
 		budget = 2 * time.Second
@@ -122,14 +129,14 @@ func (c *Client) read(parent context.Context, active bool) (s domain.Snapshot) {
 			})
 		}
 		var rate domain.Reading[domain.Traffic]
-		var rows []connection
+		var list connectionList
 		var connectionErr string
 		start(func(lane *exchange) string {
 			rate = lane.traffic()
 			return rate.Reason
 		})
 		start(func(lane *exchange) string {
-			rows, connectionErr = lane.connections()
+			list, connectionErr = lane.connections()
 			return connectionErr
 		})
 		var providers proxyReply
@@ -147,7 +154,10 @@ func (c *Client) read(parent context.Context, active bool) (s domain.Snapshot) {
 		s.Traffic = rate
 		a := missing[domain.Activity](connectionErr)
 		if connectionErr == "" {
-			a = domain.Known(c.countExits(rows, providers))
+			a = domain.Known(c.countExits(list.rows, providers, sample))
+			if sample != nil {
+				sample.at = list.at
+			}
 			if len(a.Value.Nodes) > 0 {
 				s.EffectiveExit = domain.Observed
 			}

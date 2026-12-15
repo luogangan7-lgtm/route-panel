@@ -99,35 +99,62 @@ const groupKinds = new Map([
 ]);
 const modes = new Map([["rule", "规则模式"], ["global", "全局模式"], ["direct", "直连模式"]]);
 
-function activeView(a, sourceNumber) {
+function exitWindowView(w, byID, at) {
+  const readAtMs = integer(w?.readAtMs), elapsedMs = integer(w.elapsedMs), previousUnmatched = integer(w.previousUnmatched);
+  check(readAtMs > 0 && readAtMs <= at && elapsedMs > 0 && elapsedMs <= 6000);
+  let matchedTotal = 0;
+  check(Array.isArray(w.nodes) && w.nodes.length <= byID.size);
+  for (const item of w.nodes) {
+    const node = byID.get(item?.nodeId);
+    check(node && !node.transfer);
+    const matched = integer(item.matched), moving = integer(item.moving);
+    check(matched > 0 && matched <= node.count && moving <= matched);
+    matchedTotal += matched;
+    const up = counter(item.uploadBytes), down = counter(item.downloadBytes);
+    check(moving ? Number(up) + Number(down) >= moving : up === "0" && down === "0");
+    node.transfer = {matched, moving, up:Number(up) / (125 * elapsedMs), down:Number(down) / (125 * elapsedMs)};
+  }
+  check(previousUnmatched + matchedTotal <= 4096);
+  return {readAtMs, elapsedMs, previousUnmatched, matched:matchedTotal};
+}
+
+function activeView(a, sourceNumber, localFrame) {
   if (a == null) return a;
   const total = integer(a.total), direct = integer(a.direct), unresolved = integer(a.unresolved);
   check(total <= 4096 && Array.isArray(a.nodes) && a.nodes.length <= total);
-  const seen = new Set();
+  const byID = new Map();
   let proxy = 0;
   const nodes = a.nodes.map(n => {
     const index = integer(n.index), count = integer(n.connections);
     check(index > 0 && index <= 65536 && count > 0 && count <= total);
-    check(typeof n.nodeId === "string" && /^[a-f0-9]{24}$/.test(n.nodeId) && !seen.has(n.nodeId));
-    seen.add(n.nodeId);
+    check(typeof n.nodeId === "string" && /^[a-f0-9]{24}$/.test(n.nodeId) && !byID.has(n.nodeId));
     const source = n.providerId === undefined ? "配置内节点" : "来源 " + sourceNumber(n.providerId,index);
     proxy += count;
-    return {name: "节点 " + String(index).padStart(2,"0"), source, count, code:n.nodeId.slice(0,8)};
+    const node = {name: "节点 " + String(index).padStart(2,"0"), source, count, code:n.nodeId.slice(0,8)};
+    byID.set(n.nodeId, node);
+    return node;
   });
   check(total === proxy + direct + unresolved);
   const view = {total, proxy, direct, unresolved, nodes};
   const reasons = a.unresolvedReasons;
   if (reasons !== undefined) {
     const incompleteChain = integer(reasons?.incompleteChain), unmatchedInventory = integer(reasons?.unmatchedInventory);
-    check(unresolved > 0 && incompleteChain + unmatchedInventory === unresolved);
+    const uncovered = localFrame && reasons.uncovered !== undefined ? integer(reasons.uncovered) : undefined;
+    check(unresolved > 0 && incompleteChain + unmatchedInventory + (uncovered ?? 0) === unresolved);
     view.unresolvedReasons = {incompleteChain, unmatchedInventory};
+    if (uncovered !== undefined) view.unresolvedReasons.uncovered = uncovered;
   }
+  if (localFrame?.exitWindow !== undefined) view.exitWindow = exitWindowView(localFrame.exitWindow, byID, localFrame.evidenceAtMs);
   return view;
 }
 
-function kernelView(f, points) {
+function kernelView(f, points, localInput = false) {
   const at = f.evidenceAtMs;
   const version = observed(f.controllerVersion);
+  if (localInput && f.exitWindow !== undefined) {
+    check(f.source === "mihomo" && version === "v1.19.35" && f.activeExits?.state === "observed");
+    check(typeof f.bootId === "string" && /^[a-f0-9]{24}$/.test(f.bootId));
+  }
   if (!version) return {at, points: [], last: {at, down: null, up: null}, version: null};
   check(version === "v1.19.35");
   const mode = observed(f.mode), rules = observed(f.ruleProviders);
@@ -141,7 +168,7 @@ function kernelView(f, points) {
       const i = sourceIDs.get(id);
       check(i && providers[i - 1] !== null && index <= providers[i - 1]);
       return i;
-    }),
+    }, localInput ? f : undefined),
     rules: rules === null ? null : {sets: integer(rules.sets), entries: counter(rules.reportedEntries)},
     providers,
     groups: groups?.map(g => {
@@ -163,7 +190,7 @@ function kernelView(f, points) {
 
 const sampleLimitError = new Error("每个文件最多 30 行。请为下一轮采样新建文件并重新选择。");
 
-function parseSamples(text) {
+function parseSamples(text, localInput = false) {
   const records = text.endsWith("\n") ? text.slice(0, -1) : text;
   const lines = records.split("\n", 31);
   if (lines.length > 30) throw sampleLimitError;
@@ -186,7 +213,7 @@ function parseSamples(text) {
     ))) points.length = 0;
     while (points.length && at - points[0].at >= 60000) points.shift();
     if (version) points.push(p);
-    view = kernelView(f, points);
+    view = kernelView(f, points, localInput);
     boot = f.bootId;
   }
   return view;
@@ -198,7 +225,7 @@ async function readLocal(file, following) {
   // The CLI terminates every complete sample with LF. A writer can still be appending.
   if (following && !text.endsWith("\n")) text = text.slice(0, text.lastIndexOf("\n") + 1);
   if (!text && following) return null;
-  return parseSamples(text);
+  return parseSamples(text, true);
 }
 
 if (typeof module !== "undefined") module.exports = {parseSamples, displayRate, amount, stale, readLocal, mapSample};

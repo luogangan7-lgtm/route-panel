@@ -195,6 +195,11 @@ dialog h2 { font-size: var(--type-title); }
 #panelBody dl > div { display: flex; justify-content: space-between; gap: var(--space-md); padding-block: var(--space-md); }
 #panelBody dd { text-align: end; overflow-wrap: anywhere; font-weight: 550; }
 #panelBody dl > div + div { border-top: 1px solid var(--line); }
+#panelBody .transfers > div { flex-direction: column; gap: var(--space-xs); }
+#panelBody .transfers .spread { flex-wrap: wrap; row-gap: var(--space-xs); }
+#panelBody .transfers dd { text-align: start; }
+#panelBody .transfers dd:not(.spread) { color: var(--sub); font-size: var(--type-small); font-weight: 400; }
+#panelBody .transfers strong { color: var(--ink); }
 #panelBody h3 { font-size: var(--type-emph); margin-bottom: var(--space-sm); }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: right; padding: var(--space-sm) 0; border-bottom: 1px solid var(--line); }
