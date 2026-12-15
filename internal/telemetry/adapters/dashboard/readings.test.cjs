@@ -779,7 +779,7 @@ test("a local restart keeps current counts but never presents transfers from the
   const f = exitFrame();
   const first = {...f, evidenceAtMs:10000, exitWindow:undefined};
   const gap = {...first, evidenceAtMs:12000, kernelTraffic:missing};
-  const end = {...f, evidenceAtMs:14000, exitWindow:{...f.exitWindow, readAtMs:13900, elapsedMs:2000}};
+  const end = {...f, evidenceAtMs:14000, exitWindow:{...f.exitWindow, readAtMs:13900, elapsedMs:2000, previousUnmatched:6}};
   end.kernelTraffic = got({...first.kernelTraffic.value, downloadTotalBytes:"99"});
   const read = (...records) => parseSamples(lines(...records), true);
   const next = {...end, evidenceAtMs:16000, exitWindow:{...end.exitWindow, readAtMs:15900}};
@@ -795,6 +795,40 @@ test("a local restart keeps current counts but never presents transfers from the
   assert.equal(read(end).active.exitWindow.readAtMs, 13900);
   assert.equal(read(gap, end).active.nodes[0].transfer.moving, 3);
   assert.throws(() => read(first, gap, {...end, exitWindow:{...end.exitWindow, elapsedMs:0}}));
+});
+
+test("local transfers must agree with the preceding visible sample, even when proxy totals agree", async () => {
+  const first = exitFrame();
+  const last = {...first, evidenceAtMs:13000, delta:{fromMs:11000},
+    exitWindow:{...first.exitWindow, previousUnmatched:6, readAtMs:12900, elapsedMs:2000}};
+  const middle = {...first, evidenceAtMs:11000, exitWindow:undefined};
+  const [a, b] = first.activeExits.value.nodes;
+  const split = {...middle, activeExits:got({...first.activeExits.value,
+    nodes:[{...a, connections:11}, {...b, connections:7}]})};
+  // Both IDs have the same displayed prefix. Only one has enough connections.
+  for (const following of [false, true]) {
+    const read = (...frames) => readLocal(new Blob([lines(...frames) + "\n"]), following);
+    for (const [before, current] of [
+      [first, last],
+      [split, {...last, delta:undefined}],
+      [middle, {...last, exitWindow:{...last.exitWindow, previousUnmatched:3}}],
+      [first, {...last, delta:undefined, exitWindow:{...last.exitWindow, readAtMs:first.exitWindow.readAtMs}}],
+      [middle, {...last, activeExits:got({...last.activeExits.value, nodes:[{...a, providerId:undefined}, b]})}]
+    ]) {
+      const v = await read(before, current);
+      assert.equal(v.points.length, 2);
+      assert.equal(v.active.proxy, 18);
+      assert.equal(v.active.exitWindow, undefined);
+      assert.equal(v.active.readAtMs, current.exitWindow.readAtMs);
+      assert.equal(v.last.exits, v.active);
+      assert.ok(v.active.nodes.every(n => !n.transfer));
+    }
+    for (const seq of [[first, middle, last], [last], [middle, {...last, delta:undefined}]]) {
+      const v = await read(...seq);
+      assert.equal(v.active.nodes[0].transfer.matched, 12);
+      assert.ok(!JSON.stringify(v).includes(a.nodeId));
+    }
+  }
 });
 
 test("only totals still inside the local 60 second window can invalidate history", () => {
