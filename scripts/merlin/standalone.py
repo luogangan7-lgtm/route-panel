@@ -31,7 +31,9 @@ def build(core=None):
         files["bin/mihomo"] = image
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(tmp) / "routepanel"
+        # Leave room for the previous kit, but keep inlining on the JSON sampling path.
         subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-mod=readonly",
+                        "-gcflags=all=-l", "-gcflags=encoding/json=", "-tags=nethttpomithttp2",
                         "-ldflags=-s -w", "-o", binary, "./cmd/routepanel"],
                        cwd=root, env={**env, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7"}, check=True)
         files["bin/routepanel"] = binary.read_bytes()
