@@ -44,7 +44,7 @@ func TestBaselineInventory(t *testing.T) {
 }
 
 func TestRejectPartialOrMixedBaseline(t *testing.T) {
-	for _, test := range []string{"unapproved", "different-pin", "missing-file", "missing-entry", "duplicate", "substitution", "swapped", "blank", "oversize", "extra", "replacement", "bad-line", "oversize-list", "path"} {
+	for _, test := range []string{"unapproved", "different-pin", "missing-file", "missing-entry", "duplicate", "substitution", "last-byte", "swapped", "blank", "oversize", "extra", "replacement", "bad-line", "oversize-list", "path"} {
 		t.Run(test, func(t *testing.T) {
 			sums, files := fixture()
 			const name = "mihomo-private.mrs"
@@ -59,6 +59,9 @@ func TestRejectPartialOrMixedBaseline(t *testing.T) {
 				sums = append(sums, []byte(line)...)
 			case "substitution":
 				files[name] = []byte("version-2")
+			case "last-byte":
+				last := files["mihomo-cn-ip.mrs"]
+				last[len(last)-1]++
 			case "swapped":
 				files[name], files["mihomo-ai.mrs"] = files["mihomo-ai.mrs"], files[name]
 			case "blank", "oversize":
