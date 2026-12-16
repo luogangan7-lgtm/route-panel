@@ -3,6 +3,7 @@ package coreconfig
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -69,6 +70,73 @@ func TestCompileIsolationAndRules(t *testing.T) {
 	if !reflect.DeepEqual(c["rules"], wantRules) {
 		t.Error("ordered rules, no-resolve or final explicit target changed")
 	}
+}
+
+func TestLargePoolsShareSources(t *testing.T) {
+	var profile object
+	if err := json.Unmarshal([]byte(fixture), &profile); err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range profile["sources"].([]any)[:2] {
+		source := src.(map[string]any)
+		node := source["nodes"].([]any)[0].(map[string]any)
+		nodes := make([]object, 128)
+		for i := range nodes {
+			nodes[i] = object{"name": fmt.Sprintf("%080d", i), "type": node["type"], "server": node["server"], "port": node["port"]}
+		}
+		source["nodes"] = nodes
+	}
+	pools := []object{{"id": "default", "sources": []string{"away", "home"}}}
+	for i := 1; i < 16; i++ {
+		pools = append(pools, object{"id": fmt.Sprintf("pool%d", i), "sources": []string{"home", "away"}})
+	}
+	profile["fallback"] = "default"
+	for _, tc := range []struct {
+		pools, want int
+		escaped     bool
+	}{{1, 1, false}, {10, 10, false}, {11, 15, false}, {3, 7, true}} {
+		profile["pools"] = pools[:tc.pools]
+		raw, err := json.Marshal(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.escaped {
+			raw = bytes.ReplaceAll(raw, bytes.Repeat([]byte("0"), 77), bytes.Repeat([]byte("&"), 77))
+		}
+		got := compileFixture(t, string(raw))["proxy-groups"].([]any)
+		if len(got) != tc.want {
+			t.Errorf("%d pools produced %d groups, want %d", tc.pools, len(got), tc.want)
+		}
+	}
+	profile["pools"] = pools
+	raw, err := json.Marshal(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := compileFixture(t, string(raw))
+	groups := c["proxy-groups"].([]any)
+	if len(groups) != len(pools)+4 {
+		t.Fatalf("got %d groups, want 16 pools and two levels for each selected source", len(groups))
+	}
+	for i, name := range []string{"away", "home"} {
+		leaf := map[string]any{"name": "pool:src:" + name, "type": "select", "hidden": true, "use": []any{"src:" + name}}
+		ref := map[string]any{"name": "ref:src:" + name, "type": "select", "hidden": true, "proxies": []any{"pool:src:" + name}}
+		if !reflect.DeepEqual(groups[2*i], leaf) || !reflect.DeepEqual(groups[2*i+1], ref) {
+			t.Fatalf("wrong source at %d", i)
+		}
+		payload := c["proxy-providers"].(map[string]any)["src:"+name].(map[string]any)["payload"].([]any)
+		if len(payload) != 128 || payload[0].(map[string]any)["name"] != "node:"+name+":"+strings.Repeat("0", 80) {
+			t.Fatal("source lost nodes or changed node identity")
+		}
+	}
+	for i, pool := range pools {
+		names := pool["sources"].([]string)
+		want := map[string]any{"name": pool["id"], "type": "select", "proxies": []any{"ref:src:" + names[0], "ref:src:" + names[1]}}
+		if !reflect.DeepEqual(groups[i+4], want) {
+			t.Fatalf("pool %d changed membership or order", i)
+		}
+	}
+	rejected(t, bytes.Replace(raw, []byte(`"fallback":"default"`), []byte(`"fallback":"pool:src:home"`), 1), token)
 }
 
 func TestNoRules(t *testing.T) {
