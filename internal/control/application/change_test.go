@@ -106,29 +106,45 @@ func TestConfirmBindsPreviewAndRechecksPermission(t *testing.T) {
 			t.Fatalf("changed confirmation %v", err)
 		}
 	}
-	for i, drop := range []func(*Observation){
-		func(o *Observation) { o.Permit.Exclusive = false }, func(o *Observation) { o.Permit.Durable = false },
-		func(o *Observation) { o.Permit.Readback = false }, func(o *Observation) { o.Permit.Recoverable = false },
-		func(o *Observation) { o.Permit.NowMs = 100 }, func(o *Observation) { o.Permit.NowMs = 0 },
-		func(o *Observation) { o.Permit.Bound.Scope++ }, func(o *Observation) { o.Permit.Bound.Preview[1]++ },
-		func(o *Observation) { o.Device++ }, func(o *Observation) { o.Saved.Revision++ },
-		func(o *Observation) { o.Active[1]++ }, func(o *Observation) { o.Saved.Fingerprint[1]++ },
+	for _, tc := range []struct {
+		name   string
+		want   error
+		change func(*Observation)
+	}{
+		{"exclusive", ErrReadOnly, func(o *Observation) { o.Permit.Exclusive = false }},
+		{"durable", ErrReadOnly, func(o *Observation) { o.Permit.Durable = false }},
+		{"readback", ErrReadOnly, func(o *Observation) { o.Permit.Readback = false }},
+		{"recoverable", ErrReadOnly, func(o *Observation) { o.Permit.Recoverable = false }},
+		{"at-expiry", ErrReadOnly, func(o *Observation) { o.Permit.NowMs = o.Permit.Bound.ExpiresMs }},
+		{"expired", ErrReadOnly, func(o *Observation) { o.Permit.NowMs = o.Permit.Bound.ExpiresMs + 1 }},
+		{"missing-clock", ErrReadOnly, func(o *Observation) { o.Permit.NowMs = 0 }},
+		{"scope", ErrReadOnly, func(o *Observation) { o.Permit.Bound.Scope++ }},
+		{"preview", ErrReadOnly, func(o *Observation) { o.Permit.Bound.Preview[1]++ }},
+		{"device", ErrReadOnly, func(o *Observation) { o.Device++ }},
+		{"saved-revision", ErrConflict, func(o *Observation) { o.Saved.Revision++ }},
+		{"active-fingerprint", ErrConflict, func(o *Observation) { o.Active[1]++ }},
+		{"saved-fingerprint", ErrConflict, func(o *Observation) { o.Saved.Fingerprint[1]++ }},
 	} {
-		ctl, l, d, c := example()
-		p := ctl.PlanChange(c)
-		orig := d.v
-		drop(&d.v)
-		denied := ctl.PlanChange(c)
-		if denied.CanApply() {
-			t.Fatalf("unsafe preview %d", i)
-		}
-		if _, err := ctl.ApplyOnce(p, c); err == nil {
-			t.Fatalf("drift %d", i)
-		}
-		d.v = orig
-		if _, err := ctl.ApplyOnce(denied, c); err == nil || d.applies != 0 || len(l.records) != 0 {
-			t.Fatalf("read-only plan %d should require new preview", i)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			ctl, l, d, c := example()
+			p := ctl.PlanChange(c)
+			if !p.CanApply() {
+				t.Fatal("expected preview")
+			}
+			orig := d.v
+			tc.change(&d.v)
+			denied := ctl.PlanChange(c)
+			if denied.CanApply() {
+				t.Fatal("unsafe preview")
+			}
+			if _, err := ctl.ApplyOnce(p, c); !errors.Is(err, tc.want) || d.applies != 0 || len(l.records) != 0 {
+				t.Fatalf("got %v, want %v without writes, applies=%d records=%d", err, tc.want, d.applies, len(l.records))
+			}
+			d.v = orig
+			if _, err := ctl.ApplyOnce(denied, c); !errors.Is(err, ErrReadOnly) || d.applies != 0 || len(l.records) != 0 {
+				t.Fatalf("read-only plan should require new preview, got %v", err)
+			}
+		})
 	}
 }
 
