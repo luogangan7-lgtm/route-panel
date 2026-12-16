@@ -78,6 +78,15 @@ func compileNode(n object, source string, mixed, controller int) (object, bool) 
 	}
 	out := object{"name": "node:" + source + ":" + name, "type": kind, "server": server, "port": p}
 	base := []string{"name", "type", "server", "port"}
+	if kind == "ss" {
+		cipher, pass := n.text("cipher"), n.text("password")
+		if !n.only(append(base, "cipher", "password")...) || !credential(pass, 1024) ||
+			!slices.Contains([]string{"aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305"}, cipher) {
+			return nil, false
+		}
+		out["cipher"], out["password"] = cipher, pass
+		return out, true
+	}
 	if kind == "http" || kind == "socks5" {
 		if !loopback || !n.only(append(base, "username", "password")...) {
 			return nil, false
@@ -133,6 +142,12 @@ func compileNode(n object, source string, mixed, controller int) (object, bool) 
 		out["alpn"] = alpn
 	}
 	switch kind {
+	case "trojan":
+		allowed = append(allowed, "password", "network")
+		if v, given := n["network"]; given && v != "tcp" {
+			return nil, false
+		}
+		out["network"] = "tcp"
 	case "hysteria2":
 		allowed = append(allowed, "password")
 	case "tuic":
@@ -171,14 +186,14 @@ func compileNode(n object, source string, mixed, controller int) (object, bool) 
 	if !n.only(allowed...) {
 		return nil, false
 	}
-	if kind == "hysteria2" || kind == "tuic" {
+	if kind == "hysteria2" || kind == "tuic" || kind == "trojan" {
 		pass := n.text("password")
 		if !credential(pass, 1024) {
 			return nil, false
 		}
 		out["password"] = pass
 	}
-	if kind != "hysteria2" {
+	if kind != "hysteria2" && kind != "trojan" {
 		id := n.text("uuid")
 		if !uuidPattern.MatchString(id) || id == "00000000-0000-0000-0000-000000000000" {
 			return nil, false
