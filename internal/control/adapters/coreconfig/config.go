@@ -263,6 +263,7 @@ func shareLargePools(groups []object, providers object) []object {
 	// Reserve 1 KiB per selector (including GLOBAL) for metadata and the current choice.
 	remaining := (256 << 10) - (len(groups)+1)*1024
 	sizes := make(map[string]int, len(providers))
+	seen := make(map[string]bool, len(providers))
 	repeated := false
 	for _, g := range groups {
 		if g.text("type") != "select" {
@@ -273,15 +274,15 @@ func shareLargePools(groups []object, providers object) []object {
 			continue
 		}
 		for _, src := range use {
-			if sizes[src] == 0 {
+			if !seen[src] {
+				seen[src] = true
 				payload, payloadOK := providers[src].(object)["payload"].([]object)
-				if !payloadOK {
-					continue
-				}
-				for _, node := range payload {
-					name := node.text("name")
-					escaped := strings.Count(name, "<") + strings.Count(name, ">") + strings.Count(name, "&")
-					sizes[src] += len(name) + 3 + 5*escaped
+				if payloadOK {
+					for _, node := range payload {
+						name := node.text("name")
+						escaped := strings.Count(name, "<") + strings.Count(name, ">") + strings.Count(name, "&")
+						sizes[src] += len(name) + 3 + 5*escaped
+					}
 				}
 			} else {
 				repeated = true
@@ -294,7 +295,8 @@ func shareLargePools(groups []object, providers object) []object {
 	}
 
 	// A one-member reference keeps /providers/proxies from repeating the leaf's payload too.
-	shared := make([]object, 0, 2*len(sizes)+len(groups))
+	shared := make([]object, 0, 2*len(providers)+len(groups))
+	sharedSources := make(map[string]bool, len(providers))
 	for _, g := range groups {
 		if g.text("type") != "select" {
 			continue
@@ -305,12 +307,12 @@ func shareLargePools(groups []object, providers object) []object {
 		}
 		for i, src := range use {
 			use[i] = "ref:" + src
-			if sizes[src] != 0 {
+			if !sharedSources[src] {
+				sharedSources[src] = true
 				shared = append(shared,
 					object{"name": "pool:" + src, "type": "select", "hidden": true, "use": []string{src}},
 					object{"name": use[i], "type": "select", "hidden": true, "proxies": []string{"pool:" + src}},
 				)
-				delete(sizes, src)
 			}
 		}
 		g["proxies"] = use

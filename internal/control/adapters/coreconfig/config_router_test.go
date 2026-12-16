@@ -3,6 +3,8 @@
 package coreconfig
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -123,6 +125,7 @@ func TestRouterRejectsUnsafeInputs(t *testing.T) {
 		{"unknown source", `"type":"http"`, `"type":"http","filter":"private-sentinel"`},
 		{"include-all", `"type":"url-test"`, `"type":"url-test","include-all":true`},
 		{"foreign probe", `"type":"url-test","sources":["feed"]`, `"type":"url-test","sources":["feed"],"url":"https://evil.example/private-sentinel"`},
+		{"bad tolerance type", `"type":"url-test","sources":["feed"]`, `"type":"url-test","sources":["feed"],"tolerance":"0"`},
 		{"missing source", `"sources":["feed"]`, `"sources":["missing"]`},
 		{"duplicate source", `"sources":["home","feed"]`, `"sources":["home","home"]`},
 		{"self group", `"proxies":["NEST","DIRECT"]`, `"proxies":["ENTRY"]`},
@@ -149,7 +152,7 @@ func TestRouterRejectsUnsafeInputs(t *testing.T) {
 				t.Fatal("fixture did not change")
 			}
 			rejected(t, []byte(raw), token)
-			if strings.Contains(CompileErr(raw), "subscribe.example") || strings.Contains(CompileErr(raw), "evil.example") || strings.Contains(CompileErr(raw), "token=") {
+			if strings.Contains(CompileErr(raw), "subscribe.example") || strings.Contains(CompileErr(raw), "evil.example") || strings.Contains(CompileErr(raw), "token=") || strings.Contains(CompileErr(raw), "private-sentinel") {
 				t.Fatal("diagnostic exposed a url")
 			}
 		})
@@ -171,6 +174,63 @@ func TestRouterRejectsUnsafeInputs(t *testing.T) {
 	closed := strings.Replace(routerFixture, `"listen":"192.168.50.1:23453",`, "", 1)
 	if compileFixture(t, closed)["dns"].(map[string]any)["listen"] != "127.0.0.1:23453" {
 		t.Fatal("dns listen default changed")
+	}
+}
+
+func TestRouterLargePoolFoldingKeepsHTTPAndURLTest(t *testing.T) {
+	var root map[string]any
+	if err := json.Unmarshal([]byte(routerFixture), &root); err != nil {
+		t.Fatal(err)
+	}
+	nodes := make([]any, 200)
+	for i := range nodes {
+		nodes[i] = map[string]any{
+			"name": fmt.Sprintf("%03d%s", i, strings.Repeat("n", 100)), "type": "socks5",
+			"server": "127.0.0.1", "port": 19191,
+		}
+	}
+	root["sources"] = []any{
+		map[string]any{"id": "home", "type": "inline", "nodes": nodes},
+		map[string]any{"id": "feed", "type": "http", "url": "https://127.0.0.1/synthetic-subscription", "interval": 3600},
+	}
+	pools := make([]any, 0, 17)
+	for i := 0; i < 16; i++ {
+		pools = append(pools, map[string]any{"id": fmt.Sprintf("p%d", i), "type": "select", "sources": []any{"feed", "home"}})
+	}
+	pools = append(pools, map[string]any{"id": "auto", "type": "url-test", "sources": []any{"feed"}})
+	root["pools"] = pools
+	delete(root, "groups")
+	delete(root, "ruleProviders")
+	delete(root, "listen")
+	delete(root, "dns")
+	root["rules"] = []any{}
+	root["fallback"] = "auto"
+	raw, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := compileFixture(t, string(raw))
+	groups := c["proxy-groups"].([]any)
+	byName := make(map[string]map[string]any, len(groups))
+	for _, raw := range groups {
+		g := raw.(map[string]any)
+		byName[g["name"].(string)] = g
+	}
+	for _, src := range []string{"src:feed", "src:home"} {
+		leaf := byName["pool:"+src]
+		ref := byName["ref:"+src]
+		if leaf == nil || ref == nil || leaf["hidden"] != true || ref["hidden"] != true ||
+			!reflect.DeepEqual(leaf["use"], []any{src}) || !reflect.DeepEqual(ref["proxies"], []any{"pool:" + src}) {
+			t.Fatalf("missing folded source groups for %s: %v", src, groups)
+		}
+	}
+	p0 := byName["p0"]
+	if p0 == nil || p0["use"] != nil || !reflect.DeepEqual(p0["proxies"], []any{"ref:src:feed", "ref:src:home"}) {
+		t.Fatalf("select pool did not fold: %v", p0)
+	}
+	auto := byName["auto"]
+	if auto == nil || auto["type"] != "url-test" || !reflect.DeepEqual(auto["use"], []any{"src:feed"}) || auto["proxies"] != nil {
+		t.Fatalf("url-test pool changed or vanished: %v", auto)
 	}
 }
 
