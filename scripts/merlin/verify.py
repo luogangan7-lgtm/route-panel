@@ -3,6 +3,7 @@ import io
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -49,6 +50,79 @@ def verify_portable(tmp):
     blocks = sum((size + 4095) // 4096 for size in (len(blob), len(entry), 256 << 10, 768 << 10, 768 << 10, 64))
     assert blocks <= 1280, "controller and replacement state exceed 5 MiB"
     print("Cold entry and 5 MiB reservation OK", digest(entry), blocks * 4096)
+    # A 14.75 MiB fixture retains a 2.75 MiB previous pair and 8 MiB free.
+    available, previous = 15104 << 10, 2816 << 10
+    free = available - previous - blocks * 4096
+    assert free >= 8 << 20, "cold upgrade leaves less than 8 MiB with previous pair"
+    print("Cold upgrade with previous pair OK", free, "bytes free")
+
+
+def verify_cold_entry(tmp):
+    home = tmp / "cold kit"
+    home.mkdir(mode=0o700)
+    state = home / "state"
+    state.mkdir(mode=0o700)
+    tools = home / "tools"
+    tools.mkdir()
+    for name in ("awk", "chmod", "gzip", "ln", "ls", "mkdir", "rm", "tar"):
+        (tools / name).symlink_to(shutil.which(name))
+    name = "sha256sum" if shutil.which("sha256sum") else "openssl"
+    (tools / name).symlink_to(shutil.which(name))
+    mounts = home / "mounts"
+    valid = "tmpfs /tmp tmpfs rw,nosuid,nodev 0 0\n"
+    mounts.write_text(valid)
+    manager = b'#!/bin/sh\nprintf "%s\\n" "$@"\n'
+    blob = standalone.archive({"bin/routepanel": manager}, standalone.folder)
+    package = home / (standalone.folder + ".tar.gz")
+    package.write_bytes(blob)
+    entry = standalone.cold_start(blob).decode()
+    assert "work=/tmp/routepanel-cold" in entry and "PATH=/usr/sbin:/usr/bin:/sbin:/bin" in entry
+    entry = entry.replace("work=/tmp/routepanel-cold", 'work="$home/routepanel-cold"')
+    entry = entry.replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", 'PATH="$TOOLS"')
+    entry = entry.replace("/proc/self/mounts", '"$home/mounts"')
+    script = home / "cold-start.sh"
+    script.write_text(entry.replace('[ ! -L /tmp ]', '[ ! -L "$home" ]'))
+    work = home / "routepanel-cold"
+    binary = work / "routepanel"
+
+    def run(ok=False):
+        p = subprocess.run(["/bin/sh", script], env={"TOOLS": str(tools)}, capture_output=True, text=True)
+        assert p.returncode == (0 if ok else 1), p.stderr
+        assert p.stdout.splitlines() == (["cold-start", "-state", str(state), "-work", str(work)] if ok else [])
+
+    run(True)
+    assert binary.read_bytes() == manager and binary.stat().st_mode & 0o777 == 0o500
+    assert list(work.iterdir()) == [binary]
+    run(True)
+    for invalid in (valid.replace("tmpfs", "ext4"), valid.replace("rw", "rw,noexec"),
+                    valid + "other /tmp/routepanel-cold ext4 rw 0 0\n"):
+        mounts.write_text(invalid)
+        run()
+    mounts.write_text(valid)
+    for path in (home, state, work, binary):
+        mode = path.stat().st_mode & 0o777
+        path.chmod(0o755)
+        run()
+        path.chmod(mode)
+    work.rename(home / "saved")
+    work.symlink_to(home / "saved")
+    run()
+    work.unlink()
+    (home / "saved").rename(work)
+    os.link(binary, home / "alias")
+    run()
+    binary.unlink()
+    binary.symlink_to(home / "alias")
+    run()
+    binary.unlink()
+    binary.write_bytes(manager + b"exit 0\n")
+    binary.chmod(0o500)
+    run()
+    binary.unlink()
+    package.write_bytes(blob + b"x")
+    run()
+    assert not binary.exists()
+    print("Cold entry without stat or mktemp, warm reuse and rejection cases OK")
 
 
 def verify(tmp):
@@ -368,4 +442,6 @@ if __name__ == "__main__":
         raise SystemExit("Verify without -O")
     with tempfile.TemporaryDirectory() as work:
         verify(Path(work).resolve())
+        if os.uname().sysname == "Linux":
+            verify_cold_entry(Path(work).resolve())
         verify_portable(Path(work).resolve())
