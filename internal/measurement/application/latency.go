@@ -30,6 +30,7 @@ const (
 	LatencyMeasured   LatencyOutcome = "measured"
 	LatencyTimeout    LatencyOutcome = "timeout"
 	LatencyUnmeasured LatencyOutcome = "unmeasured"
+	LatencyUnknown    LatencyOutcome = "unknown"
 )
 
 type LatencyObservation struct {
