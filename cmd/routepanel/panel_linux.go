@@ -1,0 +1,394 @@
+//go:build routepanel_center && !routepanel_trial
+
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"path/filepath"
+	"time"
+
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/center"
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/coreconfig"
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/standalone"
+	"github.com/luogangan7-lgtm/route-panel/internal/subscriptions/adapters/provider"
+	"github.com/luogangan7-lgtm/route-panel/internal/subscriptions/application"
+)
+
+type panelCommand struct {
+	Action    string
+	Operation string
+	Link      string
+	Index     int
+	Confirm   string
+	Revision  uint64
+}
+
+type pendingView struct {
+	Protocols       []string
+	Index, Excluded int
+	Expires         int64
+	Confirm         string
+	Checked         bool
+	Rollback        bool
+}
+
+type panelView struct {
+	Code                  string
+	Operation             string
+	Revision              uint64
+	Running, Ready, Known bool
+	Protocol              string
+	Count, Selected       int
+	Rollback              bool
+	Recovery              string
+	Preview               *pendingView
+}
+
+type pendingFeed struct {
+	feed    *provider.Feed
+	source  center.Source
+	profile []byte
+	preview pendingView
+	expiry  int64
+}
+
+type panel struct {
+	ctx    context.Context
+	files  center.Files
+	draft  *pendingFeed
+	done   chan error
+	cancel context.CancelFunc
+}
+
+func (p *panel) state() string { return filepath.Join(p.files.Home, "state") }
+func (p *panel) work() string  { return filepath.Join(p.files.Run, "engine") }
+
+func (p *panel) manager(r standalone.Request) (standalone.Reply, error) {
+	ctx, cancel := context.WithTimeout(p.ctx, 90*time.Second)
+	defer cancel()
+	return standalone.Call(ctx, p.state(), r, "", io.Discard)
+}
+
+func (p *panel) inspect() (standalone.Reply, error) {
+	if p.done != nil {
+		select {
+		case <-p.done:
+			p.done = nil
+			p.cancel()
+		default:
+		}
+	}
+	if p.done != nil {
+		r, err := p.manager(standalone.Request{Action: "status"})
+		if err == nil && (r.Status == "ok" || r.Status == "exited") {
+			return r, nil
+		}
+		return standalone.Reply{}, errors.New("not ready")
+	}
+	return standalone.PinnedStatus(p.state())
+}
+
+func (p *panel) view(code string) panelView {
+	r, err := p.inspect()
+	if err != nil {
+		return panelView{Code: "unknown"}
+	}
+	v := panelView{Code: code, Revision: r.Revision, Running: r.Running, Ready: p.done != nil, Known: true}
+	if r.Status == "readback_required" {
+		v.Code, v.Recovery, v.Known = "recovery", r.RecoveryID, false
+	}
+	if r.Status == "exited" {
+		v.Code = "exited"
+	}
+	if r.Revision > 0 {
+		s, err := p.files.Source(r.LastChange)
+		if err != nil {
+			return panelView{Code: "unknown", Running: r.Running, Ready: p.done != nil}
+		}
+		v.Protocol, v.Count, v.Selected = s.Protocol, s.Count, s.Selected
+		v.Rollback = r.Running && r.Rollback
+	}
+	if p.draft != nil {
+		if p.done == nil && p.draft.preview.Checked || time.Now().UnixMilli() >= p.draft.preview.Expires {
+			p.draft = nil
+			if v.Code == "preview" {
+				v.Code = "expired"
+			}
+		} else {
+			v.Preview = &p.draft.preview
+		}
+	}
+	return v
+}
+
+func (p *panel) launch(initial bool, recovery string) bool {
+	if p.done != nil {
+		return false
+	}
+	ctx, cancel := context.WithCancel(p.ctx)
+	done := make(chan error, 1)
+	p.cancel, p.done = cancel, done
+	launch := standalone.ColdStart
+	if initial {
+		launch = standalone.PrepareInitial
+	}
+	go func() {
+		if recovery != "" {
+			done <- standalone.RecoverPinned(ctx, p.state(), p.work(), observeChild, recovery)
+		} else {
+			done <- launch(ctx, p.state(), p.work(), observeChild)
+		}
+	}()
+	ticker := time.NewTicker(300 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			p.done = nil
+			cancel()
+			return false
+		case <-ctx.Done():
+			return false
+		case <-ticker.C:
+			r, err := p.manager(standalone.Request{Action: "status"})
+			if err == nil {
+				return r.Status == "ok" && r.Running != initial
+			}
+		}
+	}
+}
+
+// The link comes from a paired, deliberate preview. Verify and pin the
+// provider separately; only this single request may use the approval.
+func (p *panel) load(address string, revision uint64) (*pendingFeed, error) {
+	ip, err := provider.ResolveFeed(p.ctx, address)
+	if err != nil {
+		return nil, err
+	}
+	id := application.SourceRevision{Source: "home", Revision: revision + 1}
+	a := provider.HTTPSApproval{Catalog: id, AddressSHA256: sha256.Sum256([]byte(address)), Destination: ip, ValidUntil: time.Now().Add(10 * time.Second)}
+	feed, err := a.FetchFeed(p.ctx, id.Source, address)
+	if err != nil {
+		return nil, err
+	}
+	receipt, err := feed.ReadSubscription(id.Source)
+	if err != nil {
+		return nil, err
+	}
+	n := len(receipt.Catalog.Nodes)
+	d := &pendingFeed{feed: feed, source: center.Source{Link: address, Count: n}, expiry: receipt.ExpiresUnixMilli}
+	d.preview.Excluded = feed.Excluded()
+	for i := 0; i < n; i++ {
+		d.preview.Protocols = append(d.preview.Protocols, feed.Protocol(i))
+	}
+	return d, nil
+}
+
+func makeProfile(node []byte) ([]byte, error) {
+	if !json.Valid(node) {
+		return nil, errors.New("expected one node")
+	}
+	// Only the node is supplied by the subscription. Listener scope, the one
+	// source, the explicit pool and the absence of direct fallback are ours.
+	raw := []byte(`{"version":1,"mixedPort":28741,"controllerPort":28742,"sources":[{"id":"home","nodes":[`)
+	raw = append(raw, node...)
+	raw = append(raw, `]}],"pools":[{"id":"default","sources":["home"]}],"rules":[],"fallback":"default"}`...)
+	var key [32]byte
+	rand.Read(key[:])
+	_, err := coreconfig.Compile(raw, hex.EncodeToString(key[:]))
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+func (p *panel) choose(d *pendingFeed, index int) string {
+	p.draft = nil
+	if index < 0 || index >= len(d.preview.Protocols) || d.expiry != 0 && d.expiry <= time.Now().UnixMilli() {
+		return "expired"
+	}
+	// Let the user select a different node when the first is unchanged or
+	// fails validation. Never resolve the rest of the feed automatically.
+	d.profile = nil
+	d.preview.Index, d.preview.Checked = index, false
+	d.preview.Confirm, d.preview.Expires = rand.Text(), time.Now().Add(2*time.Minute).UnixMilli()
+	if d.expiry != 0 {
+		d.preview.Expires = min(d.preview.Expires, d.expiry)
+	}
+	p.draft = d
+	node, err := d.feed.PrivateNode(p.ctx, index)
+	if err != nil {
+		return "node_failed"
+	}
+	profile, err := makeProfile(node)
+	if err != nil {
+		return "unsupported"
+	}
+	if p.done == nil && !p.launch(true, "") {
+		return "engine_failed"
+	}
+	r, err := p.manager(standalone.Request{Action: "preview", Profile: profile})
+	if err != nil {
+		return "unknown"
+	}
+	if r.Status == "no_change" {
+		return "unchanged"
+	}
+	if r.Status != "preview" || r.Preview == nil || r.Preview.Direct {
+		return "check_failed"
+	}
+	d.source.Change = r.Preview.Confirm
+	d.source.Protocol = d.feed.Protocol(index)
+	d.source.Selected = index
+	d.preview.Checked, d.preview.Confirm, d.preview.Expires = true, r.Preview.Confirm, r.Preview.Expires
+	if d.expiry != 0 {
+		d.preview.Expires = min(d.preview.Expires, d.expiry)
+	}
+	if d.preview.Expires <= time.Now().UnixMilli() {
+		return "expired"
+	}
+	d.profile = profile
+	return "preview"
+}
+
+func (p *panel) execute(c panelCommand) string {
+	if c.Action == "stop" && p.done != nil {
+		if current, err := p.inspect(); err != nil || p.done == nil || current.Revision != c.Revision {
+			return "unknown"
+		}
+		p.draft = nil
+		r, e := p.manager(standalone.Request{Action: "stop"})
+		if e != nil || r.Status != "stopped" {
+			return "unknown"
+		}
+		select {
+		case err := <-p.done:
+			p.cancel()
+			p.done = nil
+			if err != nil {
+				return "unknown"
+			}
+		case <-time.After(10 * time.Second):
+			return "unknown"
+		}
+		return "stopped"
+	}
+	prev, e := p.inspect()
+	if e != nil || prev.Revision != c.Revision {
+		return "unknown"
+	}
+	if prev.Revision > 0 {
+		if _, err := p.files.Source(prev.LastChange); err != nil {
+			return "unknown"
+		}
+	}
+	if prev.Status == "readback_required" {
+		if c.Action != "recover" || c.Confirm == "" || c.Confirm != prev.RecoveryID || !p.launch(prev.Revision == 0, c.Confirm) {
+			return "unknown"
+		}
+		return "recovered"
+	}
+	switch c.Action {
+	case "start":
+		if prev.Revision == 0 || p.done != nil {
+			return "conflict"
+		}
+		if !p.launch(false, "") {
+			return "engine_failed"
+		}
+		return "started"
+	case "preview", "refresh":
+		if prev.Revision > 0 && !prev.Running {
+			return "start_first"
+		}
+		link := c.Link
+		if c.Action == "refresh" {
+			saved, e := p.files.Source(prev.LastChange)
+			if e != nil || saved.Link == "" {
+				return "unknown"
+			}
+			link = saved.Link
+		}
+		p.draft = nil
+		d, err := p.load(link, c.Revision)
+		if err != nil {
+			return "source_failed"
+		}
+		return p.choose(d, 0)
+	case "rollback":
+		if !prev.Running || !prev.Rollback {
+			return "conflict"
+		}
+		p.draft = nil
+		source, err := p.files.Previous(prev.LastChange)
+		if err != nil {
+			return "unknown"
+		}
+		r, err := p.manager(standalone.Request{Action: "rollback"})
+		if err != nil || r.Status != "preview" || r.Preview == nil || r.Preview.Direct {
+			return "check_failed"
+		}
+		source.Change = r.Preview.Confirm
+		p.draft = &pendingFeed{source: source, preview: pendingView{
+			Index: source.Selected, Protocols: []string{source.Protocol}, Confirm: r.Preview.Confirm,
+			Expires: r.Preview.Expires, Checked: true, Rollback: true,
+		}}
+		return "preview"
+	case "select", "apply", "cancel":
+		d := p.draft
+		if d == nil || c.Confirm != d.preview.Confirm || time.Now().UnixMilli() >= d.preview.Expires {
+			return "expired"
+		}
+		if c.Action == "cancel" {
+			p.draft = nil
+			return "canceled"
+		}
+		if c.Action == "select" {
+			if d.preview.Rollback {
+				return "conflict"
+			}
+			return p.choose(d, c.Index)
+		}
+		if !d.preview.Checked {
+			return "check_failed"
+		}
+		p.draft = nil
+		if p.files.StageSource(prev.LastChange, d.source) != nil {
+			return "save_failed"
+		}
+		if time.Now().UnixMilli() >= d.preview.Expires {
+			return "expired"
+		}
+		req := standalone.Request{Action: "apply", Profile: d.profile, Confirm: c.Confirm}
+		if d.preview.Rollback {
+			req.Action = "rollback"
+		}
+		r, err := p.manager(req)
+		if err != nil {
+			return "unknown"
+		}
+		if r.Status == "restored" {
+			return "restored"
+		}
+		if r.Status != "applied" || r.Revision != prev.Revision+1 || r.LastChange != c.Confirm || !r.Running {
+			return "unknown"
+		}
+		after, err := p.inspect()
+		if err != nil || after.LastChange != r.LastChange || after.Revision != r.Revision || !after.Running {
+			return "unknown"
+		}
+		return "applied"
+	}
+	return "conflict"
+}
+
+func viewBytes(v panelView) []byte {
+	raw, _ := json.Marshal(v)
+	return raw
+}

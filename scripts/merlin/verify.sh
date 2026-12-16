@@ -37,20 +37,15 @@ unregister() {
 # can resume cleanup even when registration never reached install=1.
 remove_owned() {
     check_payload remaining
-    if [ -f bin/routepanel ]; then
-        bin/routepanel remove-viewer || { echo 'RoutePanel 验证页归属或清理失败，请核对残留。'; exit 1; }
-    else
-        for path in /tmp/routepanel-live /tmp/var/wwwext/routepanel-check.asp; do
-            [ ! -e "$path" ] && [ ! -L "$path" ] || exit 1
-        done
-    fi
-    unregister version 0.1.0
-    rm -f webs/Module_routepanel.asp scripts/routepanel_read.sh res/icon-routepanel.png bin/routepanel || exit 1
-    unregister description '访问验证版。私有采样已关闭，不读取流量或节点。'
+@CLEAN@
+    unregister version @VERSION@
+    rm -f @REMOVE@ || exit 1
+    unregister description '@DESC@'
     unregister title RoutePanel
     unregister name routepanel
     unregister install 1
     remaining=$(dbus list softcenter_module_routepanel_) || exit 1
     [ -z "$remaining" ] || { echo 'RoutePanel 注册仍有残留，请核对。'; exit 1; }
     rm -f scripts/uninstall_routepanel.sh || exit 1
+@FINISH@
 }

@@ -31,6 +31,32 @@ func answer(code int, data string) *http.Response {
 	return &http.Response{StatusCode: code, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(data)), ContentLength: int64(len(data))}
 }
 
+func TestEmptyPreviewCannotStartSavedProfile(t *testing.T) {
+	t.Setenv("TMPDIR", "/dev/shm")
+	dir, work := t.TempDir(), t.TempDir()
+	src := coreproc.Source{Binary: filepath.Join(work, "core.gz"), SHA256: [32]byte{4}}
+	calls := 0
+	r := testRelease(func(*http.Request) (*http.Response, error) { calls++; return answer(200, testAsset), nil })
+	r.initialSetup = true
+	if err := r.prepare(t.Context(), dir, work, src); err != nil || calls != 1 {
+		t.Fatal("empty initial preparation", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "current")); !os.IsNotExist(err) {
+		t.Fatal("unexpected saved state")
+	}
+	profile, err := os.ReadFile("../../../../docs/engineering/profile.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := version{Revision: 1, LastChange: randomID(), Pin: src.SHA256, Current: profile}
+	if ok, err := save(filepath.Join(dir, "current"), v); !ok || err != nil {
+		t.Fatal(err)
+	}
+	if r.prepare(t.Context(), dir, work, src) != errState || calls != 1 {
+		t.Fatal("substituted a saved configuration")
+	}
+}
+
 func TestColdPrepareOnlyConfirmedState(t *testing.T) {
 	t.Setenv("TMPDIR", "/dev/shm")
 	dir, work := t.TempDir(), t.TempDir()
@@ -77,9 +103,26 @@ func TestColdPrepareOnlyConfirmedState(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("pending", work, errState, 0)
+	release.recoveryID = "stale"
+	check("wrong recovery", work, errState, 0)
+	_, recovery, err := inspect(dir, src.SHA256)
+	if err != nil || recovery == "" {
+		t.Fatal("readback")
+	}
+	release.recoveryID = recovery
+	verified := testRelease(func(*http.Request) (*http.Response, error) { return answer(http.StatusOK, testAsset), nil })
+	verified.recoveryID = recovery
+	if err := verified.prepare(t.Context(), dir, work, src); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(src.Binary); err != nil {
+		t.Fatal(err)
+	}
 	if err := clearPending(f); err != nil {
 		t.Fatal(err)
 	}
+	check("already reconciled", work, errState, 0)
+	release.recoveryID = ""
 	confirmed = true
 	check("changed during fetch", work, errState, 1)
 	check("confirmed with verified cache", work, nil, 1)

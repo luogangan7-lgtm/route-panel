@@ -1,0 +1,279 @@
+//go:build routepanel_center && !routepanel_trial
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/center"
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/standalone"
+	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/merlin"
+)
+
+var localFiles = center.Files{Home: "/jffs/routepanel-center", Run: "/tmp/routepanel-center", Grant: "/tmp/var/wwwext/routepanel-enroll.asp"}
+
+func main() {
+	syscall.Umask(0077)
+	syscall.CloseOnExec(9)
+	if !command(os.Args[1:]) {
+		os.Exit(1)
+	}
+}
+
+func command(args []string) bool {
+	f := localFiles
+	if len(args) == 2 && args[0] == "rpc" {
+		b, err := io.ReadAll(io.LimitReader(os.Stdin, 16385))
+		if err != nil || !koolshareLock(false) {
+			return false
+		}
+		resp, err := f.Exchange(args[1], string(b), func(body []byte) []byte {
+			if f.Prepare() == nil {
+				if reply := sendPanel(f, body); len(reply) > 0 {
+					return reply
+				}
+			}
+			return viewBytes(panelView{Code: "unknown"})
+		})
+		if err != nil || resp == "" {
+			return false
+		}
+		_, err = io.WriteString(os.Stdout, "rp2."+resp)
+		return err == nil
+	}
+	if len(args) != 1 {
+		return false
+	}
+	switch args[0] {
+	case "sync-install":
+		return os.Stdin.Sync() == nil
+	case "check-stage":
+		st, err := os.Stdin.Stat()
+		return err == nil && merlin.PrivateDirectory(st)
+	case "lock-install":
+		return koolshareLock(true)
+	case "init-center":
+		if err := os.Mkdir(f.Home, 0700); err != nil && !os.IsExist(err) {
+			return false
+		}
+		return f.Enroll() == nil
+	case "remove-center":
+		if _, err := os.Lstat(f.Home); os.IsNotExist(err) {
+			return f.ClearTemporary() == nil
+		}
+		if f.Prepare() != nil || string(sendPanel(f, []byte("shutdown"))) != "stopped" {
+			return false
+		}
+		return f.ClearTemporary() == nil && standalone.ForgetCache(filepath.Join(f.Run, "engine")) == nil
+	case "panel":
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		return listenPanel(ctx, f) == nil
+	}
+	return false
+}
+
+// Descriptor 9 lives in the invoking shell until publication/removal finishes.
+// It must not pass through to a long-lived manager.
+func koolshareLock(exclusive bool) bool {
+	var fs syscall.Statfs_t
+	root, err := os.Stat("/koolshare")
+	var held syscall.Stat_t
+	if err != nil || !root.IsDir() || syscall.Fstat(9, &held) != nil {
+		return false
+	}
+	st := root.Sys().(*syscall.Stat_t)
+	if held.Dev != st.Dev || held.Ino != st.Ino {
+		return false
+	}
+	link, err := os.Readlink("/www/user")
+	if err != nil || link != filepath.Dir(localFiles.Grant) || syscall.Statfs(link, &fs) != nil || fs.Type != 0x01021994 {
+		return false
+	}
+	op := syscall.LOCK_SH
+	if exclusive {
+		op = syscall.LOCK_EX
+	}
+	return syscall.Flock(9, op|syscall.LOCK_NB) == nil
+}
+
+func broker(f center.Files) string { return filepath.Join(f.Run, "broker") }
+
+// Retry only the connection, never a command whose outcome is unknown.
+func sendPanel(f center.Files, body []byte) []byte {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	end, _ := ctx.Deadline()
+	c, err := standalone.DialLocal(ctx, broker(f))
+	if err != nil {
+		self, err := os.Executable()
+		if err != nil {
+			return nil
+		}
+		cmd := exec.Command(self, "panel")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "GOMAXPROCS=2", "GODEBUG=disablethp=1", "HOME=" + f.Run, "TMPDIR=" + f.Run}
+		if cmd.Start() != nil {
+			return nil
+		}
+		cmd.Process.Release()
+		tick := time.NewTicker(50 * time.Millisecond)
+		defer tick.Stop()
+		for c == nil {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-tick.C:
+				c, _ = standalone.DialLocal(ctx, broker(f))
+			}
+		}
+	}
+	defer c.Close()
+	if c.SetDeadline(end) != nil {
+		return nil
+	}
+	if _, err := c.Write(body); err != nil || c.CloseWrite() != nil {
+		return nil
+	}
+	b, err := io.ReadAll(io.LimitReader(c, 16385))
+	if err != nil || len(b) > 16384 {
+		return nil
+	}
+	return b
+}
+
+var operationID = regexp.MustCompile("^[a-f0-9]{32}$")
+
+type service struct {
+	p        *panel
+	job      chan string
+	op, code string
+	digest   [32]byte
+}
+
+func (s *service) collect() {
+	select {
+	case s.code = <-s.job:
+		s.job = nil
+	default:
+	}
+}
+
+func (s *service) request(raw []byte) ([]byte, bool) {
+	s.collect()
+	if string(raw) == "shutdown" {
+		if s.job == nil {
+			v := s.p.view("idle")
+			if v.Known && !v.Running && (!v.Ready || s.p.execute(panelCommand{Action: "stop", Revision: v.Revision}) == "stopped") {
+				return []byte("stopped"), true
+			}
+		}
+		return nil, false
+	}
+	var cmd panelCommand
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if d.Decode(&cmd) != nil || d.Decode(new(any)) != io.EOF {
+		return nil, false
+	}
+	switch cmd.Action {
+	case "status":
+		if s.job == nil {
+			v := s.p.view(s.code)
+			v.Operation = s.op
+			if v.Code == "unknown" && v.Known {
+				v.Known = false
+				s.code = "idle"
+			}
+			return viewBytes(v), false
+		}
+	case "preview", "select", "refresh", "apply", "start", "stop", "cancel", "rollback", "recover":
+		if !operationID.MatchString(cmd.Operation) || cmd.Action != "preview" && cmd.Link != "" {
+			return nil, false
+		}
+		if s.op == cmd.Operation && s.digest != sha256.Sum256(raw) {
+			return nil, false
+		}
+		if s.job == nil && s.op != cmd.Operation {
+			s.job = make(chan string, 1)
+			s.op = cmd.Operation
+			s.digest = sha256.Sum256(raw)
+			go func(done chan string) { done <- s.p.execute(cmd) }(s.job)
+		} else if s.op != cmd.Operation {
+			return viewBytes(panelView{Code: "busy"}), false
+		}
+	default:
+		return nil, false
+	}
+	return viewBytes(panelView{Code: "working", Operation: s.op}), false
+}
+
+func listenPanel(ctx context.Context, f center.Files) error {
+	l, cleanup, err := standalone.ListenLocal(broker(f))
+	if err != nil {
+		return err
+	}
+	release := sync.OnceFunc(cleanup)
+	defer release()
+	ctx, cancel := context.WithCancel(ctx)
+	s := service{p: &panel{ctx: ctx, files: f}, code: "idle"}
+	defer func() {
+		cancel()
+		if s.job != nil {
+			<-s.job
+		}
+		if s.p.done != nil {
+			<-s.p.done
+		}
+	}()
+	stop := context.AfterFunc(ctx, func() { l.Close() })
+	defer stop()
+	for {
+		if l.SetDeadline(time.Now().Add(3*time.Minute)) != nil {
+			return errors.New("listener closed")
+		}
+		c, err := l.AcceptUnix()
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			s.collect()
+			if s.job == nil {
+				v := s.p.view("idle")
+				if s.p.done == nil || v.Known && !v.Running && v.Revision == 0 && s.p.draft == nil {
+					return nil
+				}
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		quit := false
+		if standalone.LocalOwner(c) && c.SetDeadline(time.Now().Add(4*time.Second)) == nil {
+			b, e := io.ReadAll(io.LimitReader(c, 16385))
+			if e == nil && len(b) <= 16384 {
+				var out []byte
+				out, quit = s.request(b)
+				if quit {
+					release()
+				}
+				_, _ = c.Write(out)
+			}
+		}
+		c.Close()
+		if quit {
+			return nil
+		}
+	}
+}

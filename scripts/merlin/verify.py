@@ -1,4 +1,6 @@
 """Run the installer only in a private staging root with synthetic firmware tools."""
+import base64
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -9,7 +11,42 @@ import tarfile
 import tempfile
 
 from package import build, digest, source
+import center
 import standalone
+
+
+def verify_center(blob):
+    with tarfile.open(mode="r:gz", fileobj=io.BytesIO(blob)) as tar:
+        members = tar.getmembers()
+        contents = {item.name.removeprefix("routepanel/"): tar.extractfile(item).read() for item in members}
+        assert all(m.isfile() and m.name.startswith("routepanel/") for m in members)
+        assert len(members) == len(contents)
+    assert contents.keys() == {".valid", "install.sh", "bin/routepanel-center.tar.gz", "scripts/routepanel_center.sh",
+                                "scripts/uninstall_routepanel.sh", "webs/Module_routepanel.asp",
+                                "res/icon-routepanel.png", "res/routepanel-notices.txt"}
+    assert contents[".valid"] == b"hnd\n" and b"go.yaml.in/yaml/v3" in contents["res/routepanel-notices.txt"]
+    packed = contents["bin/routepanel-center.tar.gz"]
+    with tarfile.open(mode="r:gz", fileobj=io.BytesIO(packed)) as inner:
+        assert inner.getnames() == ["routepanel-center/manager"]
+        manager = inner.extractfile("routepanel-center/manager").read()
+    assert manager[:6] == b"\x7fELF\x01\x01" and manager[18:20] == b"\x28\x00"
+    assert standalone.compressed.encode() in manager and standalone.engine.encode() in manager
+    html = contents["webs/Module_routepanel.asp"]
+    for element in (b"style", b"script"):
+        body, = re.findall(b"<" + element + b">(.*?)</" + element + b">", html, re.S)
+        csp = element + b"-src 'sha256-" + base64.b64encode(hashlib.sha256(body).digest()) + b"'"
+        assert csp in html, "inline body differs from content security policy"
+    assert b"unsafe-inline" not in html and b'fields:{}' in html and b'type="password"' in html
+    assert b"localStorage" not in html and b"sessionStorage" not in html
+    for name, code in contents.items():
+        if name.endswith(".sh"):
+            subprocess.run(["sh", "-n"], check=True, input=code)
+            assert not re.search(rb"@[A-Z]+@", code)
+            assert digest(manager).encode() in code and digest(packed).encode() in code
+            assert not any(s in code for s in (b"iptables", b"nvram set", b"services-start", b"reboot"))
+    method = contents["scripts/routepanel_center.sh"]
+    assert b"dbus" not in method and b"nvram" not in method and b"rp2.locked" in method
+    print("Paired edition, ARM release, fixed methods and page hashes OK", digest(blob), len(blob))
 
 
 def verify_portable(tmp):
@@ -445,3 +482,4 @@ if __name__ == "__main__":
         if os.uname().sysname == "Linux":
             verify_cold_entry(Path(work).resolve())
         verify_portable(Path(work).resolve())
+        verify_center(center.build())
