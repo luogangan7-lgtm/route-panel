@@ -17,7 +17,7 @@ type proxyReply struct {
 		Name, Type, VehicleType string
 		Proxies                 []struct {
 			Name, Type string
-			Provider   string `json:"provider-name"`
+			Provider   *string `json:"provider-name"`
 		}
 	}
 }
@@ -42,12 +42,15 @@ func (c *Client) id(parts ...string) string {
 	return hex.EncodeToString(mac.Sum(nil)[:12])
 }
 
-func (c *Client) providers(data proxyReply) (domain.Reading[[]domain.Provider], map[string]string) {
+type target struct{ providerID, groupKind string }
+type targets map[string]target
+
+func (c *Client) providers(data proxyReply) (domain.Reading[[]domain.Provider], targets) {
 	if data.Providers == nil {
 		return missing[[]domain.Provider]("invalid"), nil
 	}
 	out := make([]domain.Provider, 0, len(data.Providers))
-	owners := make(map[string]string)
+	owners := make(targets)
 	complete := true
 	for name, p := range data.Providers {
 		if name == "" || p.Type != "Proxy" {
@@ -79,11 +82,18 @@ func (c *Client) providers(data proxyReply) (domain.Reading[[]domain.Provider], 
 			if node.Name == "" {
 				return missing[[]domain.Provider]("invalid"), nil
 			}
-			if _, seen := owners[node.Name]; seen || node.Provider != name {
-				owners[node.Name] = ""
-			} else {
-				owners[node.Name] = id
+			var ref target
+			switch {
+			case p.VehicleType == "Compatible" && node.Provider != nil && *node.Provider == "":
+				// Compatible lists repeat references. Only a matching /group type can resolve one.
+				ref.groupKind = node.Type
+			case node.Provider != nil && *node.Provider == name:
+				ref.providerID = id
 			}
+			if old, seen := owners[node.Name]; seen && (ref.groupKind == "" || old != ref) {
+				ref = target{}
+			}
+			owners[node.Name] = ref
 		}
 	}
 	if !complete {
@@ -94,13 +104,13 @@ func (c *Client) providers(data proxyReply) (domain.Reading[[]domain.Provider], 
 	return domain.Known(out), owners
 }
 
-func (c *Client) groups(data groupReply, owners map[string]string) domain.Reading[[]domain.Group] {
+func (c *Client) groups(data groupReply, owners targets) domain.Reading[[]domain.Group] {
 	if data.Proxies == nil {
 		return missing[[]domain.Group]("invalid")
 	}
-	ids := make(map[string]string, len(data.Proxies))
+	kinds := make(map[string]string, len(data.Proxies))
 	for _, p := range data.Proxies {
-		if p.Name == "" || ids[p.Name] != "" || p.All == nil || slices.Contains(p.All, "") {
+		if p.Name == "" || kinds[p.Name] != "" || p.All == nil || slices.Contains(p.All, "") {
 			return missing[[]domain.Group]("invalid")
 		}
 		switch p.Type {
@@ -108,9 +118,9 @@ func (c *Client) groups(data groupReply, owners map[string]string) domain.Readin
 		default:
 			return missing[[]domain.Group]("unsupported")
 		}
-		ids[p.Name] = c.id("group", p.Name)
+		kinds[p.Name] = p.Type
 	}
-	out := make([]domain.Group, 0, len(ids))
+	out := make([]domain.Group, 0, len(kinds))
 	for _, p := range data.Proxies {
 		selection := missing[domain.Choice]("unresolved")
 		if p.Now != "" && p.Type != "LoadBalance" && p.Name != p.Now {
@@ -121,17 +131,17 @@ func (c *Client) groups(data groupReply, owners map[string]string) domain.Readin
 				}
 			}
 			owner, exists := owners[p.Now]
-			child := ids[p.Now]
+			childKind := kinds[p.Now]
 			switch {
-			case count > 1 || exists && (owner == "" || child != ""):
+			case count == 1 && childKind != "" && owners != nil && (!exists || owner.groupKind == childKind):
+				selection = domain.Known(domain.Choice{GroupID: c.id("group", p.Now)})
+			case count == 1 && childKind == "" && owner.providerID != "":
+				selection = domain.Known(domain.Choice{ProviderID: owner.providerID, NodeID: c.id("node", owner.providerID, p.Now)})
+			case count > 1 || exists && (owner.providerID == "" || childKind != ""):
 				selection = missing[domain.Choice]("ambiguous")
-			case count == 1 && child != "" && owners != nil:
-				selection = domain.Known(domain.Choice{GroupID: child})
-			case count == 1 && owner != "":
-				selection = domain.Known(domain.Choice{ProviderID: owner, NodeID: c.id("node", owner, p.Now)})
 			}
 		}
-		out = append(out, domain.Group{ID: ids[p.Name], Kind: p.Type, Members: len(p.All), Choice: selection})
+		out = append(out, domain.Group{ID: c.id("group", p.Name), Kind: p.Type, Members: len(p.All), Choice: selection})
 	}
 	slices.SortFunc(out, func(a, b domain.Group) int { return cmp.Compare(a.ID, b.ID) })
 	return domain.Known(out)
