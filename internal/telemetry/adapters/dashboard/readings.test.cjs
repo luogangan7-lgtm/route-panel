@@ -459,26 +459,34 @@ test("the experimental viewer drops authorization and stops on a locked or uncon
     ["prepare", "login", "需登录"], ["sample", "redirect", "授权未确认"],
     ["prepare", 401, "读取被拒绝"], ["sample", 403, "读取被拒绝"],
     ["prepare", "unexpected", "授权未确认"], ["sample", "numeric error", "授权未确认"],
-    ["sample", "offline", "读取中断"]
+    ["check", 503, "授权未确认"], ["check", "interrupted", "授权未确认"],
+    ["check", "rp2.123", "授权未确认"], ["check", "<html>unavailable</html>", "授权未确认"],
+    ["check", "<html>login</html>", "需登录"], ["check", "<title>登录</title>", "需登录"],
+    ["sample", "busy", "等待读数"], ["sample", "offline", "读取中断"]
   ]) await t.test(phase+" "+result, async () => {
     const calls = [], timers = new Map(), choose = {}, file = {files:[
       {name:"test.rpkey", size:48, arrayBuffer:async () => new ArrayBuffer(48)}
     ]};
-    let visible, label, fault = false, requests = 0;
+    let visible, label, explanation, fault = false, requests = 0;
     const window = {addEventListener() {}};
     window.top = window;
     const context = {
       raw:{live:true},window, location:{protocol:"https:",pathname:"/Module_routepanel.asp"},
       document:{querySelector:()=>({append() {}, content:"test-csp"}), addEventListener(_, fn) { visible=fn; }},
       node:()=>({}), el:id=>id==="choose" ? choose : file, current:null,
-      render() {}, notice() {}, status(_, text) { label = text; },
+      render() {}, notice(text) { explanation=text; }, status(_, text) { label = text; },
       setTimeout(fn, ms) { timers.set(ms,fn); return ms; }, clearTimeout:ms=>timers.delete(ms),
       AbortController, TextDecoder, TextEncoder, atob,
       crypto:{getRandomValues:a=>a, subtle:{importKey:async()=>({}), sign:async()=>new ArrayBuffer(64)}},
       async fetch(url, options) {
         requests++;
         if (url==="/Module_routepanel.asp") return new Response("test-csp");
-        if (url==="/user/routepanel-check.asp") return new Response("rp2.1234567890."+"a".repeat(32)+"\n");
+        if (url==="/user/routepanel-check.asp") {
+          if (!fault || phase!=="check") return new Response("rp2.1234567890."+"a".repeat(32)+"\n");
+          if (result===503) return new Response("<html>login</html>",{status:503});
+          if (result==="interrupted") return new Response(new ReadableStream({start(c){ c.error(new Error("interrupted")); }}));
+          return new Response(result);
+        }
         const {id,params:[step]} = JSON.parse(options.body);
         calls.push(step);
         const fail = fault && step===phase;
@@ -500,11 +508,24 @@ test("the experimental viewer drops authorization and stops on a locked or uncon
     const next = timers.get(2000);
     timers.delete(2000);
     await next();
+    if (result==="busy") {
+      assert.equal(label,badge);
+      assert.ok(timers.has(2000));
+      return;
+    }
     assert.equal(context.current,null);
     assert.deepEqual([label,...timers.keys()], result==="offline" ? [badge,4000] : [badge]);
     if (result==="offline") return;
+    if (badge==="授权未确认") {
+      assert.match(explanation,/后台连接.*重新选择查看凭证/);
+      assert.doesNotMatch(explanation,/登录/);
+    }
+    if (badge==="需登录") assert.match(explanation,/重新登录/);
     assert.equal(choose.textContent,"选择查看凭证");
     const before = requests;
+    context.document.hidden=true;
+    visible();
+    context.document.hidden=false;
     visible();
     await new Promise(setImmediate);
     assert.equal(requests,before);
