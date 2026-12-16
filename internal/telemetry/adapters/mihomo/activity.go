@@ -91,7 +91,11 @@ func members(data proxyReply) map[pathKey]member {
 				continue
 			}
 			k := pathKey{source, n.Name}
-			if _, dup := out[k]; dup || n.Provider != source {
+			provider := ""
+			if n.Provider != nil {
+				provider = *n.Provider
+			}
+			if _, dup := out[k]; dup || provider != source {
 				out[k] = member{}
 				continue
 			}

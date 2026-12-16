@@ -4,10 +4,64 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
+
+func TestCompatibleGroupReferences(t *testing.T) {
+	const inventory = `{"providers":{
+		"default":{"type":"Proxy","vehicleType":"Compatible","proxies":[{"name":"child","type":"Selector","provider-name":""}]},
+		"parent":{"type":"Proxy","vehicleType":"Compatible","proxies":[{"name":"child","type":"Selector","provider-name":""}]},
+		"s":{"name":"s","type":"Proxy","vehicleType":"Inline","proxies":[{"name":"node","type":"Http","provider-name":"s"}]}
+	}}`
+	const groups = `{"proxies":[
+		{"name":"parent","type":"Selector","all":["child"],"now":"child"},
+		{"name":"child","type":"Selector","all":["node"],"now":"node"}
+	]}`
+	for _, tc := range []struct {
+		name, inventory, groups string
+		want                    bool
+	}{
+		{"same reference", inventory, groups, true},
+		{"real node collision", strings.Replace(inventory, `"name":"node"`, `"name":"child"`, 1), groups, false},
+		{"static collision", strings.Replace(inventory, `"type":"Selector"`, `"type":"Http"`, 1), groups, false},
+		{"wrong type", inventory, strings.Replace(groups, `"child","type":"Selector"`, `"child","type":"Fallback"`, 1), false},
+		{"duplicate member", inventory, strings.Replace(groups, `["child"]`, `["child","child"]`, 1), false},
+		{"unexpected provider", strings.Replace(inventory, `"provider-name":""`, `"provider-name":"s"`, 1), groups, false},
+		{"missing provider", strings.Replace(inventory, `,"provider-name":""`, "", 1), groups, false},
+		{"null provider", strings.Replace(inventory, `"provider-name":""`, `"provider-name":null`, 1), groups, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var p proxyReply
+			var g groupReply
+			if json.Unmarshal([]byte(tc.inventory), &p) != nil || json.Unmarshal([]byte(tc.groups), &g) != nil {
+				t.Fatal("invalid fixture")
+			}
+			c := &Client{}
+			providers, owners := c.providers(p)
+			projected := c.groups(g, owners)
+			if providers.Value == nil || len(*providers.Value) != 1 || projected.Value == nil || len(*projected.Value) != 2 {
+				t.Fatal("lost groups or counted a reference as a source")
+			}
+			for _, group := range *projected.Value {
+				if group.ID != c.id("group", "parent") {
+					continue
+				}
+				if tc.want {
+					if group.Choice.State != domain.Observed || group.Choice.Value == nil || *group.Choice.Value != (domain.Choice{GroupID: c.id("group", "child")}) {
+						t.Fatalf("lost child group: %v", group.Choice)
+					}
+				} else if group.Choice.State != domain.Unknown || group.Choice.Value != nil {
+					t.Fatal("resolved an ambiguous choice")
+				}
+				return
+			}
+			t.Fatal("parent missing")
+		})
+	}
+}
 
 func TestPartialProviderInventory(t *testing.T) {
 	const inventory = `{"providers":{
@@ -120,7 +174,7 @@ func TestIncompleteCompatibleAndInvalidProviders(t *testing.T) {
 				}
 				return
 			}
-			if s.State != domain.Observed || s.Value == nil || len(*s.Value) != 1 || (*s.Value)[0].ID != c.id("provider", "ok") || owners["n"] != "" {
+			if s.State != domain.Observed || s.Value == nil || len(*s.Value) != 1 || (*s.Value)[0].ID != c.id("provider", "ok") || owners != nil {
 				t.Fatalf("incomplete compatible inventory: %v, owners %v", s, owners)
 			}
 		})

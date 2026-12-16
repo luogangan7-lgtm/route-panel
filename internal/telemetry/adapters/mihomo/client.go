@@ -188,13 +188,13 @@ func (x *exchange) traffic() domain.Reading[domain.Traffic] {
 	return t.reading()
 }
 
-func (x *exchange) inventory(s *domain.Snapshot) (proxyReply, map[string]string) {
+func (x *exchange) inventory(s *domain.Snapshot) (proxyReply, targets) {
 	var p proxyReply
 	if why := x.get("/providers/proxies", true, 512<<10, &p); why != "" {
 		s.Providers = missing[[]domain.Provider](why)
 		return proxyReply{}, nil
 	}
-	var owners map[string]string
+	var owners targets
 	s.Providers, owners = x.client.providers(p)
 	if s.Providers.State != domain.Observed {
 		return proxyReply{}, nil
@@ -206,7 +206,7 @@ func (session *exchange) inspect(earlyInventory *proxyReply) domain.Snapshot {
 	c := session.client
 	s := empty("not_observed")
 	s.Controller = domain.Known("v1.19.35")
-	var owners map[string]string
+	var owners targets
 	if earlyInventory != nil {
 		*earlyInventory, owners = session.inventory(&s)
 		if s.Providers.Reason == "denied" {
