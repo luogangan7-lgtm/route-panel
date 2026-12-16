@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -13,6 +15,31 @@ import (
 
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/center"
 )
+
+type replyProbe func(*http.Request) (*http.Response, error)
+
+func (f replyProbe) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestPanelReply(t *testing.T) {
+	for _, code := range []int{200, 302, 503} {
+		calls := 0
+		probe := replyProbe(func(r *http.Request) (*http.Response, error) {
+			calls++
+			body, err := io.ReadAll(r.Body)
+			r.Body.Close()
+			end, limited := r.Context().Deadline()
+			if err != nil || string(body) != "rp2.sample-_" || !limited || time.Until(end) > 2*time.Second ||
+				r.URL.String() != "http://127.0.0.1:3030/_resp/12345678" || r.Method != "POST" ||
+				r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
+				t.Fatal("unexpected software center reply")
+			}
+			return &http.Response{StatusCode: code, Body: http.NoBody, Header: http.Header{"Location": {"https://example.invalid/"}}}, nil
+		})
+		if postPanelReply(probe, "12345678", "rp2.sample-_") != (code == 200) || calls != 1 {
+			t.Fatalf("reply status %d, calls %d", code, calls)
+		}
+	}
+}
 
 func TestPanelCommandOwnership(t *testing.T) {
 	f := center.Files{Home: t.TempDir(), Run: t.TempDir()}

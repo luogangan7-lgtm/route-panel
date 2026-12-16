@@ -10,14 +10,13 @@ case "$3" in ''|*[!A-Za-z0-9_.-]*) exit 1;; esac
 [ "${#3}" -le 16384 ] || exit 1
 @LOADER@
 exec 9</koolshare
-rp_answer=rp2.locked
-if prepare_center /koolshare/bin/routepanel-center.tar.gz &&
-    response=$(printf '%s' "$3" | "$manager" rpc "$2" 2>/dev/null); then
-    case "$response" in rp2.?*) rp_answer=$response;; esac
+if prepare_center /koolshare/bin/routepanel-center.tar.gz; then
+    printf '%s' "$3" | "$manager" rpc "$2" "$1" >/dev/null 2>&1
+    exit 0
 fi
-# V1.9.67 ends with a test for the optional /tmp/.xt file.
+# The manager never ran. Only the fixed rejection can go through base.sh.
 set +efu
 . /koolshare/scripts/base.sh
 set -efu
 command -v http_response >/dev/null
-http_response "$rp_answer" >/dev/null 2>&1
+http_response "rp2.locked" >/dev/null 2>&1
