@@ -184,6 +184,7 @@ type service struct {
 	job      chan string
 	op, code string
 	digest   [32]byte
+	upload   upload
 }
 
 func (s *service) collect() {
@@ -196,6 +197,9 @@ func (s *service) collect() {
 
 func (s *service) request(raw []byte) ([]byte, bool) {
 	s.collect()
+	if s.upload.data != nil && !time.Now().Before(s.upload.deadline) {
+		s.upload = upload{}
+	}
 	if string(raw) == "shutdown" {
 		if s.job == nil {
 			v := s.p.view("idle")
@@ -211,18 +215,29 @@ func (s *service) request(raw []byte) ([]byte, bool) {
 	if d.Decode(&cmd) != nil || d.Decode(new(any)) != io.EOF {
 		return nil, false
 	}
+	part := cmd.Action == "import" || cmd.Action == "preview" && cmd.Data != nil
+	if cmd.Gzip && cmd.Action != "import" || cmd.AllowHTTP && cmd.Action != "preview" && cmd.Action != "refresh" {
+		return nil, false
+	}
+	if part && cmd.Link != "" || !part && (cmd.Data != nil || cmd.Offset != 0 || cmd.Size != 0 || cmd.Digest != "") {
+		return nil, false
+	}
 	switch cmd.Action {
 	case "status":
 		if s.job == nil {
-			v := s.p.view(s.code)
-			v.Operation = s.op
+			code, op := s.code, s.op
+			if s.upload.data != nil {
+				code, op = "incomplete", s.upload.operation
+			}
+			v := s.p.view(code)
+			v.Operation = op
 			if v.Code == "unknown" && v.Known {
 				v.Known = false
 				s.code = "idle"
 			}
 			return viewBytes(v), false
 		}
-	case "preview", "select", "refresh", "apply", "start", "stop", "cancel", "rollback", "recover":
+	case "import", "preview", "select", "refresh", "apply", "start", "stop", "cancel", "rollback", "recover":
 		if !operationID.MatchString(cmd.Operation) || cmd.Action != "preview" && cmd.Link != "" {
 			return nil, false
 		}
@@ -230,6 +245,17 @@ func (s *service) request(raw []byte) ([]byte, bool) {
 			return nil, false
 		}
 		if s.job == nil && s.op != cmd.Operation {
+			if part {
+				if !s.stage(&cmd) {
+					return nil, false
+				}
+				if cmd.Offset < cmd.Size {
+					s.code = "idle"
+					return viewBytes(panelView{Code: "received", Operation: cmd.Operation, Offset: cmd.Offset}), false
+				}
+			} else {
+				s.upload = upload{}
+			}
 			s.job = make(chan string, 1)
 			s.op = cmd.Operation
 			s.digest = sha256.Sum256(raw)
@@ -264,11 +290,16 @@ func listenPanel(ctx context.Context, f center.Files) error {
 	stop := context.AfterFunc(ctx, func() { l.Close() })
 	defer stop()
 	for {
-		if l.SetDeadline(time.Now().Add(3*time.Minute)) != nil {
+		deadline := time.Now().Add(3 * time.Minute)
+		if s.upload.data != nil && s.upload.deadline.Before(deadline) {
+			deadline = s.upload.deadline
+		}
+		if l.SetDeadline(deadline) != nil {
 			return errors.New("listener closed")
 		}
 		c, err := l.AcceptUnix()
 		if errors.Is(err, os.ErrDeadlineExceeded) {
+			s.upload = upload{}
 			s.collect()
 			if s.job == nil {
 				v := s.p.view("idle")

@@ -130,7 +130,8 @@
   const messages = {
     preview:"已核对候选配置。确认前不会切换出口。", applied:"已保存订阅，已核对新版本正在运行。",
     started:"路由器本机代理已启动。", stopped:"代理已停止，订阅仍保存在路由器上。",
-    source_failed:"无法读取订阅。请检查 HTTPS 链接、网络和订阅格式。当前配置没有更换。",
+    incomplete:"上次传输未完成，尚未应用。请重新粘贴或选择文件。",
+    source_failed:"无法读取订阅或配置。请检查地址、网络和内容格式。当前配置没有更换。",
     engine_failed:"内核准备失败。请检查路由器可用内存和下载连接，稍后重试。",
     node_failed:"无法解析所选节点，请尝试其他节点。", unsupported:"当前节点参数暂不支持，请选其他节点。",
     check_failed:"内核未通过配置校验，请更换节点。", expired:"预览已过期，请重新预览。",
@@ -155,17 +156,20 @@
     }
     el("heading").textContent = title;
     el("intro").textContent = intro;
-    if (id !== "edit") el("link").value = "";
+    clearInput();
   }
   function badge(text,on = false) {
     el("badge").textContent = text;
     el("badge").classList.toggle("on",on);
   }
   const node = (i,protocol) => "节点 "+String(i+1).padStart(2,"0")+" · "+protocol.toUpperCase();
+  const method = v => v.Local ? "重新导入" : v.HTTP ? "手动更新 · HTTP" : "手动更新";
+  const sourceName = v => v.Local ? "本地导入" : "家庭订阅";
   function edit() {
-    show("edit", state.Revision ? "订阅管理" : "添加订阅", "由路由器读取订阅，先检查节点，再确认是否启用。");
+    show("edit", state.Revision ? "订阅管理" : "添加订阅", "由路由器读取订阅或配置。预览后选择一个节点，再确认是否启用。");
     el("existing").hidden = !state.Revision;
-    el("label").textContent = state.Revision ? "更换订阅链接" : "订阅链接";
+    el("label").textContent = state.Revision ? "更换链接、节点或配置" : "订阅链接、节点或配置";
+    el("source").textContent = sourceName(state);
     el("details").textContent = state.Revision ? state.Count+" 个候选 · "+node(state.Selected,state.Protocol) : "";
     el("refresh").disabled = el("preview").disabled = !!state.Revision && !state.Running;
     if (el("preview").disabled) note(messages.start_first,"warn");
@@ -174,7 +178,8 @@
     show("overview","网络总览","查看路由器本机代理的运行状态和当前出口。");
     el("live").textContent = state.Running ? "运行中" : "已停止";
     el("local").textContent = state.Running ? "127.0.0.1 · 28741　仅路由器本机可用" : "未开启转发，家庭终端保持原有网络设置。";
-    el("saved").textContent = state.Revision ? "家庭订阅 · 版本 "+state.Revision : "未添加";
+    el("saved").textContent = state.Revision ? sourceName(state)+" · 版本 "+state.Revision : "未添加";
+    el("method").textContent = state.Revision ? method(state) : "未设置";
     el("active").textContent = state.Revision ? node(state.Selected,state.Protocol) : "未选择";
     el("toggle").textContent = state.Ready ? (state.Running ? "停止服务" : "关闭内核") : state.Revision ? "启动服务" : "添加订阅";
     el("manage").hidden = !state.Ready && !state.Revision;
@@ -184,6 +189,8 @@
     show("review",v.Rollback ? "回退预览" : "订阅预览", v.Rollback ?
       "使用上一次保存的出口恢复服务，不会重新获取订阅。确认后将生成新版本。" :
       "只会应用所选的一个节点。预览到期后需要重新检查。");
+    el("reviewSource").textContent = sourceName(v);
+    el("nextMethod").textContent = method(v);
     el("previous").textContent = state.Revision ? node(state.Selected,state.Protocol) : "未选择";
     el("count").textContent = v.Protocols.length+" 个"+(v.Excluded ? " · 已跳过 "+v.Excluded+" 个" : "");
     el("nodes").replaceChildren(...v.Protocols.map((p,i) => new Option(node(v.Rollback ? v.Index : i,p),String(i))));
@@ -231,15 +238,31 @@
     badge(v.Running ? "本机代理运行中" : "已配对",true);
     note(messages[v.Code],["preview","canceled","started","applied","stopped","recovered"].includes(v.Code) ? "" : "warn");
     if (v.Preview) review(v.Preview);
-    else if (v.Code === "canceled" || v.Code === "source_failed" || !v.Revision && v.Code !== "stopped") edit();
+    else if (v.Code === "canceled" || v.Code === "source_failed" || v.Code === "incomplete" || !v.Revision && v.Code !== "stopped") edit();
     else overview();
   }
 
-  async function run(action, detail = {}) {
+  async function call(body) {
+    const challenge = await rpc("challenge","0");
+    check(/^[\w-]{32}$/.test(challenge));
+    const packet = await encrypt("call",JSON.stringify({origin,challenge,body}));
+    const result = await submit("call",packet);
+    active.signal.throwIfAborted();
+    return JSON.parse(result);
+  }
+
+  async function run(action, detail = {}, file) {
     if (active || document.hidden) return;
     clearTimeout(timer);
     active = new AbortController();
-    const timeout = setTimeout(() => active?.abort(), 18000);
+    const stop = () => active?.abort();
+    let timeout = setTimeout(stop,18000);
+    // Keep large subscription URLs on the same measured path as documents.
+    if (detail.Link && utf.encode(detail.Link).length > 720) {
+      file = new Blob([detail.Link]);
+      delete detail.Link;
+    }
+    const deadline = file && setTimeout(stop,600000);
     // Leave the live status message outside the disabled controls.
     const panel = screen && el(screen);
     if (panel) panel.inert = true;
@@ -273,13 +296,39 @@
         waiting = body.Operation = Array.from(crypto.getRandomValues(new Uint8Array(16)), n=>n.toString(16).padStart(2,"0")).join("");
         note("正在发送…","busy");
       }
-      const challenge = await rpc("challenge","0");
-      check(/^[\w-]{32}$/.test(challenge));
-      const packet = await encrypt("call",JSON.stringify({origin,challenge,body}));
-      const result = await submit("call",packet);
-      active.signal.throwIfAborted();
+      let result;
+      if (file) {
+        let data = new Uint8Array(await file.arrayBuffer());
+        check(data.length > 0 && data.length <= 256*1024);
+        const Digest = encode(await crypto.subtle.digest("SHA-256",data));
+        // Larger arguments may not reach the script on Software Center 1.9.67.
+        const step = 720;
+        if (action==="import" && data.length>step && typeof CompressionStream==="function") {
+          const stream = file.stream().pipeThrough(new CompressionStream("gzip"));
+          const packed = new Uint8Array(await new Response(stream).arrayBuffer());
+          if (packed.length < data.length) {
+            data = packed;
+            body.Gzip = true;
+          }
+        }
+        for (let offset = 0; offset < data.length; offset += step) {
+          if (offset) {
+            clearTimeout(timeout);
+            timeout = setTimeout(stop,18000);
+            await checkPage();
+          }
+          const part = data.subarray(offset,offset+step);
+          const next = offset+part.length;
+          note("正在加密发送 · "+Math.floor(next*100/data.length)+"%","busy");
+          result = await call({...body,Offset:offset,Size:data.length,Digest,Data:btoa(String.fromCharCode(...part))});
+          if (next < data.length) check(result.Code==="received" && result.Operation===body.Operation && result.Offset===next);
+        }
+        check(result.Code!=="received");
+      } else {
+        result = await call(body);
+      }
       if (pending) await pairingKey(null,pending);
-      render(JSON.parse(result));
+      render(result);
     } catch (error) {
       const retryPair = !!pending && error === locked;
       uncertain(!isSecureContext || location.protocol !== "https:" ? "请使用受信任的 HTTPS 管理地址打开插件。" :
@@ -289,6 +338,7 @@
         !key ? "无法核对配对环境。请从软件中心重新打开，允许此网站保存数据。" : messages.unknown, retryPair);
     } finally {
       clearTimeout(timeout);
+      if (deadline) clearTimeout(deadline);
       if (panel) panel.inert = false;
       nav.inert = false;
       el("pair").textContent = "配对此浏览器";
@@ -304,16 +354,82 @@
   el("home").onclick = el("back").onclick = () => { note(""); overview(); };
   el("subs").onclick = el("manage").onclick = () => { note(""); edit(); };
   el("toggle").onclick = () => state.Ready ? run("stop") : state.Revision ? run("start") : edit();
-  el("refresh").onclick = () => { el("link").value = ""; run("refresh"); };
+  let selected, plainRequest;
+  const fileHelp = el("fileInfo").textContent;
+  function clearInput() {
+    selected = plainRequest = null;
+    el("link").value = el("file").value = "";
+    el("fileInfo").textContent = fileHelp;
+    el("clear").hidden = el("plain").hidden = true;
+    el("inputArea").hidden = el("link").disabled = false;
+    el("refresh").hidden = !!state?.Local;
+  }
+  function selectDocument(blob, label) {
+    clearInput();
+    if (!blob.size || blob.size > 256*1024) {
+      note("请选择非空内容，最大 256 KiB。","warn");
+      return;
+    }
+    selected = blob;
+    el("link").disabled = true;
+    el("clear").hidden = false;
+    el("fileInfo").textContent = label+" · "+Math.ceil(blob.size/1024)+" KiB";
+    note("");
+  }
+  el("browse").onclick = () => el("file").click();
+  el("file").onchange = () => {
+    const file = el("file").files[0];
+    if (file) selectDocument(file.slice(), "已选择文件");
+  };
+  el("clear").onclick = () => { clearInput(); el("link").focus(); };
+  // A password input drops newlines. Preserve the original paste in memory.
+  el("link").onpaste = event => {
+    const text = event.clipboardData?.getData("text/plain");
+    if (!text || !/[\r\n]/.test(text) && text.length <= 8192) return;
+    event.preventDefault();
+    const value = text.trim();
+    if (/^https?:\/\//.test(value) && !/[\r\n]/.test(value)) el("link").value = value;
+    else selectDocument(new Blob([text]), "已粘贴内容");
+  };
+  function confirmHTTP(action, detail) {
+    clearInput();
+    plainRequest = {action, detail};
+    el("inputArea").hidden = el("refresh").hidden = true;
+    el("plain").hidden = false;
+    note("");
+    el("decline").focus();
+  }
+  el("decline").onclick = () => { clearInput(); el("link").focus(); };
+  el("allow").onclick = () => {
+    if (!plainRequest) return;
+    const {action,detail} = plainRequest;
+    clearInput();
+    return run(action,{...detail,AllowHTTP:true});
+  };
+  el("refresh").onclick = () => {
+    clearInput();
+    if (state.HTTP) return confirmHTTP("refresh",{});
+    return run("refresh");
+  };
   el("preview").onclick = () => {
-    const Link = el("link").value.trim();
-    if (!Link.startsWith("https://") || Link.length > 8192) {
-      note("请填写完整的 HTTPS 订阅链接。","warn");
+    const raw = el("link").value;
+    const Link = raw.trim();
+    const file = selected;
+    clearInput();
+    if (file) return run("import",{},file);
+    if (!Link) {
+      note("请粘贴订阅链接、节点或配置，或选择文件。","warn");
       el("link").focus();
       return;
     }
-    el("link").value = "";
-    run("preview",{Link});
+    if (!/^https?:\/\//.test(Link)) {
+      const content = new Blob([raw]);
+      if (content.size > 256*1024) return note("配置最大 256 KiB。","warn");
+      return run("import",{},content);
+    }
+    if (utf.encode(Link).length > 8192) return note("订阅链接最长 8192 字节。","warn");
+    if (Link.startsWith("http://")) return confirmHTTP("preview",{Link});
+    return run("preview",{Link});
   };
   el("nodes").onchange = () => run("select",{Index:el("nodes").selectedIndex,Confirm:state.Preview.Confirm});
   el("cancel").onclick = () => run("cancel",{Confirm:state.Preview.Confirm});
@@ -321,7 +437,7 @@
   function pause() {
     clearTimeout(timer);
     active?.abort();
-    el("link").value = "";
+    clearInput();
     if (screen !== "enroll") uncertain("已暂停读取。请重新核对当前状态。");
   }
   addEventListener("pagehide",pause);

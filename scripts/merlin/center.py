@@ -64,8 +64,8 @@ grant=/tmp/var/wwwext/routepanel-enroll.asp""",
     rmdir "$work/engine/even" "$work/engine/odd" "$work/engine" "$work/broker" "$work" 2>/dev/null || :
     rmdir /jffs/routepanel-center/state /jffs/routepanel-center 2>/dev/null || :""",
         "CLEAN": """    "$manager" remove-center || { echo 'RoutePanel 正在工作或状态未确认。请先在插件中停止服务。'; exit 1; }""",
-        "VERSION": "0.2.2", "DESC": "订阅管理与路由器本机代理。需要浏览器配对。",
-        "SUCCESS": "RoutePanel 0.2.2 已安装。已有配对请用原浏览器打开，首次使用请在十分钟内配对。",
+        "VERSION": "0.3.0", "DESC": "订阅管理与路由器本机代理。需要浏览器配对。",
+        "SUCCESS": "RoutePanel 0.3.0 已安装。已有配对请用原浏览器打开，首次使用请在十分钟内配对。",
     }, reserve=(256 << 10, 768 << 10, 768 << 10, 64, 48 << 10, 48 << 10, 1024))
     return archive(files, "routepanel")
 

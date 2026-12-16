@@ -6,6 +6,33 @@ import (
 	"testing"
 )
 
+func TestLocalSourceHistory(t *testing.T) {
+	f := isolated(t)
+	remote := Source{Change: "remote", Link: "https://example.invalid/one"}
+	local := Source{Local: true, Protocol: "ss", Count: 3, Selected: 1, Change: "local"}
+	if f.StageSource("", remote) != nil || f.StageSource(remote.Change, local) != nil {
+		t.Fatal("local import requires no URL")
+	}
+	if s, err := f.Source(local.Change); err != nil || s != local || s.Link != "" {
+		t.Fatal("cannot restore local metadata")
+	}
+	if previous, err := f.Previous(local.Change); err != nil || previous != remote {
+		t.Fatal("lost previous remote")
+	}
+	for _, bad := range []Source{{Change: "missing"}, {Change: "mixed", Link: remote.Link, Local: true}} {
+		if f.StageSource(local.Change, bad) == nil {
+			t.Fatal("ambiguous source")
+		}
+	}
+	remote.Change = "again"
+	if f.StageSource(local.Change, remote) != nil {
+		t.Fatal("remote update")
+	}
+	if previous, err := f.Previous(remote.Change); err != nil || previous != local {
+		t.Fatal("lost previous local import")
+	}
+}
+
 func TestSelectOnlyConfirmedSource(t *testing.T) {
 	f := isolated(t)
 	a := Source{Change: "a", Link: "https://example.invalid/a"}

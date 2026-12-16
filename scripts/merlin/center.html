@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="routepanel" content="center-0.2.2">
+<meta name="routepanel" content="center-0.3.0">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-@SCRIPTHASH@'; style-src 'sha256-@STYLEHASH@'; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="referrer" content="same-origin">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -17,7 +17,7 @@
     <button id="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>网络总览</button>
     <button id="subs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h16v18H4zM8 8h8M8 12h8M8 16h4"/></svg>订阅管理</button>
   </nav>
-  <footer><a href="/Module_Softcenter.asp">← 返回软件中心</a><small>RoutePanel 0.2.2</small></footer>
+  <footer><a href="/Module_Softcenter.asp">← 返回软件中心</a><small>RoutePanel 0.3.0</small></footer>
 </aside>
 <main>
   <header><h1 id="heading">设备配对</h1><p id="intro">正在核对当前浏览器的配对状态。</p></header>
@@ -46,28 +46,40 @@
       <h2>路由器本机代理</h2><strong id="live"></strong><p id="local"></p>
       <div class="buttons"><button id="toggle" class="primary"></button><button id="manage">管理订阅</button><button id="rollback" hidden>预览上一版</button></div>
     </section>
-    <section class="tips"><h2>当前出口</h2><dl><dt>订阅</dt><dd id="saved"></dd><dt>选用节点</dt><dd id="active"></dd><dt>更新方式</dt><dd>手动更新</dd><dt>家庭终端</dt><dd>未接管</dd></dl></section>
+    <section class="tips"><h2>当前出口</h2><dl><dt>订阅</dt><dd id="saved"></dd><dt>选用节点</dt><dd id="active"></dd><dt>更新方式</dt><dd id="method">手动更新</dd><dt>家庭终端</dt><dd>未接管</dd></dl></section>
   </div>
   <div class="grid" id="edit" hidden>
     <section>
       <h2>订阅信息</h2>
-      <div id="existing" hidden><div class="row"><strong>家庭订阅</strong><button id="refresh">检查更新</button></div><p id="details"></p></div>
-      <label for="link" id="label">订阅链接</label>
-      <input type="password" id="link" autocomplete="off" inputmode="url" autocapitalize="off" spellcheck="false" maxlength="8192" placeholder="https://…" aria-describedby="privacy">
-      <p class="caption" id="privacy">链接只发往路由器。确认后保存在路由器私有目录，页面不回显。</p>
-      <div class="buttons"><button id="back">取消</button><button class="primary" id="preview">预览节点</button></div>
+      <div id="existing" hidden><div class="row"><strong id="source">家庭订阅</strong><button id="refresh">检查更新</button></div><p id="details"></p></div>
+      <div id="inputArea">
+        <label for="link" id="label">订阅链接、节点或配置</label>
+        <input type="password" id="link" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="粘贴链接、Base64 或整段配置" aria-describedby="privacy">
+        <p class="caption" id="privacy">内容加密发送给路由器，页面不回显。多个节点请每行粘贴一条。</p>
+        <div class="file">
+          <input type="file" id="file" accept=".yaml,.yml,.json,.txt,.conf" hidden>
+          <button id="browse" aria-describedby="fileInfo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v12H3zM12 17v-6m-3 3 3-3 3 3"/></svg>选择文件</button>
+          <span id="fileInfo" class="caption" role="status">YAML、JSON 或 TXT，最大 256 KiB</span>
+          <button id="clear" hidden>清除</button>
+        </div>
+        <div class="buttons"><button id="back">取消</button><button class="primary" id="preview">预览节点</button></div>
+      </div>
+      <div id="plain" hidden>
+        <div class="hint" role="alert"><strong>此订阅使用明文 HTTP</strong><p>从路由器到订阅服务的连接未加密。沿途可能有人读取链接和节点密码，或篡改配置。建议改用 HTTPS。</p></div>
+        <div class="buttons"><button id="decline">返回</button><button class="primary" id="allow">同意本次读取</button></div>
+      </div>
     </section>
     <section class="tips">
       <h2>只导入节点</h2>
-      <ul><li>支持 HTTPS 订阅<p>使用带 proxies 列表的 Clash 或 Mihomo 配置，最大 256 KiB。</p></li>
-        <li>保留现有网络设置<p>忽略订阅里的规则、端口和 DNS 设置。</p></li>
-        <li>先预览再确认<p>首次预览需要下载并校验内核，可能需要几分钟。</p></li></ul>
+      <ul><li>订阅链接<p>支持 HTTPS 和 HTTP。使用 HTTP 时，每次读取前都会请你确认。</p></li>
+        <li>节点分享与本地配置<p>支持 Hysteria2、TUIC、VLESS、VMess、Shadowsocks 和 Trojan。配置文件只读取 Clash 或 Mihomo 的节点列表。</p></li>
+        <li>先预览再选择<p>保留现有规则、端口和 DNS 设置。首次预览需要下载并校验内核，可能需要几分钟。</p></li></ul>
     </section>
   </div>
   <div class="grid" id="review" hidden>
     <section>
-      <h2>家庭订阅</h2>
-      <dl><dt>当前出口</dt><dd id="previous"></dd><dt>候选节点</dt><dd id="count"></dd><dt>更新方式</dt><dd>手动更新</dd></dl>
+      <h2 id="reviewSource">家庭订阅</h2>
+      <dl><dt>当前出口</dt><dd id="previous"></dd><dt>候选节点</dt><dd id="count"></dd><dt>更新方式</dt><dd id="nextMethod">手动更新</dd></dl>
       <label for="nodes">选用节点</label>
       <select id="nodes"></select>
       <p id="verification" class="caption"></p>

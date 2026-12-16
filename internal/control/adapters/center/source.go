@@ -13,6 +13,7 @@ import (
 type Source struct {
 	Change   string
 	Link     string
+	Local    bool `json:",omitempty"`
 	Protocol string
 	Count    int
 	Selected int
@@ -20,6 +21,10 @@ type Source struct {
 
 func (Source) String() string   { return "[private source]" }
 func (Source) GoString() string { return "[private source]" }
+
+func (s Source) validOrigin() bool {
+	return s.Local == (s.Link == "") && len(s.Link) <= 8192
+}
 
 func (f Files) Source(change string) (Source, error) {
 	if change == "" {
@@ -53,7 +58,7 @@ func (f Files) history(change string) ([]Source, error) {
 		return nil, denied
 	}
 	for i, s := range pair {
-		if s.Change == change && s.Link != "" {
+		if s.Change == change && s.validOrigin() {
 			return pair[i:min(i+2, len(pair))], nil
 		}
 	}
@@ -62,7 +67,7 @@ func (f Files) history(change string) ([]Source, error) {
 
 func (f Files) StageSource(previous string, next Source) error {
 	prior, err := f.history(previous)
-	if err != nil || next.Change == "" || next.Change == previous || len(next.Link) == 0 || len(next.Link) > 8192 {
+	if err != nil || next.Change == "" || next.Change == previous || !next.validOrigin() {
 		return denied
 	}
 	dir, err := os.Open(f.Home)
