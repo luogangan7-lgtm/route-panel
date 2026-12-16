@@ -9,9 +9,11 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -268,19 +270,137 @@ func TestPanelSkipsInapplicableFeedNodes(t *testing.T) {
   - {name: ZeroPort, type: hysteria2, server: 8.8.4.4, port: 0, password: fixture}
 `)
 	d, err := p.load(panelCommand{Action: "import", Data: mixed, Revision: 1})
-	if err != nil || d == nil || d.preview.Excluded != 5 || len(d.preview.Protocols) != 1 || d.preview.Protocols[0] != "hysteria2" || d.source.Count != 1 {
+	if err != nil || d == nil || d.preview.Excluded != 3 || len(d.preview.Protocols) != 3 ||
+		!reflect.DeepEqual(d.preview.Protocols, []string{"hysteria2", "hysteria2", "anytls"}) || d.source.Count != 3 {
 		t.Fatalf("mixed local feed preview: %v %+v", err, d)
 	}
-	item, err := d.feed.PrivateNode(t.Context(), 0)
-	if err != nil || bytes.Contains(item, []byte("null")) || bytes.Contains(item, []byte(`"ports"`)) || bytes.Contains(item, []byte(`"foo"`)) {
-		t.Fatalf("retained node contains null or unknown fields: %s %v", item, err)
-	}
-	profile, err := makeProfile(item)
-	if err != nil || bytes.Contains(profile, []byte("null")) || bytes.Contains(profile, []byte(`"ports"`)) || bytes.Contains(profile, []byte(`"foo"`)) {
-		t.Fatalf("compiled profile contains null or unknown fields: %s %v", profile, err)
+	for i := range d.preview.Protocols {
+		item, err := d.feed.PrivateNode(t.Context(), i)
+		if err != nil || bytes.Contains(item, []byte("null")) || bytes.Contains(item, []byte(`"ports"`)) || bytes.Contains(item, []byte(`"foo"`)) {
+			t.Fatalf("retained node %d contains null or unknown fields: %s %v", i, item, err)
+		}
+		profile, err := makeProfile(item)
+		if err != nil || bytes.Contains(profile, []byte("null")) || bytes.Contains(profile, []byte(`"ports"`)) || bytes.Contains(profile, []byte(`"foo"`)) {
+			t.Fatalf("compiled profile %d contains null or unknown fields: %s %v", i, profile, err)
+		}
 	}
 	empty := []byte("proxies: [{name: Only, type: hysteria2, server: 8.8.4.4, port: 443, password: null}]")
 	if d, err := p.load(panelCommand{Action: "import", Data: empty, Revision: 2}); err == nil || d != nil || p.problem != "" {
 		t.Fatal("all-inapplicable local feed accepted or classified")
+	}
+}
+
+type riskReporter interface {
+	Risk(int) bool
+}
+
+func syntheticPanelYAML() string {
+	const uuid = "12345678-0000-0000-0000-012345678912"
+	key := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte("x"), 32))
+	return fmt.Sprintf(`proxies:
+  - name: Vision
+    type: vless
+    server: 8.8.4.4
+    port: 443
+    uuid: %s
+    tls: true
+    servername: vision.example.org
+    flow: xtls-rprx-vision
+    reality-opts: {public-key: %s, short-id: '01ab'}
+    client-fingerprint: chrome
+  - name: WsPlain
+    type: vmess
+    server: 8.8.8.8
+    port: 443
+    uuid: %s
+    alterId: 0
+    cipher: auto
+    network: ws
+    tls: false
+    servername: ws.example.org
+    ws-opts:
+      path: /ws
+      headers: {Host: ws.example.org}
+  - name: Hy2
+    type: hysteria2
+    server: 1.1.1.1
+    port: 443
+    password: fixture-hy2
+    ports: null
+    fast-open: true
+    skip-cert-verify: true
+    sni: hy2.example.org
+    alpn: [h3]
+  - name: Tuic
+    type: tuic
+    server: 9.9.9.9
+    port: 443
+    uuid: %s
+    password: fixture-tuic
+    sni: tuic.example.org
+    alpn: [h3]
+    disable-sni: true
+    congestion-controller: bbr
+    reduce-rtt: true
+    udp-relay-mode: native
+    fast-open: true
+    skip-cert-verify: true
+  - name: Any
+    type: anytls
+    server: 4.2.2.2
+    port: 443
+    password: fixture-anytls
+    sni: anytls.example.org
+    client-fingerprint: chrome
+    idle-session-check-interval: 30
+    idle-session-timeout: 30
+    udp: true
+    skip-cert-verify: true
+`, uuid, key, uuid, uuid)
+}
+
+func TestPanelSyntheticProtocols(t *testing.T) {
+	p := &panel{ctx: t.Context()}
+	d, err := p.load(panelCommand{Action: "import", Data: []byte(syntheticPanelYAML()), Revision: 1})
+	if err != nil || d == nil || d.preview.Excluded != 0 || d.source.Count != 5 {
+		t.Fatalf("synthetic local feed preview: %v %+v", err, d)
+	}
+	want := []string{"vless", "vmess", "hysteria2", "tuic", "anytls"}
+	if !reflect.DeepEqual(d.preview.Protocols, want) {
+		t.Fatalf("protocols = %v, want %v", d.preview.Protocols, want)
+	}
+	rr, ok := any(d.feed).(riskReporter)
+	if !ok {
+		t.Fatal("feed does not expose fixed per-node risk marker")
+	}
+	wantRisk := []bool{false, true, true, true, true}
+	for i := range want {
+		item, err := d.feed.PrivateNode(t.Context(), i)
+		if err != nil {
+			t.Fatalf("private node %d: %v", i, err)
+		}
+		profile, err := makeProfile(item)
+		if err != nil || !bytes.Contains(profile, []byte(`"fallback":"default"`)) {
+			t.Fatalf("profile %d: %v", i, err)
+		}
+		if got := rr.Risk(i); got != wantRisk[i] {
+			t.Fatalf("node %d risk = %v, want %v", i, got, wantRisk[i])
+		}
+	}
+}
+
+func TestPanelRiskView(t *testing.T) {
+	v := pendingView{}
+	field := reflect.ValueOf(&v).Elem().FieldByName("Risk")
+	if !field.IsValid() || field.Kind() != reflect.Bool {
+		t.Fatal("pendingView lacks fixed boolean risk marker")
+	}
+	field.SetBool(true)
+	if !bytes.Contains(viewBytes(panelView{Preview: &v}), []byte(`"Risk":true`)) {
+		t.Fatal("risk marker missing from server view")
+	}
+	field.SetBool(false)
+	if !bytes.Contains(viewBytes(panelView{Preview: &v}), []byte(`"Risk":false`)) {
+		t.Fatal("safe node did not carry false risk marker")
 	}
 }

@@ -163,12 +163,31 @@ func rejected(t *testing.T, raw []byte, credential string) {
 	}
 }
 
+func TestProfileDepthBoundary(t *testing.T) {
+	valid := map[string]any{
+		"name": "sample", "type": "vmess", "server": "proxy.example", "port": 443, "uuid": testUUID,
+		"network": "ws", "tls": false,
+		"ws-opts": map[string]any{"path": "/ws", "headers": map[string]any{"Host": "edge.example.org"}},
+	}
+	compileFixture(t, nodeProfile(t, valid))
+
+	overDeep := map[string]any{
+		"name": "sample", "type": "vmess", "server": "proxy.example", "port": 443, "uuid": testUUID,
+		"network": "ws", "tls": false,
+		"ws-opts": map[string]any{"path": "/ws", "headers": map[string]any{"Host": map[string]any{"nested": "x"}}},
+	}
+	_, err := Compile([]byte(nodeProfile(t, overDeep)), token)
+	if err == nil || err.Error() != errJSON.Error() {
+		t.Fatalf("depth 8 profile was not rejected by strict JSON reader: %v", err)
+	}
+}
+
 func TestStrictProfile(t *testing.T) {
 	for _, tc := range []struct{ name, old, replacement string }{
 		{"duplicate", "\"version\":1", `"version":0,"\u0076ersion":1`},
 		{"wrong case", "mixedPort", "MixedPort"}, {"unknown root", `"version":1`, `"private-sentinel":1,"version":1`},
 		{"unknown source", `"id":"home"`, `"id":"home","path":"private-sentinel"`},
-		{"duplicate nested", `"port":19191`, `"port":1,"port":19191`}, {"unknown node", `"port":19191`, `"port":19191,"skip-cert-verify":true`},
+		{"duplicate nested", `"port":19191`, `"port":1,"port":19191`}, {"unknown node", `"port":19191`, `"port":19191,"unknown-node-field":true`},
 		{"not integer", "17890", "1.789e4"}, {"over port", "17890", "65536"}, {"zero port", "19191", "0"},
 		{"wrong type", "19191", `"19191"`}, {"unsupported version", `"version":1`, `"version":2`},
 		{"port collision", "17890", "19090"}, {"negative", "19191", "-2"}, {"wrong sources", `["away","home"]`, `null`},

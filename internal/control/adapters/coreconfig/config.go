@@ -103,7 +103,7 @@ func (o object) text(key string) string {
 
 // Token decoding keeps duplicate keys observable before a map can overwrite them.
 func readValue(d *json.Decoder, depth int) (any, error) {
-	if depth > 6 {
+	if depth > 7 {
 		return nil, errJSON
 	}
 	t, err := d.Token()

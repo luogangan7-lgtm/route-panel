@@ -41,7 +41,7 @@ type pendingView struct {
 	Index, Excluded int
 	Expires         int64
 	Confirm         string
-	Checked         bool
+	Checked, Risk   bool
 	Rollback        bool
 	Local, HTTP     bool
 }
@@ -280,6 +280,7 @@ func (p *panel) choose(d *pendingFeed, index int) string {
 	// fails validation. Never resolve the rest of the feed automatically.
 	d.profile = nil
 	d.preview.Index, d.preview.Checked = index, false
+	d.preview.Risk = d.feed.Risk(index)
 	d.preview.Confirm, d.preview.Expires = rand.Text(), time.Now().Add(2*time.Minute).UnixMilli()
 	if d.expiry != 0 {
 		d.preview.Expires = min(d.preview.Expires, d.expiry)

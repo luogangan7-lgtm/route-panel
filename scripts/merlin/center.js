@@ -209,6 +209,8 @@
     el("nodes").replaceChildren(...v.Protocols.map((p,i) => new Option(node(v.Rollback ? v.Index : i,p),String(i))));
     el("nodes").selectedIndex = v.Rollback ? 0 : v.Index;
     el("nodes").disabled = v.Rollback;
+    el("risk").textContent = v.Risk ? "该节点跳过证书校验或未启用传输 TLS，连接可能被监听或篡改。确认即表示你已知晓风险。" : "";
+    el("risk").hidden = !v.Risk;
     el("verification").textContent = v.Checked ? "配置已通过校验。尚未验证上游连通性。" : "所选节点未通过预览，暂时不能应用。";
     el("apply").disabled = !v.Checked;
     el("apply").textContent = v.Rollback ? "确认回退" : state.Running ? "确认切换" : "确认并启动";
