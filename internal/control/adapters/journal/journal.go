@@ -21,14 +21,15 @@ const (
 )
 
 type Journal struct {
-	home *os.Root
-	mu   sync.Mutex
-	dir  *os.File
-	rows []ctl.Record
+	home     *os.Root
+	syncFile func(*os.File) error
+	mu       sync.Mutex
+	dir      *os.File
+	rows     []ctl.Record
 }
 
 // New borrows an already opened home. Missing state never initializes itself.
-func New(home *os.Root) *Journal { return &Journal{home: home} }
+func New(home *os.Root) *Journal { return &Journal{home: home, syncFile: (*os.File).Sync} }
 
 // Initialize is a separate provisioning step for a fresh, dedicated directory.
 func Initialize(home *os.Root) error {
@@ -37,27 +38,38 @@ func Initialize(home *os.Root) error {
 		return err
 	}
 	defer j.Unlock()
-	if _, err := j.dir.ReadDir(1); err != io.EOF {
+	if entries, err := j.dir.ReadDir(1); len(entries) > 0 {
 		return ctl.ErrBusy
+	} else if err != io.EOF {
+		return ctl.ErrUnknown
 	}
 	return j.publish(nil)
 }
 
 func (j *Journal) enter() error {
-	if j.home == nil || !j.mu.TryLock() {
+	if j.home == nil {
+		return ctl.ErrUnknown
+	}
+	if !j.mu.TryLock() {
 		return ctl.ErrBusy
 	}
 	dir, err := j.home.Open(".")
 	if err != nil {
 		j.mu.Unlock()
-		return ctl.ErrBusy
+		return ctl.ErrUnknown
 	}
 	j.dir = dir
 	info, err := dir.Stat()
-	if err != nil || info.Mode() != os.ModeDir|0700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) ||
-		syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+	if err != nil || info.Mode() != os.ModeDir|0700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
 		j.Unlock()
-		return ctl.ErrBusy
+		return ctl.ErrUnknown
+	}
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		j.Unlock()
+		if err == syscall.EWOULDBLOCK {
+			return ctl.ErrBusy
+		}
+		return ctl.ErrUnknown
 	}
 	return nil
 }
@@ -200,9 +212,9 @@ func (j *Journal) publish(rows []ctl.Record) error {
 		return ctl.ErrUnknown
 	}
 	if _, err = f.Write(append(sum[:], body...)); err == nil {
-		err = f.Sync()
+		err = j.syncFile(f)
 	}
-	if closeErr := f.Close(); err != nil || closeErr != nil || j.home.Rename("changes.new", "changes") != nil || j.dir.Sync() != nil {
+	if closeErr := f.Close(); err != nil || closeErr != nil || j.home.Rename("changes.new", "changes") != nil || j.syncFile(j.dir) != nil {
 		return ctl.ErrUnknown
 	}
 	got, err := j.read()

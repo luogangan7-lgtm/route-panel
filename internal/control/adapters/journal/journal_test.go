@@ -25,6 +25,7 @@ type target struct {
 	view  ctl.Observation
 	calls int
 	crash bool
+	probe func()
 }
 
 func baseline(x ctl.Change) *target {
@@ -34,9 +35,17 @@ func baseline(x ctl.Change) *target {
 	}}
 }
 
-func (d *target) Inspect(ctl.Change) (ctl.Observation, error) { return d.view, nil }
+func (d *target) Inspect(ctl.Change) (ctl.Observation, error) {
+	if d.probe != nil {
+		d.probe()
+	}
+	return d.view, nil
+}
 func (d *target) ApplyIfCurrent(x ctl.Change) error {
 	d.calls++
+	if d.probe != nil {
+		d.probe()
+	}
 	if d.crash {
 		os.Exit(29) // Terminate without a reply, deferred flush or unlock.
 	}
@@ -72,6 +81,13 @@ func TestIndependentWriterAndLostReply(t *testing.T) {
 		if mode == "busy" {
 			if err := j.Lock(); err != ctl.ErrBusy {
 				t.Fatal("competing process entered", err)
+			}
+			c := ctl.Controller{Journal: j, Target: baseline(x)}
+			if _, err := c.Reconcile(x.Operation); err != ctl.ErrBusy {
+				t.Fatal("competing readback", err)
+			}
+			if _, err := c.RestoreIfOwned(x); err != ctl.ErrBusy {
+				t.Fatal("competing restore", err)
 			}
 			return
 		}
@@ -141,8 +157,38 @@ func TestIndependentWriterAndLostReply(t *testing.T) {
 	next.Candidate = ctl.Digest{4}
 	d = baseline(next)
 	c.Target = d
-	if s, err := c.ApplyOnce(c.PlanChange(next), next); s != ctl.Unchanged || err != nil || d.calls != 1 {
+	// Both previews precede the manual commit. The scheduled writer uses its own handle.
+	scheduled := next
+	scheduled.Operation++
+	other := baseline(scheduled)
+	timer := ctl.Controller{Journal: New(openHome(t, h.Name())), Target: other}
+	queued := timer.PlanChange(scheduled)
+	manual := c.PlanChange(next)
+	if !queued.CanApply() || !manual.CanApply() {
+		t.Fatal("expected two plans")
+	}
+	probes := 0
+	d.probe = func() {
+		probes++
+		if _, err := timer.ApplyOnce(queued, scheduled); err != ctl.ErrBusy || other.calls != 0 {
+			t.Fatal("scheduled writer entered", probes, err)
+		}
+		if _, err := timer.Reconcile(next.Operation); err != ctl.ErrBusy {
+			t.Fatal("scheduled readback entered", probes, err)
+		}
+		if probes == 2 && child("busy") != 0 {
+			t.Fatal("process lock lost after replacing journal")
+		}
+	}
+	if s, err := c.ApplyOnce(manual, next); s != ctl.Unchanged || err != nil || d.calls != 1 {
 		t.Fatal("second operation", s, err, d.calls)
+	}
+	d.probe = nil
+	if probes != 3 {
+		t.Fatal("expected contention during recheck, dispatch and readback", probes)
+	}
+	if s, err := timer.ApplyOnce(queued, scheduled); s != ctl.Unchanged || err != nil || other.calls != 1 {
+		t.Fatal("writer did not release after final readback", s, err, other.calls)
 	}
 	c.Journal = New(h)
 	for id, want := range map[uint64]ctl.Phase{11: ctl.Applied, 12: ctl.Unchanged} {
@@ -195,8 +241,73 @@ func TestNoDispatchOnUncertainJournal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = c.ApplyOnce(p, x); err == nil || d.calls != 0 {
-				t.Fatal("uncertain journal allowed send", err, d.calls)
+			if _, err = c.ApplyOnce(p, x); err != ctl.ErrUnknown || d.calls != 0 {
+				t.Error("uncertain journal at confirm", err, d.calls)
+			}
+			if _, err = c.Reconcile(x.Operation); err != ctl.ErrUnknown {
+				t.Error("uncertain journal at readback", err)
+			}
+			if _, err = c.RestoreIfOwned(x); err != ctl.ErrUnknown || d.calls != 0 {
+				t.Error("uncertain journal at recovery", err, d.calls)
+			}
+		})
+	}
+}
+
+func TestUncertainIntentAfterReopen(t *testing.T) {
+	for _, fault := range []string{"file", "directory", "readback"} {
+		t.Run(fault, func(t *testing.T) {
+			h := privateHome(t)
+			if err := Initialize(h); err != nil {
+				t.Fatal(err)
+			}
+			x := change(50)
+			d := baseline(x)
+			j := New(h)
+			c := ctl.Controller{Journal: j, Target: d}
+			p := c.PlanChange(x)
+			if !p.CanApply() {
+				t.Fatal("missing initial plan")
+			}
+			j.syncFile = func(f *os.File) error {
+				if (fault == "file" && f != j.dir) || (fault == "directory" && f == j.dir) {
+					return errors.New("sync unavailable")
+				}
+				if err := f.Sync(); err != nil {
+					t.Fatal(err)
+				}
+				if fault == "readback" && f == j.dir {
+					// A second name makes only the final verification fail.
+					if err := h.Link("changes", "alias"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return nil
+			}
+			if s, err := c.ApplyOnce(p, x); s != 0 || err != ctl.ErrUnknown || d.calls != 0 {
+				t.Fatal("uncertain publication", s, err, d.calls)
+			}
+			if fault == "readback" {
+				if err := h.Remove("alias"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.Journal = New(openHome(t, h.Name()))
+			if c.PlanChange(x).CanApply() {
+				t.Fatal("uncertain operation offered for submission")
+			}
+			phase, want := ctl.Applying, ctl.ErrPending
+			if fault == "file" {
+				phase, want = 0, ctl.ErrUnknown
+				if _, err := h.Stat("changes.new"); err != nil {
+					t.Fatal("missing staging evidence", err)
+				}
+			}
+			if s, err := c.Reconcile(x.Operation); s != phase || err != want {
+				t.Fatal("wrong state on reopen", s, err)
+			}
+			if s, err := c.ApplyOnce(p, x); s != phase || err != want || d.calls != 0 {
+				t.Fatal("replayed uncertain intent", s, err, d.calls)
 			}
 		})
 	}

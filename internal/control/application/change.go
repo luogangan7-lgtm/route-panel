@@ -70,7 +70,8 @@ func (r Record) Pending() bool {
 	return r.Phase != Applied && r.Phase != Unchanged && r.Phase != Restored
 }
 
-// Journal serializes competing controllers. A successful Save must survive a restart.
+// Journal serializes competing controllers. Lock reports ErrBusy only for contention.
+// A successful Save must survive a restart.
 type Journal interface {
 	Lock() error
 	Unlock()
@@ -138,7 +139,11 @@ func (c Controller) check(x Change) (Phase, error) {
 		}
 		return r.status()
 	}
-	if op, err := c.Journal.Pending(x.Device); err != nil || op != 0 {
+	op, err := c.Journal.Pending(x.Device)
+	if err != nil {
+		return 0, ErrUnknown
+	}
+	if op != 0 {
 		return 0, ErrBusy
 	}
 	o, err := c.Target.Inspect(x)
@@ -152,7 +157,7 @@ func (c Controller) check(x Change) (Phase, error) {
 }
 
 func (c Controller) PlanChange(x Change) Plan {
-	if !x.valid() || c.Journal == nil || c.Target == nil || c.Journal.Lock() != nil {
+	if !x.valid() || c.Journal == nil || c.Target == nil || c.lockJournal() != nil {
 		return Plan{}
 	}
 	defer c.Journal.Unlock()
@@ -162,6 +167,14 @@ func (c Controller) PlanChange(x Change) Plan {
 	return Plan{approved: x}
 }
 
+func (c Controller) lockJournal() error {
+	err := c.Journal.Lock()
+	if err != nil && err != ErrBusy {
+		return ErrUnknown
+	}
+	return err
+}
+
 func (c Controller) ApplyOnce(p Plan, x Change) (Phase, error) {
 	if !p.CanApply() || c.Journal == nil || c.Target == nil {
 		return 0, ErrReadOnly
@@ -169,8 +182,8 @@ func (c Controller) ApplyOnce(p Plan, x Change) (Phase, error) {
 	if p.approved != x {
 		return 0, ErrConflict
 	}
-	if c.Journal.Lock() != nil {
-		return 0, ErrBusy
+	if err := c.lockJournal(); err != nil {
+		return 0, err
 	}
 	defer c.Journal.Unlock()
 	if s, err := c.check(x); s != 0 || err != nil {
@@ -192,8 +205,8 @@ func (c Controller) Reconcile(operation uint64) (Phase, error) {
 	if c.Journal == nil || c.Target == nil || operation == 0 {
 		return 0, ErrUnknown
 	}
-	if c.Journal.Lock() != nil {
-		return 0, ErrBusy
+	if err := c.lockJournal(); err != nil {
+		return 0, err
 	}
 	defer c.Journal.Unlock()
 	r, err := c.Journal.Find(operation)
@@ -247,8 +260,8 @@ func (c Controller) RestoreIfOwned(x Change) (Phase, error) {
 	if !x.valid() || c.Journal == nil || c.Target == nil {
 		return 0, ErrReadOnly
 	}
-	if c.Journal.Lock() != nil {
-		return 0, ErrBusy
+	if err := c.lockJournal(); err != nil {
+		return 0, err
 	}
 	defer c.Journal.Unlock()
 	r, err := c.Journal.Find(x.Operation)

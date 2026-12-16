@@ -8,11 +8,15 @@ import (
 var offline = errors.New("fixture details must stay private")
 
 type ledger struct {
-	records          map[uint64]Record
-	locked, failSave bool
+	records                      map[uint64]Record
+	locked, failSave             bool
+	lockErr, findErr, pendingErr error
 }
 
 func (l *ledger) Lock() error {
+	if l.lockErr != nil {
+		return l.lockErr
+	}
 	if l.locked {
 		return offline
 	}
@@ -20,8 +24,11 @@ func (l *ledger) Lock() error {
 	return nil
 }
 func (l *ledger) Unlock()                        { l.locked = false }
-func (l *ledger) Find(op uint64) (Record, error) { return l.records[op], nil }
+func (l *ledger) Find(op uint64) (Record, error) { return l.records[op], l.findErr }
 func (l *ledger) Pending(device uint64) (uint64, error) {
+	if l.pendingErr != nil {
+		return 0, l.pendingErr
+	}
 	for op, r := range l.records {
 		if r.Change.Device == device && r.Pending() {
 			return op, nil
@@ -143,6 +150,35 @@ func TestConfirmBindsPreviewAndRechecksPermission(t *testing.T) {
 			d.v = orig
 			if _, err := ctl.ApplyOnce(denied, c); !errors.Is(err, ErrReadOnly) || d.applies != 0 || len(l.records) != 0 {
 				t.Fatalf("read-only plan should require new preview, got %v", err)
+			}
+		})
+	}
+}
+
+func TestConfirmUnavailableEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail func(*ledger, *device)
+		want error
+	}{
+		{"busy", func(l *ledger, _ *device) { l.lockErr = ErrBusy }, ErrBusy},
+		{"lock", func(l *ledger, _ *device) { l.lockErr = offline }, ErrUnknown},
+		{"lookup", func(l *ledger, _ *device) { l.findErr = offline }, ErrUnknown},
+		{"pending", func(l *ledger, _ *device) { l.pendingErr = offline }, ErrUnknown},
+		{"target", func(_ *ledger, d *device) { d.readFailed = true }, ErrReadOnly},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, l, d, x := example()
+			p := c.PlanChange(x)
+			if !p.CanApply() {
+				t.Fatal("missing initial plan")
+			}
+			tc.fail(l, d)
+			if s, err := c.ApplyOnce(p, x); s != 0 || err != tc.want {
+				t.Errorf("confirm: %v %v, want %v", s, err, tc.want)
+			}
+			if d.applies != 0 || d.restores != 0 || l.locked || len(l.records) != 0 {
+				t.Fatal("changed state or retained lock")
 			}
 		})
 	}
