@@ -4,7 +4,10 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -81,5 +84,131 @@ func TestPanelProfile(t *testing.T) {
 	sibling := append(append(n, ','), bytes.Replace(n, []byte("first"), []byte("second"), 1)...)
 	if _, err := makeProfile(sibling); err == nil {
 		t.Fatal("accepted extra node")
+	}
+}
+
+func TestPanelImportWire(t *testing.T) {
+	s := service{}
+	op := strings.Repeat("a", 32)
+	plain := []byte("synthetic file only")
+	sum := sha256.Sum256(plain)
+	chunk := map[string]any{"Action": "import", "Operation": op, "Size": len(plain), "Offset": 0,
+		"Data": plain[:5], "Digest": base64.RawURLEncoding.EncodeToString(sum[:])}
+	send := func() []byte {
+		wire, _ := json.Marshal(chunk)
+		out, _ := s.request(wire)
+		return out
+	}
+	var ack struct {
+		Operation, Code string
+		Offset          int
+	}
+	r := send()
+	if json.Unmarshal(r, &ack) != nil || ack.Code != "received" || ack.Operation != op || ack.Offset != 5 || s.job != nil || bytes.Contains(r, plain[:5]) {
+		t.Fatal("first part must have a private acknowledgement without starting a job")
+	}
+	reject := func() {
+		t.Helper()
+		if len(send()) != 0 || s.job != nil {
+			t.Fatal("invalid part accepted")
+		}
+	}
+	reject()
+	chunk["Offset"], chunk["Data"] = 5, plain[5:]
+	for field, bad := range map[string]any{"Operation": strings.Repeat("b", 32), "Revision": 1, "Size": len(plain) + 1,
+		"Offset": 4, "Gzip": true, "Action": "preview", "Data": []byte{}, "Digest": strings.Repeat("x", 43), "Link": "https://example.invalid/p", "AllowHTTP": true} {
+		v := chunk[field]
+		chunk[field] = bad
+		reject()
+		chunk[field] = v
+	}
+	s.upload.deadline = time.Now().Add(-time.Second)
+	reject()
+	if s.upload.data != nil {
+		t.Fatal("expired upload retained")
+	}
+	chunk["Offset"], chunk["Data"] = 0, plain
+	chunk["Size"] = 256<<10 + 1
+	reject()
+	chunk["Size"] = len(plain)
+	chunk["Digest"] = strings.Repeat("x", 43)
+	reject()
+	if s.upload.data != nil {
+		t.Fatal("bad digest retained")
+	}
+
+	f := center.Files{Home: t.TempDir(), Run: t.TempDir()}
+	if os.Chmod(f.Home, 0700) != nil || os.Chmod(f.Run, 0700) != nil || f.Prepare() != nil {
+		t.Fatal("fixture")
+	}
+	s.p = &panel{ctx: t.Context(), files: f}
+	s.code = "applied"
+	chunk["Data"], chunk["Digest"] = plain[:5], base64.RawURLEncoding.EncodeToString(sum[:])
+	if len(send()) == 0 {
+		t.Fatal("new upload")
+	}
+	status, _ := s.request([]byte(`{"Action":"status"}`))
+	var view panelView
+	if json.Unmarshal(status, &view) != nil || view.Code != "incomplete" || !view.Known || view.Operation != op || view.Preview != nil {
+		t.Fatal("partial upload reported previous success")
+	}
+	chunk["Offset"], chunk["Data"] = 5, plain[5:]
+	if !bytes.Contains(send(), []byte("working")) || s.upload.data != nil || s.job == nil {
+		t.Fatal("final part")
+	}
+	if code := <-s.job; code != "source_failed" {
+		t.Fatal("invalid document must stop before preview", code)
+	}
+	s.job = nil
+	if !bytes.Contains(send(), []byte("working")) || s.job != nil {
+		t.Fatal("final part repeated the job")
+	}
+}
+
+func TestPanelCompressedImport(t *testing.T) {
+	for _, size := range []int{256 << 10, 256<<10 + 1} {
+		data := bytes.Repeat([]byte("s"), size)
+		sum := sha256.Sum256(data)
+		var b bytes.Buffer
+		w := gzip.NewWriter(&b)
+		if _, err := w.Write(data); err != nil || w.Close() != nil {
+			t.Fatal("gzip fixture")
+		}
+		for _, mode := range []string{"gzip", "truncated", "extra", "raw", "wrong"} {
+			payload := b.Bytes()
+			digest := base64.RawURLEncoding.EncodeToString(sum[:])
+			switch mode {
+			case "truncated":
+				payload = payload[:len(payload)-1]
+			case "extra":
+				payload = append(bytes.Clone(payload), 1)
+			case "wrong":
+				digest = strings.Repeat("x", 43)
+			}
+			cmd := panelCommand{Action: "import", Operation: strings.Repeat("d", 32), Size: len(payload), Digest: digest, Data: payload}
+			cmd.Gzip = mode != "raw"
+			var s service
+			ok := s.stage(&cmd)
+			if ok != (size == 256<<10 && mode == "gzip") || ok && !bytes.Equal(cmd.Data, data) || s.upload.data != nil {
+				t.Fatalf("compressed %d %s", size, mode)
+			}
+		}
+	}
+}
+
+func TestPanelImportLimit(t *testing.T) {
+	var s service
+	data := bytes.Repeat([]byte("x"), 256<<10)
+	sum := sha256.Sum256(data)
+	c := panelCommand{Action: "import", Operation: strings.Repeat("b", 32), Size: len(data), Digest: base64.RawURLEncoding.EncodeToString(sum[:])}
+	for c.Offset < len(data) {
+		next := min(c.Offset+720, len(data))
+		c.Data = data[c.Offset:next]
+		if !s.stage(&c) || c.Offset != next {
+			t.Fatal("stage", next)
+		}
+	}
+	if !bytes.Equal(c.Data, data) || s.upload.data != nil {
+		t.Fatal("incomplete document")
 	}
 }

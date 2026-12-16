@@ -38,6 +38,8 @@ def verify_center(blob):
         assert csp in html, "inline body differs from content security policy"
     assert b"unsafe-inline" not in html and b'fields:{}' in html and b'type="password"' in html
     assert b"localStorage" not in html and b"sessionStorage" not in html
+    assert len(html) <= 65536 and b'type="file"' in html
+    assert b'content="center-0.3.0"' in html and b"RoutePanel 0.3.0" in contents["install.sh"]
     for name, code in contents.items():
         if name.endswith(".sh"):
             subprocess.run(["sh", "-n"], check=True, input=code)

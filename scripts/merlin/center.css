@@ -45,6 +45,14 @@ section{border:1px solid @line@;border-radius:14px;background:@paper@;padding:26
 .buttons{flex-wrap:wrap;margin-top:34px;padding-top:24px;border-top:1px solid @line@;justify-content:flex-end}
 .buttons button{min-width:106px}
 .buttons .primary{min-width:152px}
+.file,.file button{display:flex;align-items:center;gap:8px}
+.file{flex-wrap:wrap;gap:12px;margin-top:24px}
+.file button{padding:0 14px}
+.file svg{fill:none;stroke:currentColor;stroke-width:1.7;width:19px;height:19px}
+#plain .hint{background:@warmBg@;color:@warm@}
+#plain p{color:inherit}
+#clear{color:@accent@;border:0}
+#link:disabled{opacity:1;color:@sub@}
 .tips{padding:22px}
 ul{padding-left:20px}
 li{margin:24px 0 12px;font-weight:600}

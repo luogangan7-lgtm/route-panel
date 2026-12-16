@@ -10,7 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/netip"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/center"
@@ -21,12 +23,17 @@ import (
 )
 
 type panelCommand struct {
-	Action    string
-	Operation string
-	Link      string
-	Index     int
-	Confirm   string
-	Revision  uint64
+	Action       string
+	Operation    string
+	Link         string
+	AllowHTTP    bool
+	Gzip         bool
+	Digest       string
+	Data         []byte
+	Size, Offset int
+	Index        int
+	Confirm      string
+	Revision     uint64
 }
 
 type pendingView struct {
@@ -36,16 +43,19 @@ type pendingView struct {
 	Confirm         string
 	Checked         bool
 	Rollback        bool
+	Local, HTTP     bool
 }
 
 type panelView struct {
 	Code                  string
+	Offset                int `json:",omitempty"`
 	Operation             string
 	Revision              uint64
 	Running, Ready, Known bool
 	Protocol              string
 	Count, Selected       int
 	Rollback              bool
+	Local, HTTP           bool
 	Recovery              string
 	Preview               *pendingView
 }
@@ -112,6 +122,7 @@ func (p *panel) view(code string) panelView {
 			return panelView{Code: "unknown", Running: r.Running, Ready: p.done != nil}
 		}
 		v.Protocol, v.Count, v.Selected = s.Protocol, s.Count, s.Selected
+		v.Local, v.HTTP = s.Local, strings.HasPrefix(s.Link, "http://")
 		v.Rollback = r.Running && r.Rollback
 	}
 	if p.draft != nil {
@@ -164,16 +175,30 @@ func (p *panel) launch(initial bool, recovery string) bool {
 	}
 }
 
-// The link comes from a paired, deliberate preview. Verify and pin the
-// provider separately; only this single request may use the approval.
-func (p *panel) load(address string, revision uint64) (*pendingFeed, error) {
-	ip, err := provider.ResolveFeed(p.ctx, address)
-	if err != nil {
-		return nil, err
+// Only a deliberate remote preview may resolve a provider address.
+func (p *panel) load(c panelCommand) (*pendingFeed, error) {
+	id := application.SourceRevision{Source: "home", Revision: c.Revision + 1}
+	var feed *provider.Feed
+	var err error
+	if c.Action == "import" {
+		feed, err = provider.ImportFeed(id, c.Data)
+	} else {
+		var ip netip.Addr
+		if c.AllowHTTP {
+			ip, err = provider.ResolveHTTPFeed(p.ctx, c.Link, c.AllowHTTP)
+		} else {
+			ip, err = provider.ResolveFeed(p.ctx, c.Link)
+		}
+		if err != nil {
+			return nil, err
+		}
+		a := provider.HTTPSApproval{Catalog: id, AddressSHA256: sha256.Sum256([]byte(c.Link)), Destination: ip, ValidUntil: time.Now().Add(10 * time.Second)}
+		if c.AllowHTTP {
+			feed, err = provider.HTTPApproval(a).FetchFeed(p.ctx, id.Source, c.Link, c.AllowHTTP)
+		} else {
+			feed, err = a.FetchFeed(p.ctx, id.Source, c.Link)
+		}
 	}
-	id := application.SourceRevision{Source: "home", Revision: revision + 1}
-	a := provider.HTTPSApproval{Catalog: id, AddressSHA256: sha256.Sum256([]byte(address)), Destination: ip, ValidUntil: time.Now().Add(10 * time.Second)}
-	feed, err := a.FetchFeed(p.ctx, id.Source, address)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +207,8 @@ func (p *panel) load(address string, revision uint64) (*pendingFeed, error) {
 		return nil, err
 	}
 	n := len(receipt.Catalog.Nodes)
-	d := &pendingFeed{feed: feed, source: center.Source{Link: address, Count: n}, expiry: receipt.ExpiresUnixMilli}
+	d := &pendingFeed{feed: feed, source: center.Source{Link: c.Link, Local: c.Action == "import", Count: n}, expiry: receipt.ExpiresUnixMilli}
+	d.preview.Local, d.preview.HTTP = d.source.Local, strings.HasPrefix(c.Link, "http://")
 	d.preview.Excluded = feed.Excluded()
 	for i := 0; i < n; i++ {
 		d.preview.Protocols = append(d.preview.Protocols, feed.Protocol(i))
@@ -303,20 +329,19 @@ func (p *panel) execute(c panelCommand) string {
 			return "engine_failed"
 		}
 		return "started"
-	case "preview", "refresh":
+	case "import", "preview", "refresh":
 		if prev.Revision > 0 && !prev.Running {
 			return "start_first"
 		}
-		link := c.Link
 		if c.Action == "refresh" {
 			saved, e := p.files.Source(prev.LastChange)
-			if e != nil || saved.Link == "" {
+			if e != nil || saved.Local || saved.Link == "" {
 				return "unknown"
 			}
-			link = saved.Link
+			c.Link = saved.Link
 		}
 		p.draft = nil
-		d, err := p.load(link, c.Revision)
+		d, err := p.load(c)
 		if err != nil {
 			return "source_failed"
 		}
@@ -336,6 +361,7 @@ func (p *panel) execute(c panelCommand) string {
 		}
 		source.Change = r.Preview.Confirm
 		p.draft = &pendingFeed{source: source, preview: pendingView{
+			Local: source.Local, HTTP: strings.HasPrefix(source.Link, "http://"),
 			Index: source.Selected, Protocols: []string{source.Protocol}, Confirm: r.Preview.Confirm,
 			Expires: r.Preview.Expires, Checked: true, Rollback: true,
 		}}

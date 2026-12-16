@@ -13,7 +13,7 @@ function page(saved, fetch) {
   const nodes = new Map();
   function el(id) {
     if (!nodes.has(id)) nodes.set(id, {
-      outerHTML:"marker", content:"policy", classList:{toggle(){}}, setAttribute(){}, removeAttribute(){}
+      outerHTML:"marker", content:"policy", hidden:true, value:"", focus(){}, classList:{toggle(){}}, setAttribute(){}, removeAttribute(){}
     });
     return nodes.get(id);
   }
@@ -31,11 +31,62 @@ function page(saved, fetch) {
   const window = {};
   runInNewContext(source, {window, top:window, document, indexedDB, crypto:webcrypto, isSecureContext:true,
     location:{origin:"https://router.test",protocol:"https:",pathname:path}, TextEncoder, TextDecoder,
-    addEventListener(){}, fetch, AbortController, AbortSignal,
-    setTimeout:(fn,ms)=>setTimeout(fn,ms===18000 ? 150 : 1), clearTimeout});
+    addEventListener(){}, fetch, AbortController, AbortSignal, atob, btoa, Blob,
+    setTimeout:(fn,ms)=>setTimeout(fn,ms>=18000 ? 150 : 1), clearTimeout});
   document.hidden = false;
   return el;
 }
+
+test("plain HTTP requires explicit consent before every read", async () => {
+  const paths = [];
+  const el = page(null, url => {paths.push(url);return valid();});
+  for (let i = 0; i < 2; i++) {
+    el("link").value = "http://feed.example.org/path";
+    await el("preview").onclick();
+    assert.equal(el("plain").hidden,false);
+    assert.deepEqual(paths,[]);
+    if (!i) {
+      el("decline").onclick();
+      assert.equal(el("plain").hidden,true);
+    }
+  }
+  await el("allow").onclick();
+  assert.equal(el("link").value,"");
+  assert.deepEqual(paths,[path]);
+});
+
+test("oversized local file stays on this browser", () => {
+  const el = page(null, () => assert.fail("no request"));
+  el("file").files = [new Blob([new Uint8Array(262145)])];
+  el("file").onchange();
+  assert.match(el("note").textContent,/256 KiB/);
+  assert.equal(el("file").value,"");
+});
+
+test("file and long URL fit the software center and a bad first reply stops the upload", async () => {
+  const key = await webcrypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+  for (const local of [true,false]) {
+    const sizes = [];
+    const el = page(key, async (url,options) => {
+      if (url===path) return valid();
+      const [verb,packet] = JSON.parse(options.body).params;
+      if (verb==="challenge") return Response.json({result:"rp2."+"a".repeat(32)});
+      sizes.push(packet.length);
+      return Response.json({result:-1});
+    });
+    if (local) {
+      el("file").files = [new Blob([new Uint8Array(262144)])];
+      el("file").onchange();
+    } else {
+      el("link").value = "https://example.invalid/"+"x".repeat(8000);
+    }
+    await el("preview").onclick();
+    assert.equal(sizes.length,1);
+    assert.ok(sizes[0]<=1800, "encrypted payload too large");
+    assert.equal(el("link").value,"");
+    assert.equal(el("heading").textContent,"待核对");
+  }
+});
 
 const valid = () => new Response("<!doctype html>marker policy");
 test("a stalled POST reads its own result once and never resubmits", async () => {
