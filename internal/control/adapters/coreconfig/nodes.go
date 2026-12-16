@@ -13,7 +13,7 @@ import (
 var (
 	dnsLabel    = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
 	uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	wsPath      = regexp.MustCompile(`^/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{0,255}$`)
+	wsPath      = regexp.MustCompile(`^/?[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{1,256}$`)
 )
 
 func domainName(host string) bool {
@@ -68,7 +68,7 @@ func webSocketOptions(v any) (object, bool) {
 		return nil, false
 	}
 	path, ok := options["path"].(string)
-	if !ok || !wsPath.MatchString(path) {
+	if !ok || len(path) > 256 || !wsPath.MatchString(path) {
 		return nil, false
 	}
 	out := object{"path": path}

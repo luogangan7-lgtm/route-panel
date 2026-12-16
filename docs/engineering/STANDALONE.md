@@ -172,7 +172,7 @@ UTF-8 JSON 单对象，含空白的整个文件最多 262144 字节。键区分�
 - TLS 默认验证证书。`skip-cert-verify` 只接受布尔值；显式 `true` 会写入内核配置并在确认前显示固定风险提示，`false` 不产生风险标记。VMess WS 可用 `tls: false`，并在确认前显示相同风险提示；VLESS WS 仍要求 TLS。`sni` 可选，省略时沿用内核对服务地址的验证。Trojan、Hysteria2、TUIC、AnyTLS 输出 `sni`，VLESS/VMess 输出 `servername`。
 - `alpn` 可选。Hysteria2/TUIC 仅接受 `["h3"]`。其他支持的协议可列 `"h2"` 和 `"http/1.1"` 中的一到两个不同值，按序输出。省略时使用内核协议默认值。
 - VLESS 的 REALITY 组合要求同时指定 `sni`、`flow`（固定为 `"xtls-rprx-vision"`）和 `reality`。后者仅含 `publicKey` 与 `shortId`。公钥为 32 字节非全零值的无填充 Base64URL 编码。短 ID 为 0 至 16 个十六进制字符，长度为偶数，空值也须显式写成 `""`。此组合固定用 TCP 和内核的 `chrome` 客户端指纹，不接受自定义 `alpn`、私钥或其他扩展。残缺配置在预览时被拒绝。节点显示名不参与判断。
-- WebSocket 的 `ws-opts` 仅接收 1 到 256 字节的受限路径和可选的单个 `Host` 域名头；头名称不区分大小写，未知头和其他 WS 选项会被拒绝。AnyTLS 闲置参数为 0 到 86400 的整数秒。Hysteria2 的非空 `ports`、gRPC、TUIC v4、自定义 CA 文件、订阅 URL、外部脚本和任意内核字段均会被拒绝。
+- WebSocket 的 `ws-opts` 仅接收 1 到 256 字节的受限路径（可省略前导 `/`，仍拒绝空串、控制字符/CRLF、空格、`#` 等）和可选的单个 `Host` 域名头；头名称不区分大小写，未知头和其他 WS 选项会被拒绝。AnyTLS 闲置参数为 0 到 86400 的整数秒。Hysteria2 的非空 `ports`、gRPC、TUIC v4、自定义 CA 文件、订阅 URL、外部脚本和任意内核字段均会被拒绝。
 
 同名节点按来源区分，池为静态顺序选择，默认从所列来源的首个节点开始。调整顺序需重新预览和确认。暂不自动下载订阅、探测优选或更新远程规则。
 

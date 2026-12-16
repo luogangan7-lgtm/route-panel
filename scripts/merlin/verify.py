@@ -39,7 +39,7 @@ def verify_center(blob):
     assert b"unsafe-inline" not in html and b'fields:{}' in html and b'type="password"' in html
     assert b"localStorage" not in html and b"sessionStorage" not in html
     assert len(html) <= 65536 and b'type="file"' in html
-    assert b'content="center-0.3.3"' in html and b"RoutePanel 0.3.3" in contents["install.sh"]
+    assert b'content="center-0.3.4"' in html and b"RoutePanel 0.3.4" in contents["install.sh"]
     for code in (b"feed_address", b"feed_connect", b"feed_certificate", b"feed_redirect", b"feed_denied",
                  b"feed_status", b"feed_size", b"feed_incomplete", b"feed_encoding", b"feed_usage",
                  b"feed_expired", b"feed_format", b"feed_nodes"):
