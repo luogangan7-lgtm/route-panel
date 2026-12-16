@@ -256,3 +256,31 @@ func TestPanelImportLimit(t *testing.T) {
 		t.Fatal("incomplete document")
 	}
 }
+
+func TestPanelSkipsInapplicableFeedNodes(t *testing.T) {
+	p := &panel{ctx: t.Context()}
+	mixed := []byte(`proxies:
+  - {name: Kept, type: hysteria2, server: 8.8.4.4, port: 443, password: fixture}
+  - {name: NullPorts, type: hysteria2, server: 8.8.4.4, port: 443, password: fixture, ports: null}
+  - {name: Unsupported, type: anytls, server: 8.8.4.4, port: 443, password: fixture}
+  - {name: UnknownPorts, type: hysteria2, server: 8.8.4.4, port: 443, password: fixture, ports: [443]}
+  - {name: UnknownFoo, type: hysteria2, server: 8.8.4.4, port: 443, password: fixture, foo: bar}
+  - {name: ZeroPort, type: hysteria2, server: 8.8.4.4, port: 0, password: fixture}
+`)
+	d, err := p.load(panelCommand{Action: "import", Data: mixed, Revision: 1})
+	if err != nil || d == nil || d.preview.Excluded != 5 || len(d.preview.Protocols) != 1 || d.preview.Protocols[0] != "hysteria2" || d.source.Count != 1 {
+		t.Fatalf("mixed local feed preview: %v %+v", err, d)
+	}
+	item, err := d.feed.PrivateNode(t.Context(), 0)
+	if err != nil || bytes.Contains(item, []byte("null")) || bytes.Contains(item, []byte(`"ports"`)) || bytes.Contains(item, []byte(`"foo"`)) {
+		t.Fatalf("retained node contains null or unknown fields: %s %v", item, err)
+	}
+	profile, err := makeProfile(item)
+	if err != nil || bytes.Contains(profile, []byte("null")) || bytes.Contains(profile, []byte(`"ports"`)) || bytes.Contains(profile, []byte(`"foo"`)) {
+		t.Fatalf("compiled profile contains null or unknown fields: %s %v", profile, err)
+	}
+	empty := []byte("proxies: [{name: Only, type: hysteria2, server: 8.8.4.4, port: 443, password: null}]")
+	if d, err := p.load(panelCommand{Action: "import", Data: empty, Revision: 2}); err == nil || d != nil || p.problem != "" {
+		t.Fatal("all-inapplicable local feed accepted or classified")
+	}
+}

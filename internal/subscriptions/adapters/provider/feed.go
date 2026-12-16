@@ -203,7 +203,7 @@ func parseDocument(id domain.SourceID, raw []byte) *Feed {
 		return nil
 	}
 	root := doc.Content[0]
-	if root.Kind != yaml.MappingNode || root.ShortTag() != "!!map" || root.Anchor != "" {
+	if root.Kind != yaml.MappingNode || root.ShortTag() != "!!map" || root.Anchor != "" || root.Style&yaml.TaggedStyle != 0 {
 		return nil
 	}
 	var proxies *yaml.Node
@@ -219,24 +219,35 @@ func parseDocument(id domain.SourceID, raw []byte) *Feed {
 			proxies = root.Content[i+1]
 		}
 	}
-	if proxies == nil || proxies.Kind != yaml.SequenceNode || proxies.ShortTag() != "!!seq" || proxies.Anchor != "" || len(proxies.Content) > 256 {
+	if proxies == nil || proxies.Kind != yaml.SequenceNode || proxies.ShortTag() != "!!seq" || proxies.Anchor != "" || proxies.Style&yaml.TaggedStyle != 0 || len(proxies.Content) > 256 {
 		return nil
 	}
 	f := new(Feed)
 	seen := make(map[string]bool)
 	for _, p := range proxies.Content {
-		if p.Kind != yaml.MappingNode || !plainNode(p, 0) {
+		usable := true
+		if !plainNode(p, 0, &usable) {
 			return nil
+		}
+		if p.Kind != yaml.MappingNode {
+			f.excluded++
+			continue
+		}
+		name, validName := mappingName(p)
+		if validName {
+			if seen[name] {
+				return nil
+			}
+			seen[name] = true
+		}
+		if !usable || !validName {
+			f.excluded++
+			continue
 		}
 		var m map[string]any
 		if p.Decode(&m) != nil {
 			return nil
 		}
-		name, _ := m["name"].(string)
-		if name == "" || seen[name] || len(name) > 256 {
-			return nil
-		}
-		seen[name] = true
 		f.add(id, name, m)
 	}
 	return f
@@ -254,24 +265,41 @@ func (f *Feed) add(id domain.SourceID, name string, m map[string]any) {
 }
 
 // Decode only the selected nodes, never a full configuration or an alias graph.
-func plainNode(n *yaml.Node, depth int) bool {
+// Structural hazards reject the whole document. A value that only makes this
+// one node inapplicable (null, unsupported scalar type or non-canonical port)
+// clears usable so the node is counted as excluded instead.
+func plainNode(n *yaml.Node, depth int, usable *bool) bool {
 	if depth > 3 || len(n.Content) > 64 || n.Anchor != "" || n.Style&yaml.TaggedStyle != 0 {
 		return false
 	}
 	switch n.Kind {
-	case yaml.MappingNode, yaml.SequenceNode:
+	case yaml.MappingNode:
+		keys := make(map[string]bool, len(n.Content)/2)
 		for i, c := range n.Content {
-			if n.Kind == yaml.MappingNode && i%2 == 0 && (c.Kind != yaml.ScalarNode || c.ShortTag() != "!!str" || c.Value == "<<") {
-				return false
-			}
-			if n.Kind == yaml.MappingNode && i%2 == 0 && c.Value == "port" {
-				text := n.Content[i+1].Value
-				number, err := strconv.ParseUint(text, 10, 16)
-				if err != nil || strconv.FormatUint(number, 10) != text {
+			if i%2 == 0 {
+				if c.Kind != yaml.ScalarNode || c.ShortTag() != "!!str" || c.Value == "<<" || keys[c.Value] {
 					return false
 				}
+				keys[c.Value] = true
 			}
-			if !plainNode(c, depth+1) {
+			if !plainNode(c, depth+1, usable) {
+				return false
+			}
+		}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if n.Content[i].Value != "port" {
+				continue
+			}
+			value := n.Content[i+1]
+			number, err := strconv.ParseUint(value.Value, 10, 16)
+			if value.Kind != yaml.ScalarNode || err != nil || strconv.FormatUint(number, 10) != value.Value {
+				*usable = false
+			}
+		}
+		return true
+	case yaml.SequenceNode:
+		for _, c := range n.Content {
+			if !plainNode(c, depth+1, usable) {
 				return false
 			}
 		}
@@ -281,8 +309,25 @@ func plainNode(n *yaml.Node, depth int) bool {
 		case "!!bool", "!!str", "!!int":
 			return true
 		}
+		*usable = false
+		return true
 	}
 	return false
+}
+
+func mappingName(n *yaml.Node) (string, bool) {
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value != "name" {
+			continue
+		}
+		value := n.Content[i+1]
+		if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" {
+			return "", false
+		}
+		name := value.Value
+		return name, name != "" && len(name) <= 256
+	}
+	return "", false
 }
 
 var hostname = regexp.MustCompile("^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,63}$")

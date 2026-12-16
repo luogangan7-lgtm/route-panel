@@ -339,3 +339,44 @@ func TestResolveFeedProblems(t *testing.T) {
 		t.Fatal("legacy resolver error contract changed")
 	}
 }
+
+func TestFeedNullAndUnsupportedClassification(t *testing.T) {
+	const mixed = `proxies:
+  - {name: Kept, type: hysteria2, server: test.example.com, port: 443, password: fixture}
+  - {name: NullPorts, type: hysteria2, server: test.example.com, port: 443, password: fixture, ports: null}
+  - {name: Unsupported, type: anytls, server: test.example.com, port: 443, password: fixture}
+`
+	var reports []FeedProblem
+	a := approved(link)
+	a.ReportFeedProblem = func(p FeedProblem) { reports = append(reports, p) }
+	n := testFeed(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, mixed)
+	})
+	f, err := a.fetchFeed(t.Context(), "travel", link, n)
+	if err != nil || f == nil || len(reports) != 0 || f.Excluded() != 2 || f.Protocol(0) != "hysteria2" || f.Protocol(1) != "" {
+		t.Fatal("mixed feed with null optional field or unsupported node")
+	}
+	r, err := f.ReadSubscription("travel")
+	if err != nil || len(r.Catalog.Nodes) != 1 {
+		t.Fatal("projection after exclusions")
+	}
+	for _, body := range []string{
+		"proxies: [{name: Only, type: hysteria2, server: test.example.com, port: 443, password: null}]",
+		"proxies:\n  - name: Only\n    type: hysteria2\n    server: test.example.com\n    port: 443\n    password: fixture\n    ports:\n",
+		"proxies: [{name: Only, type: anytls, server: test.example.com, port: 443, password: fixture}]",
+	} {
+		var got []FeedProblem
+		b := approved(link)
+		b.ReportFeedProblem = func(p FeedProblem) { got = append(got, p) }
+		m := testFeed(t, func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, body)
+		})
+		if f, err := b.fetchFeed(t.Context(), "travel", link, m); err == nil || f != nil || len(got) != 1 || got[0] != FeedNoNodes {
+			t.Fatalf("all-inapplicable classification: %v %v %v", err, f, got)
+		}
+		source := application.SourceRevision{Source: "travel", Revision: 1}
+		if local, err := ImportFeed(source, []byte(body)); local != nil || err == nil {
+			t.Fatal("local all-inapplicable feed accepted")
+		}
+	}
+}
