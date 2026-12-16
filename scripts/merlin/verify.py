@@ -181,7 +181,7 @@ esac""")
                                 "STATE": str(state), "FREE": str(free), "FAULT": fault,
                                 "FIRMVER": firmware[0], "BUILDNO": firmware[1], "EXTENDNO": firmware[2]}, timeout=15)
         assert (p.returncode == 0) == ok, (path.name, p.returncode, p.stdout[-200:], p.stderr[-200:])
-        if firmware != target or fault.startswith("nvram-"):
+        if path == install and (firmware != target or fault.startswith("nvram-")):
             assert "固件版本".encode() in p.stdout
         if fault.startswith("term-"):
             assert p.returncode == 1 and b"linked " + fault[5:].encode() in p.stdout.splitlines()
@@ -311,6 +311,24 @@ exec /bin/rm "$@"
     assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
     assert (root / "bin/clash").read_bytes() == unrelated and (root / "scripts/base.sh").is_file()
     assert not (registry / "core-query").exists()
+
+    def residue():
+        assert not page.exists() and not page.is_symlink() and not grant.exists() and not state.exists()
+        files = [root / name for name in payload if root / name != page] + list(registry.iterdir())
+        assert all(p.is_file() and not p.is_symlink() for p in files)
+        return {p: (p.stat().st_ino, p.stat().st_mode, digest(p.read_bytes())) for p in files}
+
+    for changed in ({"firmware": ("3.0.0.4", "388.11", "2")}, {"fault": "nvram-buildno"}):
+        run(install)
+        run(uninstall, ok=False, fault="file")
+        assert (registry / "softcenter_module_routepanel_install").read_text() == "1"
+        before = residue()
+        run(install, ok=False, **changed)
+        assert residue() == before, "installer changed residue without matching firmware"
+        run(uninstall, **changed)
+        assert not list(registry.iterdir()) and not any((root / name).exists() for name in payload)
+        assert not grant.exists() and not state.exists() and not list(root.glob(".routepanel-*"))
+
     for name in sorted(payload):
         run(install, ok=False, fault="term-" + name)
         assert not any((root / f).exists() for f in payload), "published file left after TERM at " + name

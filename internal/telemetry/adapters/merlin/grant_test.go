@@ -44,6 +44,9 @@ func TestInstalledGrantLifecycle(t *testing.T) {
 	if err != nil || len(lines) != 2 || !validGrant(lines[0], now+5) || lines[1]+"\n" != page {
 		t.Fatal("challenge rotation", err)
 	}
+	if _, err := checkViewer(key, proof, now+9, rotated); err != nil {
+		t.Fatal("previous challenge rejected during overlap", err)
+	}
 	if _, err := checkViewer(key, proof, now+10, rotated); !errors.Is(err, errViewer) {
 		t.Fatal("expired challenge authorized a signed read", err)
 	}
