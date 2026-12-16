@@ -63,7 +63,11 @@
 
 供软件中心运行版调用的 [FetchFeed](adapters/provider/feed.go) 与 S1d 共享地址摘要、受批 IPv4、截止时间、TLS、单次请求、长度、独立摘要和用量校验。原 Fetch 的输入限制不变。新入口允许简单路径后带至多 32 个不重复的查询参数，值只接受有限的可见 ASCII 字符与可见字符的百分号编码。ResolveFeed 仅为用户主动请求的预览解析公网 IPv4，不签发批准。仅可信调用方可绑定本次链接、目的地、来源、版本和过期时间。失败只报告固定错误。
 
-采用 [go.yaml.in/yaml/v3 v3.0.6](https://pkg.go.dev/go.yaml.in/yaml/v3@v3.0.6) 读取一份 UTF-8 Clash/Mihomo 文档。只解析顶层唯一的 proxies 序列，最多 256 项。其他顶层字段不传入内核。节点禁止别名、合并、显式标签、重名、重复键和深层结构。支持独立版的 Hysteria2、TUIC v5、VLESS 与 VMess 候选，TCP 类型要求 TLS。仅接收受支持的节点选项，排除证书跳验、未知协议和传输组合，报告排除数量。没有候选或用量头已过期则整份拒绝。节点 UDP 标志仅检查类型，当前用途限显式 TCP。
+采用 [go.yaml.in/yaml/v3 v3.0.6](https://pkg.go.dev/go.yaml.in/yaml/v3@v3.0.6) 读取一份 UTF-8 Clash/Mihomo 文档。只解析顶层唯一的 proxies 序列，最多 256 项。其他顶层字段不传入内核。节点禁止别名、合并、显式标签、重名、重复键和深层结构。支持独立版的 Hysteria2、TUIC v5、Shadowsocks AEAD 和使用 TCP 与 TLS 的 Trojan、VLESS、VMess 候选。仅接收受支持的节点选项，排除证书跳验、未知协议和传输组合，报告排除数量。没有候选或用量头已过期则整份拒绝。节点 UDP 标志仅检查类型，当前用途限显式 TCP。
+
+本地文件和粘贴内容由 [ImportFeed](adapters/provider/feed.go) 读取。解析时不访问网络，使用与下载正文相同的候选规则。两者都限制在 256 KiB，保留原始字节摘要和来源版本。除 YAML 与 JSON，还可提供单条或每行一条的分享链接，或用一层标准或 URL 安全型 Base64 包装文档。每行最多 8192 字节。相同链接即使备注不同也视为重复，整份拒绝。不同链接允许使用相同备注。备注不进入候选。
+
+2026-12-16 核对了 [Mihomo v1.19.35 链接转换](https://github.com/MetaCubeX/mihomo/blob/v1.19.35/common/convert/converter.go)、[Hysteria 2 URI](https://v2.hysteria.network/docs/developers/URI-Scheme/)、[SIP002](https://shadowsocks.org/doc/sip002.html) 和 [VMessAEAD 与 VLESS 分享提案](https://github.com/XTLS/Xray-core/discussions/716)。[分享链接解析器](adapters/provider/share.go) 识别 `hy2`、`hysteria2`、`tuic`、`ss`、`trojan`、`vless`、`vmess`。VMess 另接受 Base64 内的扁平 JSON，SS 兼容旧式整体编码。未支持的参数组合不会降级为另一种连接方式。最终可用字段以[内核编译契约](../../docs/engineering/STANDALONE.md#节点)和所选节点预检为准。
 
 目录只带不透明编号、来源版本、正文摘要、时间与用量。原名不展示。只允许调用方按序号提取所选节点，域名在提取时绑定一个公网 IPv4 并保留 TLS 名。含凭据的私有字节仅供运行控制校验。必须再通过独立版编译、实际内核预检和明确确认。解析通过不证明可用、入池、已保存或已生效。本层没有用户界面、设备写入或常驻刷新。2026-12-16 UTC 按 [Mihomo 节点清单](https://wiki.metacubex.one/en/config/proxy-providers/) 及固定内核版本核对。
 

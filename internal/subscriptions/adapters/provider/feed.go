@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
@@ -112,9 +113,32 @@ func (a HTTPSApproval) fetchFeed(ctx context.Context, id domain.SourceID, addres
 	return out, nil
 }
 
+// ImportFeed opens user-supplied bytes without resolving or fetching a URL.
+func ImportFeed(source application.SourceRevision, raw []byte) (*Feed, error) {
+	if !sourceID.MatchString(string(source.Source)) || source.Revision == 0 {
+		return nil, application.ErrUnavailableCatalog
+	}
+	f := parseFeed(source.Source, raw)
+	if f == nil {
+		return nil, application.ErrUnavailableCatalog
+	}
+	f.reading.Catalog.Source, f.reading.Catalog.Revision = source.Source, source.Revision
+	f.reading.ContentSHA256 = sha256.Sum256(raw)
+	f.reading.ObservedUnixMilli = time.Now().UnixMilli()
+	return f, nil
+}
+
 func parseFeed(id domain.SourceID, raw []byte) *Feed {
 	if len(raw) > MaxBytes || !utf8.Valid(raw) {
 		return nil
+	}
+	raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
+	if !bytes.Contains(raw, []byte(":")) {
+		raw = decode64(string(bytes.TrimSpace(raw)))
+	}
+	first, _, _ := bytes.Cut(bytes.TrimSpace(raw), []byte("\n"))
+	if shareStart.Match(first) {
+		return shareFeed(id, raw)
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	var doc, extra yaml.Node
@@ -156,19 +180,23 @@ func parseFeed(id domain.SourceID, raw []byte) *Feed {
 			return nil
 		}
 		seen[name] = true
-		if !normalize(m) {
-			f.excluded++
-			continue
-		}
-		hash := sha256.Sum256([]byte(fmt.Sprintf("%q %q %q %q %d", id, name, m["type"], m["server"], m["port"])))
-		f.reading.Catalog.Nodes = append(f.reading.Catalog.Nodes, domain.NodeID(fmt.Sprintf("%x", hash)))
-		m["name"] = fmt.Sprintf("node-%d", len(f.nodes)+1)
-		f.nodes = append(f.nodes, m)
+		f.add(id, name, m)
 	}
 	if len(f.nodes) == 0 {
 		return nil
 	}
 	return f
+}
+
+func (f *Feed) add(id domain.SourceID, name string, m map[string]any) {
+	if !normalize(m) {
+		f.excluded++
+		return
+	}
+	hash := sha256.Sum256([]byte(fmt.Sprintf("%q %q %q %q %d", id, name, m["type"], m["server"], m["port"])))
+	f.reading.Catalog.Nodes = append(f.reading.Catalog.Nodes, domain.NodeID(fmt.Sprintf("%x", hash)))
+	m["name"] = fmt.Sprintf("node-%d", len(f.nodes)+1)
+	f.nodes = append(f.nodes, m)
 }
 
 // Decode only the selected nodes, never a full configuration or an alias graph.
@@ -238,8 +266,21 @@ func normalize(m map[string]any) bool {
 	delete(m, "udp")
 	delete(m, "skip-cert-verify")
 	switch kind {
-	case "tuic", "hysteria2":
-		if pass, _ := m["password"].(string); pass == "" {
+	case "ss":
+		if m["tls"] != nil || m["sni"] != nil || m["alpn"] != nil {
+			return false
+		}
+		switch m["cipher"] {
+		case "aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305":
+		default:
+			return false
+		}
+		fallthrough
+	case "tuic", "hysteria2", "trojan":
+		if pass, _ := m["password"].(string); pass == "" || len(pass) > 1024 || !utf8.ValidString(pass) || strings.IndexFunc(pass, unicode.IsControl) >= 0 {
+			return false
+		}
+		if kind == "trojan" && m["network"] != nil && m["network"] != "tcp" {
 			return false
 		}
 	case "vless", "vmess":
@@ -278,8 +319,9 @@ func normalize(m map[string]any) bool {
 	default:
 		return false
 	}
-	if kind != "hysteria2" {
-		if u, _ := m["uuid"].(string); u == "" {
+	usesUUID := kind == "tuic" || kind == "vless" || kind == "vmess"
+	if usesUUID {
+		if u, _ := m["uuid"].(string); u == "" || !utf8.ValidString(u) || strings.IndexFunc(u, unicode.IsControl) >= 0 {
 			return false
 		}
 	}
@@ -287,22 +329,29 @@ func normalize(m map[string]any) bool {
 		switch key {
 		case "name", "type", "server", "port", "sni", "tls", "alpn":
 		case "password":
-			if kind != "hysteria2" && kind != "tuic" {
+			if kind == "vless" || kind == "vmess" {
 				return false
 			}
 		case "uuid":
-			if kind == "hysteria2" {
+			if !usesUUID {
 				return false
 			}
 		case "network":
-			if kind != "vless" && kind != "vmess" {
+			if kind != "vless" && kind != "vmess" && kind != "trojan" {
 				return false
 			}
 		case "flow", "reality":
 			if kind != "vless" {
 				return false
 			}
-		case "alterId", "cipher":
+		case "cipher":
+			if kind != "vmess" && kind != "ss" {
+				return false
+			}
+			if kind == "vmess" && m["cipher"] != "auto" && m["cipher"] != "aes-128-gcm" && m["cipher"] != "chacha20-poly1305" {
+				return false
+			}
+		case "alterId":
 			if kind != "vmess" {
 				return false
 			}
@@ -351,7 +400,7 @@ func (f *Feed) node(i int, ip netip.Addr) ([]byte, error) {
 	}
 	m := maps.Clone(f.nodes[i])
 	host := m["server"].(string)
-	if _, err := netip.ParseAddr(host); err != nil {
+	if _, err := netip.ParseAddr(host); err != nil && m["type"] != "ss" {
 		if _, ok := m["sni"]; !ok {
 			m["sni"] = host
 		}
