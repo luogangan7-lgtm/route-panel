@@ -467,14 +467,24 @@ func TestWebSocketProviderRestrictions(t *testing.T) {
 	if err != nil || !strings.Contains(string(item), `"Host":"edge.example.org"`) || !strings.Contains(string(item), `"path":"/socket"`) {
 		t.Fatalf("canonical ws options missing: %s %v", item, err)
 	}
+	relative := base(`network: ws, tls: true, ws-opts: {path: "12345678-0000-0000-0000-012345678912-aa"}`)
+	relDoc := parseDocument("travel", []byte("proxies:\n  - "+relative+"\n"))
+	if relDoc == nil || len(relDoc.nodes) != 1 || relDoc.Excluded() != 0 {
+		t.Fatalf("relative ws path rejected: %+v", relDoc)
+	}
+	relItem, err := relDoc.PrivateNode(t.Context(), 0)
+	if err != nil || !strings.Contains(string(relItem), `"path":"12345678-0000-0000-0000-012345678912-aa"`) {
+		t.Fatalf("relative ws path missing: %s %v", relItem, err)
+	}
 	for _, node := range []string{
 		base(`network: ws, tls: true`),
 		base(`network: ws, tls: true, ws-opts: {}`),
-		base(`network: ws, tls: true, ws-opts: {path: ws}`),
+		base(`network: ws, tls: true, ws-opts: {path: ""}`),
 		base(`network: ws, tls: true, ws-opts: {path: "/bad\r\nX: y"}`),
 		base(`network: ws, tls: true, ws-opts: {path: /bad space}`),
 		base(`network: ws, tls: true, ws-opts: {path: /bad#fragment}`),
 		base(`network: ws, tls: true, ws-opts: {path: /` + strings.Repeat("a", 256) + `}`),
+		base(`network: ws, tls: true, ws-opts: {path: "` + strings.Repeat("a", 257) + `"}`),
 		base(`network: ws, tls: true, ws-opts: {path: 1}`),
 		base(`network: ws, tls: true, ws-opts: {path: /ws, headers: {X-Test: 1}}`),
 		base(`network: ws, tls: true, ws-opts: {path: /ws, headers: {Host: "bad host"}}`),

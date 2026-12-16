@@ -344,7 +344,7 @@ func publicName(host string) bool {
 }
 
 var tlsLabel = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
-var wsPath = regexp.MustCompile(`^/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{0,255}$`)
+var wsPath = regexp.MustCompile(`^/?[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{1,256}$`)
 
 func validTLSName(host string) bool {
 	if len(host) == 0 || len(host) > 253 || strings.Trim(host, "0123456789.") == "" {
@@ -455,7 +455,7 @@ func wsOptions(v any) (map[string]any, bool) {
 		return nil, false
 	}
 	path, ok := options["path"].(string)
-	if !ok || !wsPath.MatchString(path) {
+	if !ok || len(path) > 256 || !wsPath.MatchString(path) {
 		return nil, false
 	}
 	out := map[string]any{"path": path}

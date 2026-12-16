@@ -228,6 +228,13 @@ func TestVMessWebSocket(t *testing.T) {
 	if _, ok := out["skip-cert-verify"]; ok {
 		t.Fatalf("default skip-cert-verify output changed: %v", out)
 	}
+	relative := base()
+	relative["ws-opts"].(map[string]any)["path"] = "12345678-0000-0000-0000-012345678912-aa"
+	if rel := payloadNode(t, relative); !reflect.DeepEqual(rel["ws-opts"], map[string]any{
+		"path": "12345678-0000-0000-0000-012345678912-aa", "headers": map[string]any{"Host": "edge.example.org"},
+	}) {
+		t.Fatalf("relative ws path rejected or changed: %v", rel["ws-opts"])
+	}
 	secure := base()
 	secure["tls"] = true
 	if out := payloadNode(t, secure); out["tls"] != true {
@@ -241,7 +248,7 @@ func TestVMessWebSocket(t *testing.T) {
 	for name, mutate := range map[string]func(map[string]any){
 		"missing ws options": func(n map[string]any) { delete(n, "ws-opts") },
 		"empty path":         func(n map[string]any) { n["ws-opts"].(map[string]any)["path"] = "" },
-		"relative path":      func(n map[string]any) { n["ws-opts"].(map[string]any)["path"] = "ws" },
+		"long relative path": func(n map[string]any) { n["ws-opts"].(map[string]any)["path"] = strings.Repeat("a", 257) },
 		"crlf path":          func(n map[string]any) { n["ws-opts"].(map[string]any)["path"] = "/ws\r\nX: y" },
 		"space path":         func(n map[string]any) { n["ws-opts"].(map[string]any)["path"] = "/ws x" },
 		"fragment path":      func(n map[string]any) { n["ws-opts"].(map[string]any)["path"] = "/ws#x" },
