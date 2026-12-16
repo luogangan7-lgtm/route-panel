@@ -132,6 +132,19 @@
     started:"路由器本机代理已启动。", stopped:"代理已停止，订阅仍保存在路由器上。",
     incomplete:"上次传输未完成，尚未应用。请重新粘贴或选择文件。",
     source_failed:"无法读取订阅或配置。请检查地址、网络和内容格式。当前配置没有更换。",
+    feed_address:"订阅地址或指向不受支持。请检查地址格式、公网域名或 IPv4、端口和路径。当前配置没有更换。",
+    feed_connect:"无法连接订阅服务或解析域名。请检查路由器网络后重试。当前配置没有更换。",
+    feed_certificate:"订阅服务的 HTTPS 证书未通过校验。请检查服务商证书或改用受信任的 HTTPS 地址。当前配置没有更换。",
+    feed_redirect:"订阅服务返回了跳转，路由器没有跟随。请改用跳转后的最终订阅地址。当前配置没有更换。",
+    feed_denied:"订阅服务拒绝了本次读取。请检查订阅是否仍然有效，或联系服务商核对访问权限。当前配置没有更换。",
+    feed_status:"订阅服务返回了非预期状态。请稍后重试，或核对订阅地址是否仍然有效。当前配置没有更换。",
+    feed_size:"订阅内容超过 256 KiB 上限。请精简节点或更换订阅。当前配置没有更换。",
+    feed_incomplete:"订阅响应不完整或校验不一致。请稍后重试，并避免在传输中断时切换。当前配置没有更换。",
+    feed_encoding:"订阅响应的压缩编码不受支持或内容已损坏。请检查订阅服务返回的格式。当前配置没有更换。",
+    feed_usage:"订阅服务返回的用量或到期信息无法识别。请稍后重试或联系服务商。当前配置没有更换。",
+    feed_expired:"订阅已过期。请续订或更换订阅，并检查路由器时间后重试。当前配置没有更换。",
+    feed_format:"订阅正文无法识别为节点配置。请确认返回 Clash/Mihomo YAML、Base64 或受支持的节点列表。当前配置没有更换。",
+    feed_nodes:"订阅中没有当前支持的节点。请检查节点类型和传输参数，或更换订阅。当前配置没有更换。",
     engine_failed:"内核准备失败。请检查路由器可用内存和下载连接，稍后重试。",
     node_failed:"无法解析所选节点，请尝试其他节点。", unsupported:"当前节点参数暂不支持，请选其他节点。",
     check_failed:"内核未通过配置校验，请更换节点。", expired:"预览已过期，请重新预览。",
@@ -238,7 +251,7 @@
     badge(v.Running ? "本机代理运行中" : "已配对",true);
     note(messages[v.Code],["preview","canceled","started","applied","stopped","recovered"].includes(v.Code) ? "" : "warn");
     if (v.Preview) review(v.Preview);
-    else if (v.Code === "canceled" || v.Code === "source_failed" || v.Code === "incomplete" || !v.Revision && v.Code !== "stopped") edit();
+    else if (v.Code === "canceled" || v.Code === "source_failed" || v.Code.startsWith("feed_") || v.Code === "incomplete" || !v.Revision && v.Code !== "stopped") edit();
     else overview();
   }
 
