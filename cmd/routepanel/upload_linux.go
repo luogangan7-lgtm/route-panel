@@ -3,11 +3,8 @@
 package main
 
 import (
-	"bytes"
-	"compress/gzip"
 	"crypto/sha256"
 	"encoding/base64"
-	"io"
 	"time"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/subscriptions/adapters/provider"
@@ -45,14 +42,8 @@ func (s *service) stage(c *panelCommand) bool {
 		c.Data = u.data
 		s.upload = upload{}
 		if c.Gzip {
-			src := bytes.NewReader(c.Data)
-			reader, err := gzip.NewReader(src)
-			if err != nil {
-				return false
-			}
-			reader.Multistream(false)
-			raw, err := io.ReadAll(io.LimitReader(reader, provider.MaxBytes+1))
-			if reader.Close() != nil || err != nil || src.Len() != 0 || len(raw) == 0 || len(raw) > provider.MaxBytes {
+			raw, problem := provider.UnpackDocument(c.Data)
+			if problem != "" {
 				return false
 			}
 			c.Data = raw

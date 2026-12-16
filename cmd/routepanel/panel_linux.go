@@ -69,11 +69,12 @@ type pendingFeed struct {
 }
 
 type panel struct {
-	ctx    context.Context
-	files  center.Files
-	draft  *pendingFeed
-	done   chan error
-	cancel context.CancelFunc
+	ctx     context.Context
+	files   center.Files
+	draft   *pendingFeed
+	problem provider.FeedProblem
+	done    chan error
+	cancel  context.CancelFunc
 }
 
 func (p *panel) state() string { return filepath.Join(p.files.Home, "state") }
@@ -177,6 +178,7 @@ func (p *panel) launch(initial bool, recovery string) bool {
 
 // Only a deliberate remote preview may resolve a provider address.
 func (p *panel) load(c panelCommand) (*pendingFeed, error) {
+	p.problem = ""
 	id := application.SourceRevision{Source: "home", Revision: c.Revision + 1}
 	var feed *provider.Feed
 	var err error
@@ -184,15 +186,18 @@ func (p *panel) load(c panelCommand) (*pendingFeed, error) {
 		feed, err = provider.ImportFeed(id, c.Data)
 	} else {
 		var ip netip.Addr
+		var problem provider.FeedProblem
 		if c.AllowHTTP {
-			ip, err = provider.ResolveHTTPFeed(p.ctx, c.Link, c.AllowHTTP)
+			ip, problem = provider.ResolveHTTPFeedProblem(p.ctx, c.Link, c.AllowHTTP)
 		} else {
-			ip, err = provider.ResolveFeed(p.ctx, c.Link)
+			ip, problem = provider.ResolveFeedProblem(p.ctx, c.Link)
 		}
-		if err != nil {
-			return nil, err
+		if problem != "" {
+			p.problem = problem
+			return nil, application.ErrUnavailableCatalog
 		}
 		a := provider.HTTPSApproval{Catalog: id, AddressSHA256: sha256.Sum256([]byte(c.Link)), Destination: ip, ValidUntil: time.Now().Add(10 * time.Second)}
+		a.ReportFeedProblem = func(problem provider.FeedProblem) { p.problem = problem }
 		if c.AllowHTTP {
 			feed, err = provider.HTTPApproval(a).FetchFeed(p.ctx, id.Source, c.Link, c.AllowHTTP)
 		} else {
@@ -214,6 +219,38 @@ func (p *panel) load(c panelCommand) (*pendingFeed, error) {
 		d.preview.Protocols = append(d.preview.Protocols, feed.Protocol(i))
 	}
 	return d, nil
+}
+
+func feedFailureCode(problem provider.FeedProblem) string {
+	switch problem {
+	case provider.FeedAddress:
+		return "feed_address"
+	case provider.FeedConnect:
+		return "feed_connect"
+	case provider.FeedCertificate:
+		return "feed_certificate"
+	case provider.FeedRedirect:
+		return "feed_redirect"
+	case provider.FeedDenied:
+		return "feed_denied"
+	case provider.FeedStatus:
+		return "feed_status"
+	case provider.FeedTooLarge:
+		return "feed_size"
+	case provider.FeedIncomplete:
+		return "feed_incomplete"
+	case provider.FeedEncoding:
+		return "feed_encoding"
+	case provider.FeedUsage:
+		return "feed_usage"
+	case provider.FeedExpired:
+		return "feed_expired"
+	case provider.FeedFormat:
+		return "feed_format"
+	case provider.FeedNoNodes:
+		return "feed_nodes"
+	}
+	return "source_failed"
 }
 
 func makeProfile(node []byte) ([]byte, error) {
@@ -343,6 +380,9 @@ func (p *panel) execute(c panelCommand) string {
 		p.draft = nil
 		d, err := p.load(c)
 		if err != nil {
+			if p.problem != "" {
+				return feedFailureCode(p.problem)
+			}
 			return "source_failed"
 		}
 		return p.choose(d, 0)

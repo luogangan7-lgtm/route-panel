@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/center"
+	"github.com/luogangan7-lgtm/route-panel/internal/subscriptions/adapters/provider"
 )
 
 type replyProbe func(*http.Request) (*http.Response, error)
@@ -174,7 +175,7 @@ func TestPanelCompressedImport(t *testing.T) {
 		if _, err := w.Write(data); err != nil || w.Close() != nil {
 			t.Fatal("gzip fixture")
 		}
-		for _, mode := range []string{"gzip", "truncated", "extra", "raw", "wrong"} {
+		for _, mode := range []string{"gzip", "truncated", "extra", "joined", "raw", "wrong"} {
 			payload := b.Bytes()
 			digest := base64.RawURLEncoding.EncodeToString(sum[:])
 			switch mode {
@@ -182,6 +183,8 @@ func TestPanelCompressedImport(t *testing.T) {
 				payload = payload[:len(payload)-1]
 			case "extra":
 				payload = append(bytes.Clone(payload), 1)
+			case "joined":
+				payload = append(bytes.Clone(payload), b.Bytes()...)
 			case "wrong":
 				digest = strings.Repeat("x", 43)
 			}
@@ -193,6 +196,47 @@ func TestPanelCompressedImport(t *testing.T) {
 				t.Fatalf("compressed %d %s", size, mode)
 			}
 		}
+	}
+}
+
+func TestPanelFeedFailureCodes(t *testing.T) {
+	for problem, want := range map[provider.FeedProblem]string{
+		provider.FeedAddress:     "feed_address",
+		provider.FeedConnect:     "feed_connect",
+		provider.FeedCertificate: "feed_certificate",
+		provider.FeedRedirect:    "feed_redirect",
+		provider.FeedDenied:      "feed_denied",
+		provider.FeedStatus:      "feed_status",
+		provider.FeedTooLarge:    "feed_size",
+		provider.FeedIncomplete:  "feed_incomplete",
+		provider.FeedEncoding:    "feed_encoding",
+		provider.FeedUsage:       "feed_usage",
+		provider.FeedExpired:     "feed_expired",
+		provider.FeedFormat:      "feed_format",
+		provider.FeedNoNodes:     "feed_nodes",
+	} {
+		if got := feedFailureCode(problem); got != want {
+			t.Fatalf("problem %q returned %q", problem, got)
+		}
+	}
+	if got := feedFailureCode("private raw detail"); got != "source_failed" {
+		t.Fatal("unknown problem must not cross the boundary")
+	}
+}
+
+func TestPanelLoadKeepsFixedFailure(t *testing.T) {
+	p := &panel{ctx: t.Context()}
+	if _, err := p.load(panelCommand{Action: "preview", Link: "http://192.168.1.1:45371/private?token=fixture", AllowHTTP: true}); err == nil || p.problem != provider.FeedAddress {
+		t.Fatal("blocked address lost its fixed category")
+	}
+	if got := feedFailureCode(p.problem); got != "feed_address" || strings.Contains(got, "192.168") || strings.Contains(got, "fixture") {
+		t.Fatal("failure leaked raw input")
+	}
+	if _, err := p.load(panelCommand{Action: "import", Data: []byte("not a subscription")}); err == nil || p.problem != "" {
+		t.Fatal("local format failure kept a stale category")
+	}
+	if got := feedFailureCode(p.problem); got != "source_failed" {
+		t.Fatal("local format failure reached the online category")
 	}
 }
 
