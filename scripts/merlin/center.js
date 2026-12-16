@@ -12,6 +12,8 @@
 
   let key, pending, state, waiting, timer, active, screen;
   const origin = location.origin;
+  const invitation = "/user/routepanel-enroll.asp";
+  const missing = Symbol(), locked = Symbol();
   // Until an authenticated call succeeds, keep the browser's public point
   // and the invitation digest so a retry can use the same non-extractable key.
   async function pairingKey(candidate, confirmed) {
@@ -45,6 +47,7 @@
   async function request(path, limit, init = {}) {
     const r = await fetch(path, {mode:"same-origin",credentials:"same-origin",redirect:"error",
       cache:"no-store",signal:active.signal,...init});
+    if (path === invitation && r.status === 404) throw missing;
     check(r.ok && r.body);
     const stream = r.body.getReader(), decoder = new TextDecoder("utf-8",{fatal:true});
     let size = 0, text = "";
@@ -70,10 +73,28 @@
   async function rpc(verb, packet) {
     const id = crypto.getRandomValues(new Uint32Array(1))[0] % 90000000 + 10000000;
     check(packet.length <= 16384 && /^[\w.-]+$/.test(packet));
-    const text = await request("/_api/", 32768, {method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({id,method:"routepanel_center.sh",params:[verb,packet],fields:{}})});
+    const post = new AbortController();
+    const stop = () => post.abort();
+    active.signal.throwIfAborted();
+    active.signal.addEventListener("abort",stop,{once:true});
+    const deadline = setTimeout(stop,3000);
+    let text;
+    try {
+      text = await request("/_api/", 32768, {method:"POST",signal:post.signal,headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({id,method:"routepanel_center.sh",params:[verb,packet],fields:{}})});
+    } catch (error) {
+      if (!post.signal.aborted || active.signal.aborted || document.hidden) throw error;
+      // The router may already have committed the operation. Never resend it.
+      note("正在向软件中心核对本次请求的结果…","busy");
+      await checkPage();
+      text = await request("/_result/"+id, 32768);
+    } finally {
+      clearTimeout(deadline);
+      active.signal.removeEventListener("abort",stop);
+    }
     const result = JSON.parse(text);
     check(!result.error && (result.id == null || String(result.id) === String(id)));
+    if (verb === "call" && result.result === "rp2.locked") throw locked;
     check(typeof result.result === "string" && /^rp2\.[\w-]+$/.test(result.result) && result.result !== "rp2.locked");
     return result.result.slice(4);
   }
@@ -91,7 +112,7 @@
     return decode(plain);
   }
   async function pair() {
-    const grant = unpack(await request("/user/routepanel-enroll.asp", 256));
+    const grant = unpack(await request(invitation, 256));
     check(grant.length === 97);
     const algo = {name:"ECDH",namedCurve:"P-256"};
     const peer = await crypto.subtle.importKey("raw",grant.slice(0,65),algo,false,[]);
@@ -173,11 +194,11 @@
     el("apply").textContent = v.Rollback ? "确认回退" : state.Running ? "确认切换" : "确认并启动";
   }
 
-  function uncertain(text) {
+  function uncertain(text, retryPair = false) {
     state = waiting = null;
     badge("待核对");
-    show(pending ? "enroll" : "", "待核对", pending ?
-      "请先重新核对状态。如果仍未配对且邀请有效，可再次点击配对。" : "请确认路由器仍已登录，再读取当前状态。");
+    show(retryPair ? "enroll" : "", "待核对", retryPair ?
+      "本次核对未通过。若安装邀请仍有效，可手动重试配对。" : "请确认路由器仍已登录，再读取当前状态。");
     note(text || messages.unknown,"warn");
     el("read").hidden = false;
   }
@@ -219,7 +240,18 @@
     clearTimeout(timer);
     active = new AbortController();
     const timeout = setTimeout(() => active?.abort(), 18000);
-    document.querySelector("main").inert = nav.inert = true;
+    // Leave the live status message outside the disabled controls.
+    const panel = screen && el(screen);
+    if (panel) panel.inert = true;
+    nav.inert = true;
+    el("pair").disabled = el("read").disabled = true;
+    if (action === "pair") {
+      el("pair").textContent = "正在配对…";
+      note("正在配对此浏览器，请稍候…","busy");
+    } else if (action === "status" && !waiting) {
+      el("read").textContent = "正在核对…";
+      note("正在核对路由器状态…","busy");
+    }
     try {
       check(window === top && location.protocol === "https:" && location.pathname === "/Module_routepanel.asp" &&
         !location.search && !location.username && !location.password && isSecureContext && crypto.subtle);
@@ -248,13 +280,20 @@
       active.signal.throwIfAborted();
       if (pending) await pairingKey(null,pending);
       render(JSON.parse(result));
-    } catch {
+    } catch (error) {
+      const retryPair = !!pending && error === locked;
       uncertain(!isSecureContext || location.protocol !== "https:" ? "请使用受信任的 HTTPS 管理地址打开插件。" :
-        action === "pair" ? "配对未确认。请先核对状态。若邀请已失效或设备已配对，请使用原浏览器。" :
-        !key ? "无法核对配对环境。请从软件中心重新打开，允许此网站保存数据。" : messages.unknown);
+        error === missing ? "配对邀请已使用或已失效。请保留网站数据，使用原浏览器核对状态。" :
+        retryPair ? "请使用首次配对的浏览器和相同的管理地址。" :
+        action === "pair" || pending ? "配对未确认。请保留网站数据，点击「重新核对状态」。" :
+        !key ? "无法核对配对环境。请从软件中心重新打开，允许此网站保存数据。" : messages.unknown, retryPair);
     } finally {
       clearTimeout(timeout);
-      document.querySelector("main").inert = nav.inert = false;
+      if (panel) panel.inert = false;
+      nav.inert = false;
+      el("pair").textContent = "配对此浏览器";
+      el("read").textContent = "重新核对状态";
+      el("pair").disabled = el("read").disabled = false;
       active = null;
     }
   }
