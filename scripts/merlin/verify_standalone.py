@@ -390,6 +390,44 @@ def run(root, work, archive=None):
         assert (a.hits, b.hits, direct.hits) == (4, 3, 3)
         assert call("status", "ok", rev=8)["pid"] == confirmed["pid"]
         print("PASS VLESS Reality Vision, attributed 1, invalid change retained PID, receiver offline no direct fallback")
+        password = secrets.token_hex(24)
+        listeners = [
+            {"name": "ss", "type": "shadowsocks", "listen": "127.0.0.1", "port": 19446,
+             "password": password, "cipher": "aes-256-gcm"},
+            {"name": "trojan", "type": "trojan", "listen": "127.0.0.1", "port": 19447,
+             "users": [{"username": "test", "password": password}],
+             "certificate": str(work / "cert.pem"), "private-key": str(work / "key.pem")},
+        ]
+        conf = work / "receiver.json"
+        cfg = json.loads(conf.read_bytes())
+        cfg["listeners"] = listeners
+        conf.write_text(json.dumps(cfg))
+        receiver = subprocess.Popen([core, "-d", work, "-f", conf], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        procs.append(receiver)
+        limit = time.monotonic() + 10
+        while not all(f"0100007F:{port:04X} " in Path("/proc/net/tcp").read_text() for port in (19446, 19447)):
+            assert time.monotonic() < limit and receiver.poll() is None, "additional listeners unavailable"
+            time.sleep(.02)
+        for rev, (kind, extra) in enumerate([("ss", {"cipher": "aes-256-gcm"}), ("trojan", {"sni": "rp-test.invalid"})], 9):
+            encrypted["sources"][0]["nodes"] = [dict(name="sample", type=kind, server="127.0.0.1",
+                                                     port=listeners[rev-9]["port"], password=password, **extra)]
+            put(encrypted)
+            proof = call("preview", "preview")["preview"]
+            assert not proof["allowsDirect"]
+            check_child(call("apply", "applied", proof["confirm"], rev))
+            with tunnel(b"D", f"127.0.0.1:{direct.server_address[1]}") as s:
+                transfer(s)
+                frame = subprocess.check_output(cmd("observe"), timeout=20)
+                assert password.encode() not in frame and b"rp-test.invalid" not in frame
+                stats = json.loads(frame)["activeExits"]["value"]
+                assert stats["total"] == 1 and not stats["unresolved"] and not stats["direct"]
+                assert len(stats["nodes"]) == 1 and stats["nodes"][0]["providerId"]
+            print("PASS", kind, "verified echo, one attributed proxy connection")
+        assert (a.hits, b.hits, direct.hits) == (4, 3, 5)
+        receiver.terminate()
+        receiver.wait(timeout=10)
+        rejected()
+        assert direct.hits == 5
         stop(manager)
     finally:
         for p in reversed(procs):

@@ -22,7 +22,7 @@ func nodeProfile(t *testing.T, n map[string]any) string {
 }
 
 func TestProtocolMappings(t *testing.T) {
-	for _, kind := range []string{"socks5", "http", "hysteria2", "tuic", "vless", "vmess"} {
+	for _, kind := range []string{"socks5", "http", "hysteria2", "tuic", "vless", "vmess", "ss", "trojan"} {
 		t.Run(kind, func(t *testing.T) {
 			n := map[string]any{"name": "sample", "type": kind, "server": "proxy.example", "port": 443}
 			want := map[string]any{"name": "node:home:sample", "type": kind, "server": "proxy.example", "port": float64(443)}
@@ -32,6 +32,15 @@ func TestProtocolMappings(t *testing.T) {
 				n["server"], want["server"] = "127.0.0.9", "127.0.0.9"
 				n["username"], want["username"] = "local", "local"
 				n["password"], want["password"] = pass, pass
+			case "ss":
+				n["password"], want["password"] = pass, pass
+				n["cipher"], want["cipher"] = "aes-256-gcm", "aes-256-gcm"
+			case "trojan":
+				n["password"], want["password"] = pass, pass
+				n["network"], want["network"] = "tcp", "tcp"
+				n["sni"], want["sni"] = "cert.example", "cert.example"
+				n["alpn"], want["alpn"] = []string{"http/1.1"}, []any{"http/1.1"}
+				want["skip-cert-verify"] = false
 			case "hysteria2", "tuic":
 				n["password"], want["password"] = pass, pass
 				n["sni"], want["sni"] = "cert.example", "cert.example"
@@ -122,6 +131,16 @@ func TestRejectUnsupportedNodes(t *testing.T) {
 		{"vmess", map[string]any{"uuid": testUUID, "cipher": "none"}}, {"vmess", map[string]any{"uuid": testUUID, "alterId": 1}},
 		{"vmess", map[string]any{"uuid": testUUID, "skip-cert-verify": true}}, {"tuic", map[string]any{"uuid": testUUID, "password": "a\nb"}},
 		{"vmess", map[string]any{"uuid": "00000000-0000-0000-0000-000000000000"}},
+		{"ss", map[string]any{"cipher": "aes-128-gcm"}},
+		{"ss", map[string]any{"password": "test", "cipher": "none"}},
+		{"ss", map[string]any{"password": "test", "cipher": "aes-256-cfb"}},
+		{"ss", map[string]any{"password": "test", "cipher": "aes-128-gcm", "plugin": "example"}},
+		{"ss", map[string]any{"password": "test", "cipher": "aes-128-gcm", "sni": "example.org"}},
+		{"trojan", nil}, {"trojan", map[string]any{"password": "bad\nvalue"}},
+		{"trojan", map[string]any{"password": "test", "tls": false}},
+		{"trojan", map[string]any{"password": "test", "skip-cert-verify": true}},
+		{"trojan", map[string]any{"password": "test", "network": "ws"}},
+		{"trojan", map[string]any{"password": "test", "uuid": testUUID}},
 	} {
 		n := map[string]any{"name": "sample", "type": tc.kind, "server": "127.0.0.9", "port": 443}
 		for k, v := range tc.fields {
