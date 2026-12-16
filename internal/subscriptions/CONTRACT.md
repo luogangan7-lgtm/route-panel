@@ -49,6 +49,16 @@
 - [供应商用量头](https://github.com/MetaCubeX/mihomo/blob/v1.19.35/adapter/provider/provider.go#L212-L215) `Subscription-Userinfo` 可省略。只接受一行，最多 1024 字节。[字段](https://github.com/MetaCubeX/mihomo/blob/v1.19.35/adapter/provider/subscription_info.go#L18-L46)忽略大小写，以分号分隔，使用非负十进制整数。上传和下载同时提供时相加为已用字节，总量单独记录，已知零与未知分开。到期时间由 Unix 秒转为毫秒，零或未报表示未知。重复、未知字段、非整数或溢出均拒绝。不会据此推算本地计量。以上固定版本依据于 2026-12-16 UTC 核对。
 - 有效观察保存 `ContentSHA256`，并将同一摘要交给预览的 `CandidateSHA256`。无正文证据的旧读取端口仍可从全零摘要开始。同一来源版本已知摘要后，不允许换正文或退回未知摘要。用量头可独立变化。正文变化即使只改空白也须递增版本。失败不覆盖最近成功观察或活动池。
 
+## RP-01/S1d 单次 HTTPS 读取
+
+[`provider.HTTPSApproval.Fetch`](adapters/provider/https.go) 只接受受信调用方先核准的来源、目录版本、完整地址 SHA-256、固定目的 IPv4 与有效期，正文摘要可另行提供。调用方从受保护的引用中取出原地址，不得从未核实的链接自行产生批准材料。批准过期或来源、地址不符时不建立连接。本适配器不登记、显示或持久化原地址。
+
+- 首版支持长度不超过 8192 字节、小写 ASCII 域名、443 端口、非空简单路径的 HTTPS 链接。路径段只接受英文字母、数字、点、下划线、波浪号和连字符，拒绝单独的点与双点。不接收用户信息、查询串、片段或百分号转义。只连接已核准的地址，不重新解析 DNS，排除私有和特殊用途地址。按原域名验证 TLS 证书。
+- 一次调用只做一笔 GET，不使用环境代理，不跟随跳转、不自动重试、不解压，不携带认证头或 Cookie，不保存服务端 Cookie。响应头上限 16 KiB，拒绝尾部字段。总时限取调用方截止、批准到期、开始后 10 秒三者中最早者。收到响应头时记录取数时间，正文和供应商字段沿用 S1c，未知长度仍须匹配独立摘要。
+- 成功只返回可交给 `SourceObservation.Refresh` 的脱敏读取结果。同一次观察只用这份结果，不能再请求一次。校验或传输失败返回空读取器和固定的 `ErrUnavailableCatalog`。调用方以完成时刻和该空读取器记录失败，保留上次成功观察。调用方每次请求前核实当前批准、来源与版本。单次调用不提供跨调用幂等。
+
+2026-12-16 UTC 依据 [Go 1.26.11 单次 HTTP 事务](https://pkg.go.dev/net/http@go1.26.11#RoundTripper)和 [IANA IPv4 特殊用途地址表](https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml)（2026-12-08）核对。[隔离 TLS 对照](adapters/provider/https_test.go)在拨号边界替换成回环服务。真实来源登记、授权签发、目的地核准、运行接线、用户界面与设备证据均另验。
+
 ## RP-02/S2a 池成员预览与确认
 
 `application.PlanPoolMembership` 接收目标 `PoolRef`（稳定池 ID、期望成员版本）、一次可信读取的 `MembershipState` 和用户勾选的完整来源列表。入口分别提供池快照、当次已获授权且仍可用的来源集合、各来源的版本化目录。已有成员被选中时，池引用的版本必须等于其目录版本。新增成员直接取自身目录的正版本。每个被选来源都须具备可用资格、匹配来源身份的非空目录及唯一的来源内节点 ID。
