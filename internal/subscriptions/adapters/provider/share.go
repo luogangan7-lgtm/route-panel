@@ -56,9 +56,6 @@ func shareFeed(id domain.SourceID, raw []byte) *Feed {
 		seen[key] = true
 		f.add(id, string(key[:]), parseShare(link))
 	}
-	if len(f.nodes) == 0 {
-		return nil
-	}
 	return f
 }
 

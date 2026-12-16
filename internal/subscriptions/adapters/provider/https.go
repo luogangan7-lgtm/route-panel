@@ -18,12 +18,14 @@ import (
 )
 
 // HTTPSApproval comes from a trusted caller, separately from the supplied link.
-// Destination pins the approved IPv4 address. BodySHA256 is optional for fixed-length responses.
+// Destination pins the approved IPv4. BodySHA256 covers the decoded entity.
 type HTTPSApproval struct {
 	Catalog                   application.SourceRevision
 	AddressSHA256, BodySHA256 [32]byte
 	Destination               netip.Addr
 	ValidUntil                time.Time
+	// After consent, FetchFeed reports a single fixed reason on failure.
+	ReportFeedProblem func(FeedProblem)
 }
 
 // Fetch closes the connection and returns only a source-bound catalog and usage.
@@ -75,22 +77,30 @@ func allowedDestination(ip netip.Addr) bool {
 
 func (a HTTPSApproval) fetch(parent context.Context, id domain.SourceID, address string, n httpsNetwork) (application.SubscriptionReader, error) {
 	var result application.SourceReading
-	err := a.receive(parent, id, address, n, feedURL.MatchString, func(r application.SourceReading, data []byte) bool {
+	problem := a.receive(parent, id, address, n, nil, func(r application.SourceReading, data []byte) FeedProblem {
 		var err error
 		result, err = offlineCatalog(r, data)
-		return err == nil
+		if err != nil {
+			return FeedFormat
+		}
+		return ""
 	})
-	if err != nil {
-		return nil, err
+	if problem != "" {
+		return nil, application.ErrUnavailableCatalog
 	}
 	return downloaded(result), nil
 }
 
 func (a HTTPSApproval) receive(parent context.Context, id domain.SourceID, address string, n httpsNetwork,
-	valid func(string) bool, accept func(application.SourceReading, []byte) bool) error {
+	feedValidator func(string) bool, accept func(application.SourceReading, []byte) FeedProblem) FeedProblem {
+	online := feedValidator != nil
+	valid := feedValidator
+	if !online {
+		valid = feedURL.MatchString
+	}
 	if parent == nil || id != a.Catalog.Source || !sourceID.MatchString(string(id)) || a.Catalog.Revision == 0 ||
 		len(address) > 8192 || sha256.Sum256([]byte(address)) != a.AddressSHA256 || !valid(address) || !allowedDestination(a.Destination) {
-		return application.ErrUnavailableCatalog
+		return FeedAddress
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	if a.ValidUntil.Before(deadline) {
@@ -99,18 +109,32 @@ func (a HTTPSApproval) receive(parent context.Context, id domain.SourceID, addre
 	ctx, cancel := context.WithDeadline(parent, deadline)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil || ctx.Err() != nil || len(req.URL.Hostname()) > 253 {
-		return application.ErrUnavailableCatalog
+	if ctx.Err() != nil {
+		return FeedConnect
+	}
+	if err != nil || len(req.URL.Hostname()) > 253 {
+		return FeedAddress
 	}
 	for segment := range strings.SplitSeq(req.URL.Path, "/") {
 		if segment == "." || segment == ".." {
-			return application.ErrUnavailableCatalog
+			return FeedAddress
 		}
 	}
-	req.Header.Set("Accept-Encoding", "identity")
-	port := "443"
-	if req.URL.Scheme == "http" {
-		port = "80"
+	if online {
+		req.Header.Set("User-Agent", "clash.meta/1.19.35 RoutePanel")
+		req.Header.Set("Accept-Encoding", "gzip")
+	} else {
+		req.Header.Set("Accept-Encoding", "identity")
+	}
+	if ip, err := netip.ParseAddr(req.URL.Hostname()); err == nil && ip != a.Destination {
+		return FeedAddress
+	}
+	port := req.URL.Port()
+	if port == "" {
+		port = "443"
+		if req.URL.Scheme == "http" {
+			port = "80"
+		}
 	}
 	tr := &http.Transport{
 		DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 16 << 10,
@@ -123,16 +147,23 @@ func (a HTTPSApproval) receive(parent context.Context, id domain.SourceID, addre
 	// One transaction, with no environment proxy, redirect handling or cookie jar.
 	res, err := tr.RoundTrip(req)
 	if err != nil {
-		return application.ErrUnavailableCatalog
+		return connectionProblem(err)
 	}
 	defer res.Body.Close()
 	if len(res.Trailer) != 0 {
-		return application.ErrUnavailableCatalog
+		return FeedIncomplete
 	}
 	reader := Reader{Approved: a.Catalog, ObservedUnixMilli: time.Now().UnixMilli(), ExpectedSHA256: a.BodySHA256, Response: res}
-	reading, raw, err := reader.consume(id)
-	if err != nil || len(res.Trailer) != 0 || ctx.Err() != nil || !accept(reading, raw) || ctx.Err() != nil || !time.Now().Before(deadline) {
-		return application.ErrUnavailableCatalog
+	reading, raw, problem := reader.consume(id, online)
+	if problem != "" {
+		return problem
 	}
-	return nil
+	if len(res.Trailer) != 0 || ctx.Err() != nil {
+		return FeedIncomplete
+	}
+	problem = accept(reading, raw)
+	if ctx.Err() != nil || !time.Now().Before(deadline) {
+		return FeedConnect
+	}
+	return problem
 }

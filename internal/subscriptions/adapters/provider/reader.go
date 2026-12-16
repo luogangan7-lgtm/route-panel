@@ -34,9 +34,9 @@ type Reader struct {
 }
 
 func (r Reader) ReadSubscription(id domain.SourceID) (application.SourceReading, error) {
-	reading, raw, err := r.consume(id)
-	if err != nil {
-		return application.SourceReading{}, err
+	reading, raw, problem := r.consume(id, false)
+	if problem != "" {
+		return application.SourceReading{}, application.ErrUnavailableCatalog
 	}
 	return offlineCatalog(reading, raw)
 }
@@ -49,32 +49,56 @@ func offlineCatalog(reading application.SourceReading, raw []byte) (application.
 	return reading, nil
 }
 
-func (r Reader) consume(id domain.SourceID) (application.SourceReading, []byte, error) {
+func (r Reader) consume(id domain.SourceID, online bool) (application.SourceReading, []byte, FeedProblem) {
 	var empty application.SourceReading
 	res := r.Response
 	pinned := r.ExpectedSHA256 != [32]byte{}
-	if id != r.Approved.Source || !sourceID.MatchString(string(id)) || r.Approved.Revision == 0 || r.ObservedUnixMilli <= 0 ||
-		res == nil || res.StatusCode != http.StatusOK || res.Body == nil || res.Uncompressed || len(res.Header.Values("Content-Encoding")) != 0 || len(res.Header.Values("Content-Range")) != 0 ||
-		res.ContentLength > MaxBytes || res.ContentLength < -1 || res.ContentLength < 0 && !pinned {
-		return empty, nil, application.ErrUnavailableCatalog
+	if id != r.Approved.Source || !sourceID.MatchString(string(id)) || r.Approved.Revision == 0 || r.ObservedUnixMilli <= 0 || res == nil || res.Body == nil {
+		return empty, nil, FeedAddress
+	}
+	if res.StatusCode != http.StatusOK {
+		return empty, nil, responseProblem(res.StatusCode)
+	}
+	// A complete chunked response ends with the terminal chunk. A bare
+	// connection close is still ambiguous without an independent digest.
+	framed := online && len(res.TransferEncoding) == 1 && res.TransferEncoding[0] == "chunked"
+	if len(res.Header.Values("Content-Range")) != 0 || res.ContentLength < -1 || res.ContentLength < 0 && !pinned && !framed {
+		return empty, nil, FeedIncomplete
+	}
+	enc := res.Header.Values("Content-Encoding")
+	if res.Uncompressed || len(enc) != 0 && (!online || len(enc) != 1 || !strings.EqualFold(enc[0], "gzip")) {
+		return empty, nil, FeedEncoding
+	}
+	if res.ContentLength > MaxBytes {
+		return empty, nil, FeedTooLarge
 	}
 	usage, expires, ok := quota(res.Header.Values("Subscription-Userinfo"))
 	if !ok {
-		return empty, nil, application.ErrUnavailableCatalog
+		return empty, nil, FeedUsage
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, MaxBytes+1))
-	if err != nil || len(raw) > MaxBytes || res.ContentLength >= 0 && int64(len(raw)) != res.ContentLength {
-		return empty, nil, application.ErrUnavailableCatalog
+	if len(raw) > MaxBytes {
+		return empty, nil, FeedTooLarge
+	}
+	if err != nil || res.ContentLength >= 0 && int64(len(raw)) != res.ContentLength {
+		return empty, nil, FeedIncomplete
+	}
+	if len(enc) == 1 {
+		var problem FeedProblem
+		raw, problem = UnpackDocument(raw)
+		if problem != "" {
+			return empty, nil, problem
+		}
 	}
 	digest := sha256.Sum256(raw)
 	if pinned && digest != r.ExpectedSHA256 {
-		return empty, nil, application.ErrUnavailableCatalog
+		return empty, nil, FeedIncomplete
 	}
 	return application.SourceReading{
 		Catalog:       application.SourceCatalog{Source: id, Revision: r.Approved.Revision},
 		ContentSHA256: digest, ObservedUnixMilli: r.ObservedUnixMilli,
 		ExpiresUnixMilli: expires, Provider: usage,
-	}, raw, nil
+	}, raw, ""
 }
 
 func quota(headers []string) (application.SubscriptionUsage, int64, bool) {
