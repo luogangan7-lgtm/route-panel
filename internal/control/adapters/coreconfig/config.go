@@ -790,7 +790,8 @@ func compileRuleProviders(value any, given, allowHTTP bool, pools, groups map[st
 		if !item.only("id", "behavior", "format", "url", "interval", "proxy") || dup ||
 			!idPattern.MatchString(id) || reservedPool(id) || pools[id] || groups[id] ||
 			(behavior != "domain" && behavior != "ipcidr" && behavior != "classical") ||
-			(format != "mrs" && format != "text") || !subscriptionURL(item.text("url"), allowHTTP) {
+			(format != "mrs" && format != "text") || (format == "mrs" && behavior == "classical") ||
+			!subscriptionURL(item.text("url"), allowHTTP) {
 			return nil, nil, fmt.Errorf("invalid rule provider at index %d", i)
 		}
 		interval, ok := ranged(item["interval"], minInterval, maxInterval)

@@ -223,7 +223,7 @@ version 2 使用与 version 1 相同的 JSON 限制、体积上限和节点字�
 
 ### 规则
 
-`ruleProviders` 可省略，最多 64 个。类型固定写成 Mihomo 的 `http`，调用方不填 `type`。`behavior` 为 `domain`、`ipcidr` 或 `classical`；`format` 为 `mrs` 或 `text`。`url` 与来源使用同一套地址规则，`interval` 同样是 300–86400 秒。`path` 固定为 `rules/<id>.mrs` 或 `rules/<id>.txt`。可选 `proxy` 只能是 `DIRECT` 或已声明的池/策略组，省略表示由内核直接获取。标识符使用来源 ID 的字符规则，避开池保留字，并且不能与池或策略组重名。
+`ruleProviders` 可省略，最多 64 个。类型固定写成 Mihomo 的 `http`，调用方不填 `type`。`behavior` 为 `domain`、`ipcidr` 或 `classical`；`format` 为 `mrs` 或 `text`。`mrs` 不能搭配 `classical`。`url` 与来源使用同一套地址规则，`interval` 同样是 300–86400 秒。`path` 固定为 `rules/<id>.mrs` 或 `rules/<id>.txt`。可选 `proxy` 只能是 `DIRECT` 或已声明的池/策略组，省略表示由内核直接获取。标识符使用来源 ID 的字符规则，避开池保留字，并且不能与池或策略组重名。
 
 `rules` 的目标和 `fallback` 只能是 `DIRECT`、`REJECT`、已声明的池或策略组。除 version 1 的 `DOMAIN`、`DOMAIN-SUFFIX`、`IP-CIDR` 外，还可以写：
 
