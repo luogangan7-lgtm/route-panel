@@ -46,7 +46,10 @@ func (d downloaded) ReadSubscription(id domain.SourceID) (application.SourceRead
 	return application.SourceReading(d), nil
 }
 
-var feedURL = regexp.MustCompile(`^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(:443)?(/[a-zA-Z0-9._~-]+)+$`)
+const feedHost = `([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}`
+const feedPath = `(/[a-zA-Z0-9._~-]+)+$`
+
+var feedURL = regexp.MustCompile(`^https://` + feedHost + `(:443)?` + feedPath)
 
 // Exclude the IANA IPv4 special-purpose registry, including globally reachable exceptions.
 var special = [...]netip.Prefix{
@@ -105,11 +108,15 @@ func (a HTTPSApproval) receive(parent context.Context, id domain.SourceID, addre
 		}
 	}
 	req.Header.Set("Accept-Encoding", "identity")
+	port := "443"
+	if req.URL.Scheme == "http" {
+		port = "80"
+	}
 	tr := &http.Transport{
 		DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 16 << 10,
 		TLSClientConfig: &tls.Config{RootCAs: n.roots, MinVersion: tls.VersionTLS12},
 		DialContext: func(context.Context, string, string) (net.Conn, error) {
-			return n.dial(ctx, "tcp4", net.JoinHostPort(a.Destination.String(), "443"))
+			return n.dial(ctx, "tcp4", net.JoinHostPort(a.Destination.String(), port))
 		},
 	}
 	defer tr.CloseIdleConnections()

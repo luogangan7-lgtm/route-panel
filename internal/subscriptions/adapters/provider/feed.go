@@ -50,8 +50,16 @@ func (f *Feed) Protocol(i int) string {
 var queryPattern = regexp.MustCompile("^[a-zA-Z0-9._~-]+=[a-zA-Z0-9._~%+=/-]+$")
 
 func feedAddress(address string) bool {
+	return validFeedAddress(address, feedURL)
+}
+
+func validFeedAddress(address string, pattern *regexp.Regexp) bool {
 	base, query, has := strings.Cut(address, "?")
-	if !feedURL.MatchString(base) {
+	if !pattern.MatchString(base) {
+		return false
+	}
+	u, err := url.Parse(base)
+	if err != nil || !publicName(u.Hostname()) {
 		return false
 	}
 	if !has {
@@ -72,11 +80,15 @@ func feedAddress(address string) bool {
 // ResolveFeed performs only the DNS step of an owner-requested preview. It
 // never creates an approval. An approved fetch will use the exact returned IP.
 func ResolveFeed(ctx context.Context, address string) (netip.Addr, error) {
-	if ctx == nil || ctx.Err() != nil || len(address) > 8192 || !feedAddress(address) {
+	return resolveFeed(ctx, address, feedAddress)
+}
+
+func resolveFeed(ctx context.Context, address string, valid func(string) bool) (netip.Addr, error) {
+	if ctx == nil || ctx.Err() != nil || len(address) > 8192 || !valid(address) {
 		return netip.Addr{}, application.ErrUnavailableCatalog
 	}
 	u, err := url.Parse(address)
-	if err != nil || !publicName(u.Hostname()) {
+	if err != nil {
 		return netip.Addr{}, application.ErrUnavailableCatalog
 	}
 	for s := range strings.SplitSeq(u.Path, "/") {
@@ -94,8 +106,12 @@ func (a HTTPSApproval) FetchFeed(ctx context.Context, id domain.SourceID, addres
 }
 
 func (a HTTPSApproval) fetchFeed(ctx context.Context, id domain.SourceID, address string, n httpsNetwork) (*Feed, error) {
+	return a.receiveFeed(ctx, id, address, n, feedAddress)
+}
+
+func (a HTTPSApproval) receiveFeed(ctx context.Context, id domain.SourceID, address string, n httpsNetwork, valid func(string) bool) (*Feed, error) {
 	var out *Feed
-	err := a.receive(ctx, id, address, n, feedAddress, func(r application.SourceReading, raw []byte) bool {
+	err := a.receive(ctx, id, address, n, valid, func(r application.SourceReading, raw []byte) bool {
 		if r.ExpiresUnixMilli > 0 && r.ExpiresUnixMilli <= time.Now().UnixMilli() {
 			return false
 		}
