@@ -271,6 +271,8 @@ td .link { min-width: 44px; }
   #events { margin: 16px 0 24px; }
   #events li { grid-template-columns: 64px 1fr; gap: var(--space-md); }
   #events .tag { display: none; }
+  #events[data-transfers="true"] li { grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--space-xs); align-items: center; }
+  #events[data-transfers="true"] li div { grid-area: 2 / 1 / auto / -1; }
   #events li div { padding-left: 16px; padding-bottom: 24px; }
   time { font-size: var(--type-caption); }
   .bottom, .stack { gap: var(--space-lg); }

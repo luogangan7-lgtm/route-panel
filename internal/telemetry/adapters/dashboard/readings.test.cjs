@@ -164,9 +164,9 @@ test("embedded and imported details show observed window rates, coverage and fre
   const page = {document,window:{addEventListener(){}},ResizeObserver:class { observe() {} },clearTimeout};
   runInNewContext(["readings.js","dashboard.js"].map(name=>readFileSync(__dirname+"/"+name,"utf8")).join("\n"),page);
   const details = () => { page.showPanel("details"); return contents(byID("panelBody")); };
-  const load = async frame => {
+  const load = async (...frames) => {
     page.showPanel("open");
-    await byID("file").onchange({target:{files:[new Blob([lines(frame)])]}});
+    await byID("file").onchange({target:{files:[new Blob([lines(...frames)])]}});
     assert.equal(byID("notice").hidden, true);
     return details();
   };
@@ -206,7 +206,15 @@ test("embedded and imported details show observed window rates, coverage and fre
   assert.doesNotMatch(details(), /均速/);
   delete f.exitWindow;
   assert.doesNotMatch(await load(f), /均速|可比|无法比较|未配对|未覆盖/);
+  const events = byID("events");
+  assert.match(contents(events), /节点 02.*16 条连接.*收发无法比较.*节点 01.*2 条连接.*收发无法比较/);
+  assert.equal(events.dataset.transfers, "true");
+  await load({...f, evidenceAtMs:7000, activeExits:missing}, exitFrame());
+  assert.match(contents(events), /节点 02.*16 条连接.*收发无法比较/);
+  assert.doesNotMatch(contents(events), /有收发|未见收发/);
+  assert.equal(events.dataset.transfers, "true");
   assert.doesNotMatch(await load({...frame(2000), controllerVersion:missing}), /节点 02|均速|可比|无法比较|未配对|未覆盖/);
+  assert.equal(events.dataset.transfers, "false");
   byID("back").onclick();
   assert.equal(details(), embedded);
 });
@@ -266,6 +274,8 @@ test("the private page offers only active exits, rates and sampling information"
   runInNewContext(src,page);
   assert.equal(byID("resource").parentElement.hidden,true);
   assert.equal(byID("checks").hidden,true);
+  page.showActivity(parseSamples(lines(partialInventory())));
+  assert.match(contents(byID("events")), /节点 02.*2 条连接.*已观测/);
   page.showPanel("checks");
   assert.ok(!byID("panel").open);
   for (const [name,expected] of [["details","活动出口"],["series","内核流量"],["about","查看凭证"]]) {
