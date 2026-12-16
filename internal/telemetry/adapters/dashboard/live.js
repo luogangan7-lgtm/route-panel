@@ -160,9 +160,10 @@
     const r = await fetch("/user/routepanel-check.asp", {
       credentials: "same-origin", redirect: "error", cache:"no-store", signal
     });
-    if (!r.ok || !r.body) return "login";
-    const page = await boundedText(r,512).catch(()=>"");
-    if (!/^rp2\.\d{10}\.[0-9a-f]{32}\n(?:rp2\.\d{10}\.[0-9a-f]{32}\n)?$/.test(page)) return "login";
+    check(r.ok && r.body);
+    const page = await boundedText(r,512);
+    if (page.trimStart().startsWith("<") && /<(html|body|title|h1)>\s*(?:log ?in|登录)\s*<\/\1>/i.test(page)) return "login";
+    check(/^rp2\.\d{10}\.[0-9a-f]{32}\n(?:rp2\.\d{10}\.[0-9a-f]{32}\n)?$/.test(page));
     return rpc(signal,page.slice(0,47));
   }
 
@@ -221,7 +222,7 @@
       }
     } catch {
       if (id!==run || document.hidden) return;
-      return lock("授权未确认",tailnet ? "请检查私网连接，恢复后重新选择查看凭证。" : "未收到可确认的后台回执，已停止读取。请核对后台登录和连接后重新选择查看凭证。");
+      return lock("授权未确认",tailnet ? "请检查私网连接，恢复后重新选择查看凭证。" : "已停止读取。请检查后台连接后重新选择查看凭证。");
     } finally {
       clearTimeout(timeout);
       if (request===ctl) request=null;
