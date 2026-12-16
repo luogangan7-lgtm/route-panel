@@ -192,11 +192,7 @@ func TestPrototypeSnapshot(t *testing.T) {
 		}
 		samples += count
 		a, b := luminance(fg), luminance(bg)
-		limit := 4.5
-		if size == "large" {
-			limit = 3
-		}
-		if ratio := (max(a, b) + 0.05) / (min(a, b) + 0.05); ratio < limit {
+		if ratio := (max(a, b) + 0.05) / (min(a, b) + 0.05); ratio < 4.5 {
 			t.Errorf("low contrast %s: %.3f", pair, ratio)
 		}
 	}
