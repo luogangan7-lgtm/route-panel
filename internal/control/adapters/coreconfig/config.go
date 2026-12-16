@@ -232,7 +232,54 @@ func compilePools(value any, providers object) ([]object, map[string]bool, error
 		known[id] = true
 		groups = append(groups, object{"name": id, "type": "select", "use": use})
 	}
-	return groups, known, nil
+	return shareLargePools(groups, providers), known, nil
+}
+
+// Each selector repeats its entire member list in Mihomo's /group response.
+func shareLargePools(groups []object, providers object) []object {
+	if len(groups) == 1 {
+		return groups
+	}
+	// Reserve 1 KiB per selector (including GLOBAL) for metadata and the current choice.
+	remaining := (256 << 10) - (len(groups)+1)*1024
+	sizes := make(map[string]int, len(providers))
+	repeated := false
+	for _, g := range groups {
+		for _, src := range g["use"].([]string) {
+			if sizes[src] == 0 {
+				for _, node := range providers[src].(object)["payload"].([]object) {
+					name := node.text("name")
+					escaped := strings.Count(name, "<") + strings.Count(name, ">") + strings.Count(name, "&")
+					sizes[src] += len(name) + 3 + 5*escaped
+				}
+			} else {
+				repeated = true
+			}
+			remaining -= sizes[src]
+		}
+	}
+	if !repeated || remaining >= 0 {
+		return groups
+	}
+
+	// A one-member reference keeps /providers/proxies from repeating the leaf's payload too.
+	shared := make([]object, 0, 2*len(sizes)+len(groups))
+	for _, g := range groups {
+		use := g["use"].([]string)
+		for i, src := range use {
+			use[i] = "ref:" + src
+			if sizes[src] != 0 {
+				shared = append(shared,
+					object{"name": "pool:" + src, "type": "select", "hidden": true, "use": []string{src}},
+					object{"name": use[i], "type": "select", "hidden": true, "proxies": []string{"pool:" + src}},
+				)
+				delete(sizes, src)
+			}
+		}
+		g["proxies"] = use
+		delete(g, "use")
+	}
+	return append(shared, groups...)
 }
 
 func reservedPool(s string) bool {
