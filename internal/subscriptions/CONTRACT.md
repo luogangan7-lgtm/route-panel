@@ -71,6 +71,14 @@
 
 目录只带不透明编号、来源版本、正文摘要、时间与用量。原名不展示。只允许调用方按序号提取所选节点，域名在提取时绑定一个公网 IPv4 并保留 TLS 名。含凭据的私有字节仅供运行控制校验。必须再通过独立版编译、实际内核预检和明确确认。解析通过不证明可用、入池、已保存或已生效。本层没有用户界面、设备写入或常驻刷新。2026-12-16 UTC 按 [Mihomo 节点清单](https://wiki.metacubex.one/en/config/proxy-providers/) 及固定内核版本核对。
 
+## RP-01/S1f 按次确认的 HTTP 订阅
+
+[明文订阅入口](adapters/provider/plain.go)仅供已配对的使用者主动操作。每次预览和刷新前，界面都须明确提示链接、节点凭据可能被读取，正文也可能被改写。确认只适用于当次命令，不保存。没有本次确认时，ResolveHTTPFeed 和 HTTPApproval.FetchFeed 分别在解析和请求前拒绝。勾选确认也不能替代来源版本、完整地址摘要、受批公网 IPv4 和截止时间的核对。
+
+只允许小写 HTTP 域名和默认 80 端口。简单路径、受限查询、正文大小、用量、过期和候选限制沿用 S1e。只发一次 GET，不重定向、不重试，不把 HTTPS 降到 HTTP。现有两个 HTTPS 入口不接受 HTTP 地址。固定目的地和正文摘要都不代表远端身份可信，仍须预览、校验和确认后才可应用。
+
+2026-12-16 UTC 对照 [RFC 9110 的 HTTP 和 HTTPS](https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2)与 [Go 1.26.11 RoundTripper](https://pkg.go.dev/net/http@go1.26.11#RoundTripper)。[离线测试](adapters/provider/plain_test.go)使用隔离的模拟供应商。
+
 ## RP-02/S2a 池成员预览与确认
 
 `application.PlanPoolMembership` 接收目标 `PoolRef`（稳定池 ID、期望成员版本）、一次可信读取的 `MembershipState` 和用户勾选的完整来源列表。入口分别提供池快照、当次已获授权且仍可用的来源集合、各来源的版本化目录。已有成员被选中时，池引用的版本必须等于其目录版本。新增成员直接取自身目录的正版本。每个被选来源都须具备可用资格、匹配来源身份的非空目录及唯一的来源内节点 ID。
