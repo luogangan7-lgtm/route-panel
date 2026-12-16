@@ -71,9 +71,23 @@ func allowedDestination(ip netip.Addr) bool {
 }
 
 func (a HTTPSApproval) fetch(parent context.Context, id domain.SourceID, address string, n httpsNetwork) (application.SubscriptionReader, error) {
+	var result application.SourceReading
+	err := a.receive(parent, id, address, n, feedURL.MatchString, func(r application.SourceReading, data []byte) bool {
+		var err error
+		result, err = offlineCatalog(r, data)
+		return err == nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return downloaded(result), nil
+}
+
+func (a HTTPSApproval) receive(parent context.Context, id domain.SourceID, address string, n httpsNetwork,
+	valid func(string) bool, accept func(application.SourceReading, []byte) bool) error {
 	if parent == nil || id != a.Catalog.Source || !sourceID.MatchString(string(id)) || a.Catalog.Revision == 0 ||
-		len(address) > 8192 || sha256.Sum256([]byte(address)) != a.AddressSHA256 || !feedURL.MatchString(address) || !allowedDestination(a.Destination) {
-		return nil, application.ErrUnavailableCatalog
+		len(address) > 8192 || sha256.Sum256([]byte(address)) != a.AddressSHA256 || !valid(address) || !allowedDestination(a.Destination) {
+		return application.ErrUnavailableCatalog
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	if a.ValidUntil.Before(deadline) {
@@ -83,11 +97,11 @@ func (a HTTPSApproval) fetch(parent context.Context, id domain.SourceID, address
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil || ctx.Err() != nil || len(req.URL.Hostname()) > 253 {
-		return nil, application.ErrUnavailableCatalog
+		return application.ErrUnavailableCatalog
 	}
 	for segment := range strings.SplitSeq(req.URL.Path, "/") {
 		if segment == "." || segment == ".." {
-			return nil, application.ErrUnavailableCatalog
+			return application.ErrUnavailableCatalog
 		}
 	}
 	req.Header.Set("Accept-Encoding", "identity")
@@ -102,16 +116,16 @@ func (a HTTPSApproval) fetch(parent context.Context, id domain.SourceID, address
 	// One transaction, with no environment proxy, redirect handling or cookie jar.
 	res, err := tr.RoundTrip(req)
 	if err != nil {
-		return nil, application.ErrUnavailableCatalog
+		return application.ErrUnavailableCatalog
 	}
 	defer res.Body.Close()
 	if len(res.Trailer) != 0 {
-		return nil, application.ErrUnavailableCatalog
+		return application.ErrUnavailableCatalog
 	}
 	reader := Reader{Approved: a.Catalog, ObservedUnixMilli: time.Now().UnixMilli(), ExpectedSHA256: a.BodySHA256, Response: res}
-	reading, err := reader.ReadSubscription(id)
-	if err != nil || ctx.Err() != nil || len(res.Trailer) != 0 || !time.Now().Before(deadline) {
-		return nil, application.ErrUnavailableCatalog
+	reading, raw, err := reader.consume(id)
+	if err != nil || len(res.Trailer) != 0 || ctx.Err() != nil || !accept(reading, raw) || ctx.Err() != nil || !time.Now().Before(deadline) {
+		return application.ErrUnavailableCatalog
 	}
-	return downloaded(reading), nil
+	return nil
 }

@@ -59,6 +59,14 @@
 
 2026-12-16 UTC 依据 [Go 1.26.11 单次 HTTP 事务](https://pkg.go.dev/net/http@go1.26.11#RoundTripper)和 [IANA IPv4 特殊用途地址表](https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml)（2026-12-08）核对。[隔离 TLS 对照](adapters/provider/https_test.go)在拨号边界替换成回环服务。真实来源登记、授权签发、目的地核准、运行接线、用户界面与设备证据均另验。
 
+## RP-01/S1e 路由器上的订阅候选
+
+供软件中心运行版调用的 [FetchFeed](adapters/provider/feed.go) 与 S1d 共享地址摘要、受批 IPv4、截止时间、TLS、单次请求、长度、独立摘要和用量校验。原 Fetch 的输入限制不变。新入口允许简单路径后带至多 32 个不重复的查询参数，值只接受有限的可见 ASCII 字符与可见字符的百分号编码。ResolveFeed 仅为用户主动请求的预览解析公网 IPv4，不签发批准。仅可信调用方可绑定本次链接、目的地、来源、版本和过期时间。失败只报告固定错误。
+
+采用 [go.yaml.in/yaml/v3 v3.0.6](https://pkg.go.dev/go.yaml.in/yaml/v3@v3.0.6) 读取一份 UTF-8 Clash/Mihomo 文档。只解析顶层唯一的 proxies 序列，最多 256 项。其他顶层字段不传入内核。节点禁止别名、合并、显式标签、重名、重复键和深层结构。支持独立版的 Hysteria2、TUIC v5、VLESS 与 VMess 候选，TCP 类型要求 TLS。仅接收受支持的节点选项，排除证书跳验、未知协议和传输组合，报告排除数量。没有候选或用量头已过期则整份拒绝。节点 UDP 标志仅检查类型，当前用途限显式 TCP。
+
+目录只带不透明编号、来源版本、正文摘要、时间与用量。原名不展示。只允许调用方按序号提取所选节点，域名在提取时绑定一个公网 IPv4 并保留 TLS 名。含凭据的私有字节仅供运行控制校验。必须再通过独立版编译、实际内核预检和明确确认。解析通过不证明可用、入池、已保存或已生效。本层没有用户界面、设备写入或常驻刷新。2026-12-16 UTC 按 [Mihomo 节点清单](https://wiki.metacubex.one/en/config/proxy-providers/) 及固定内核版本核对。
+
 ## RP-02/S2a 池成员预览与确认
 
 `application.PlanPoolMembership` 接收目标 `PoolRef`（稳定池 ID、期望成员版本）、一次可信读取的 `MembershipState` 和用户勾选的完整来源列表。入口分别提供池快照、当次已获授权且仍可用的来源集合、各来源的版本化目录。已有成员被选中时，池引用的版本必须等于其目录版本。新增成员直接取自身目录的正版本。每个被选来源都须具备可用资格、匹配来源身份的非空目录及唯一的来源内节点 ID。

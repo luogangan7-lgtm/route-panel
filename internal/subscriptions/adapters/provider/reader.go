@@ -34,35 +34,47 @@ type Reader struct {
 }
 
 func (r Reader) ReadSubscription(id domain.SourceID) (application.SourceReading, error) {
+	reading, raw, err := r.consume(id)
+	if err != nil {
+		return application.SourceReading{}, err
+	}
+	return offlineCatalog(reading, raw)
+}
+
+func offlineCatalog(reading application.SourceReading, raw []byte) (application.SourceReading, error) {
+	reading.Catalog.Nodes = catalog(reading.Catalog.Source, raw)
+	if len(reading.Catalog.Nodes) == 0 {
+		return application.SourceReading{}, application.ErrUnavailableCatalog
+	}
+	return reading, nil
+}
+
+func (r Reader) consume(id domain.SourceID) (application.SourceReading, []byte, error) {
 	var empty application.SourceReading
 	res := r.Response
 	pinned := r.ExpectedSHA256 != [32]byte{}
 	if id != r.Approved.Source || !sourceID.MatchString(string(id)) || r.Approved.Revision == 0 || r.ObservedUnixMilli <= 0 ||
 		res == nil || res.StatusCode != http.StatusOK || res.Body == nil || res.Uncompressed || len(res.Header.Values("Content-Encoding")) != 0 || len(res.Header.Values("Content-Range")) != 0 ||
 		res.ContentLength > MaxBytes || res.ContentLength < -1 || res.ContentLength < 0 && !pinned {
-		return empty, application.ErrUnavailableCatalog
+		return empty, nil, application.ErrUnavailableCatalog
 	}
 	usage, expires, ok := quota(res.Header.Values("Subscription-Userinfo"))
 	if !ok {
-		return empty, application.ErrUnavailableCatalog
+		return empty, nil, application.ErrUnavailableCatalog
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, MaxBytes+1))
 	if err != nil || len(raw) > MaxBytes || res.ContentLength >= 0 && int64(len(raw)) != res.ContentLength {
-		return empty, application.ErrUnavailableCatalog
+		return empty, nil, application.ErrUnavailableCatalog
 	}
 	digest := sha256.Sum256(raw)
 	if pinned && digest != r.ExpectedSHA256 {
-		return empty, application.ErrUnavailableCatalog
-	}
-	nodes := catalog(id, raw)
-	if len(nodes) == 0 {
-		return empty, application.ErrUnavailableCatalog
+		return empty, nil, application.ErrUnavailableCatalog
 	}
 	return application.SourceReading{
-		Catalog:       application.SourceCatalog{Source: id, Revision: r.Approved.Revision, Nodes: nodes},
+		Catalog:       application.SourceCatalog{Source: id, Revision: r.Approved.Revision},
 		ContentSHA256: digest, ObservedUnixMilli: r.ObservedUnixMilli,
 		ExpiresUnixMilli: expires, Provider: usage,
-	}, nil
+	}, raw, nil
 }
 
 func quota(headers []string) (application.SubscriptionUsage, int64, bool) {
