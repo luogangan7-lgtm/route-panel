@@ -61,9 +61,15 @@
 
 ## RP-01/S1e 路由器上的订阅候选
 
-供软件中心运行版调用的 [FetchFeed](adapters/provider/feed.go) 与 S1d 共享地址摘要、受批 IPv4、截止时间、TLS、单次请求、长度、独立摘要和用量校验。原 Fetch 的输入限制不变。新入口允许简单路径后带至多 32 个不重复的查询参数，值只接受有限的可见 ASCII 字符与可见字符的百分号编码。ResolveFeed 仅为用户主动请求的预览解析公网 IPv4，不签发批准。仅可信调用方可绑定本次链接、目的地、来源、版本和过期时间。失败只报告固定错误。
+供软件中心运行版调用的 [FetchFeed](adapters/provider/feed.go) 与 S1d 共享来源版本、完整地址摘要、固定公网 IPv4、截止时间、TLS 和单次请求核验。原 Fetch 的限制不变。软件中心允许小写域名或规范的公网 IPv4、相应协议的默认端口或 1024 至 65535 的十进制端口。沿用简单路径，可带至多 32 个不重复的查询参数，值只接受有限的可见 ASCII 字符与可见字符的百分号编码。
 
-采用 [go.yaml.in/yaml/v3 v3.0.6](https://pkg.go.dev/go.yaml.in/yaml/v3@v3.0.6) 读取一份 UTF-8 Clash/Mihomo 文档。只解析顶层唯一的 proxies 序列，最多 256 项。其他顶层字段不传入内核。节点禁止别名、合并、显式标签、重名、重复键和深层结构。支持独立版的 Hysteria2、TUIC v5、Shadowsocks AEAD 和使用 TCP 与 TLS 的 Trojan、VLESS、VMess 候选。仅接收受支持的节点选项，排除证书跳验、未知协议和传输组合，报告排除数量。没有候选或用量头已过期则整份拒绝。节点 UDP 标志仅检查类型，当前用途限显式 TCP。
+ResolveFeed 只为用户主动请求的预览选定目的地。域名的所有 IPv4 答案均须合格。字面地址免查询，必须与批准的地址一致。由可信调用方绑定链接、目的地、来源、版本和有效期。请求使用原地址的端口及原始查询。HTTPS 按原域名或 IP 验证证书。明确标注所用内核的 Clash.Meta 兼容版本和 RoutePanel 身份，不带设备名。禁止自动跳转、降级或更换客户端标识重试。
+
+[读取器](adapters/provider/reader.go)只接收 200，核对声明长度或读完分块传输的结束块。没有这两种边界时仍须有独立正文摘要。拒绝中断、部分响应和尾部字段。允许未编码正文或单成员 gzip，编码前后都至多 256 KiB。校验 gzip 长度与校验和，拒绝多成员和尾随数据。正文摘要取解除 HTTP 内容编码后的原始字节，先于 Base64 或清单解析。用量和过期核对不变。调用方可接收[固定分类](adapters/provider/online.go)区分网络、证书、订阅服务、格式和候选失败。失败始终返回空结果和固定错误，不暴露地址、服务响应或底层错误。
+
+2026-12-16 UTC 依据 [RFC 9112 §7.1](https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1)、[Go 1.26.11 的 Response](https://pkg.go.dev/net/http@go1.26.11#Response) 和 [gzip.Reader](https://pkg.go.dev/compress/gzip@go1.26.11#Reader.Multistream) 核对。[Clash-Client 的客户端标识](https://github.com/ProjectClash/Clash-Client/blob/eb1a375f04784a7344566765c15e5021b002b2db/apple/ClashClient/Sources/ConfigUI/ClientUserAgent.swift#L31-L52)与[订阅读取](https://github.com/ProjectClash/Clash-Client/blob/eb1a375f04784a7344566765c15e5021b002b2db/apple/ClashClient/Sources/ConfigStore/SubscriptionManager.swift#L53-L178)为兼容性对照。
+
+采用 [go.yaml.in/yaml/v3 v3.0.6](https://pkg.go.dev/go.yaml.in/yaml/v3@v3.0.6) 读取一份 UTF-8 Clash/Mihomo 文档。只解析顶层唯一的 proxies 序列，最多 256 项。其他顶层字段不传入内核。节点禁止别名、合并、显式标签、重名、重复键和深层结构。支持独立版的 Hysteria2、TUIC v5、Shadowsocks AEAD 和使用 TCP 与 TLS 的 Trojan、VLESS、VMess 候选。仅接收受支持的节点选项，排除证书跳验、未知协议和传输组合，报告排除数量。没有候选或用量头已过期则整份拒绝。节点端口也可用加引号的规范十进制字符串，仍须在 1 到 65535 之间。节点 UDP 标志仅检查类型，当前用途限显式 TCP。
 
 本地文件和粘贴内容由 [ImportFeed](adapters/provider/feed.go) 读取。解析时不访问网络，使用与下载正文相同的候选规则。两者都限制在 256 KiB，保留原始字节摘要和来源版本。除 YAML 与 JSON，还可提供单条或每行一条的分享链接，或用一层标准或 URL 安全型 Base64 包装文档。每行最多 8192 字节。相同链接即使备注不同也视为重复，整份拒绝。不同链接允许使用相同备注。备注不进入候选。
 
@@ -75,7 +81,7 @@
 
 [明文订阅入口](adapters/provider/plain.go)仅供已配对的使用者主动操作。每次预览和刷新前，界面都须明确提示链接、节点凭据可能被读取，正文也可能被改写。确认只适用于当次命令，不保存。没有本次确认时，ResolveHTTPFeed 和 HTTPApproval.FetchFeed 分别在解析和请求前拒绝。勾选确认也不能替代来源版本、完整地址摘要、受批公网 IPv4 和截止时间的核对。
 
-只允许小写 HTTP 域名和默认 80 端口。简单路径、受限查询、正文大小、用量、过期和候选限制沿用 S1e。只发一次 GET，不重定向、不重试，不把 HTTPS 降到 HTTP。现有两个 HTTPS 入口不接受 HTTP 地址。固定目的地和正文摘要都不代表远端身份可信，仍须预览、校验和确认后才可应用。
+HTTP 默认端口为 80。公网域名或 IPv4、高端口、简单路径、受限查询、完整响应、大小、用量、过期和候选限制沿用 S1e。只发一次 GET，不重定向、不重试，不把 HTTPS 降到 HTTP。现有两个 HTTPS 入口不接受 HTTP 地址。固定目的地和正文摘要都不代表远端身份可信，仍须预览、校验和确认后才可应用。
 
 2026-12-16 UTC 对照 [RFC 9110 的 HTTP 和 HTTPS](https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2)与 [Go 1.26.11 RoundTripper](https://pkg.go.dev/net/http@go1.26.11#RoundTripper)。[离线测试](adapters/provider/plain_test.go)使用隔离的模拟供应商。
 

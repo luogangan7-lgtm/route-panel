@@ -4,7 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
-	"regexp"
+	"strings"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/subscriptions/application"
 	"github.com/luogangan7-lgtm/route-panel/internal/subscriptions/domain"
@@ -14,17 +14,23 @@ import (
 // source, address, expiry and public destination as the TLS path.
 type HTTPApproval HTTPSApproval
 
-var plainURL = regexp.MustCompile(`^http://` + feedHost + `(:80)?` + feedPath)
-
 func plainAddress(address string) bool {
-	return validFeedAddress(address, plainURL)
+	return strings.HasPrefix(address, "http://") && validFeedAddress(address, "80")
 }
 
 func ResolveHTTPFeed(ctx context.Context, address string, confirmed bool) (netip.Addr, error) {
-	if !confirmed {
+	ip, problem := ResolveHTTPFeedProblem(ctx, address, confirmed)
+	if problem != "" {
 		return netip.Addr{}, application.ErrUnavailableCatalog
 	}
-	return resolveFeed(ctx, address, plainAddress)
+	return ip, nil
+}
+
+func ResolveHTTPFeedProblem(ctx context.Context, address string, confirmed bool) (netip.Addr, FeedProblem) {
+	if !confirmed {
+		return netip.Addr{}, FeedDenied
+	}
+	return resolveFeedProblem(ctx, address, plainAddress)
 }
 
 func (a HTTPApproval) FetchFeed(ctx context.Context, id domain.SourceID, address string, confirmed bool) (*Feed, error) {

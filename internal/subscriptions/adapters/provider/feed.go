@@ -48,18 +48,29 @@ func (f *Feed) Protocol(i int) string {
 }
 
 var queryPattern = regexp.MustCompile("^[a-zA-Z0-9._~-]+=[a-zA-Z0-9._~%+=/-]+$")
+var subscriptionURL = regexp.MustCompile(`^https?://(` + feedHost + `|[0-9.]+)(:[1-9][0-9]{0,4})?` + feedPath)
 
 func feedAddress(address string) bool {
-	return validFeedAddress(address, feedURL)
+	return strings.HasPrefix(address, "https://") && validFeedAddress(address, "443")
 }
 
-func validFeedAddress(address string, pattern *regexp.Regexp) bool {
+func validFeedAddress(address string, defaultPort string) bool {
 	base, query, has := strings.Cut(address, "?")
-	if !pattern.MatchString(base) {
+	if !subscriptionURL.MatchString(base) {
 		return false
 	}
 	u, err := url.Parse(base)
-	if err != nil || !publicName(u.Hostname()) {
+	if err != nil {
+		return false
+	}
+	if port := u.Port(); port != "" && port != defaultPort && sharePort(port) < 1024 {
+		return false
+	}
+	if addr, err := netip.ParseAddr(u.Hostname()); err == nil {
+		if !allowedDestination(addr) {
+			return false
+		}
+	} else if !publicName(u.Hostname()) {
 		return false
 	}
 	if !has {
@@ -77,26 +88,42 @@ func validFeedAddress(address string, pattern *regexp.Regexp) bool {
 	return true
 }
 
-// ResolveFeed performs only the DNS step of an owner-requested preview. It
-// never creates an approval. An approved fetch will use the exact returned IP.
+// ResolveFeed selects one public IPv4 for an owner-requested preview.
+// A literal requires no DNS. Only the caller can approve the transfer.
 func ResolveFeed(ctx context.Context, address string) (netip.Addr, error) {
-	return resolveFeed(ctx, address, feedAddress)
+	ip, problem := ResolveFeedProblem(ctx, address)
+	if problem != "" {
+		return netip.Addr{}, application.ErrUnavailableCatalog
+	}
+	return ip, nil
 }
 
-func resolveFeed(ctx context.Context, address string, valid func(string) bool) (netip.Addr, error) {
-	if ctx == nil || ctx.Err() != nil || len(address) > 8192 || !valid(address) {
-		return netip.Addr{}, application.ErrUnavailableCatalog
+// ResolveFeedProblem keeps the fixed failure category for the paired UI while
+// preserving ResolveFeed's original error contract for existing callers.
+func ResolveFeedProblem(ctx context.Context, address string) (netip.Addr, FeedProblem) {
+	return resolveFeedProblem(ctx, address, feedAddress)
+}
+
+func resolveFeedProblem(ctx context.Context, address string, valid func(string) bool) (netip.Addr, FeedProblem) {
+	if len(address) > 8192 || !valid(address) {
+		return netip.Addr{}, FeedAddress
+	}
+	if ctx == nil || ctx.Err() != nil {
+		return netip.Addr{}, FeedConnect
 	}
 	u, err := url.Parse(address)
 	if err != nil {
-		return netip.Addr{}, application.ErrUnavailableCatalog
+		return netip.Addr{}, FeedAddress
 	}
 	for s := range strings.SplitSeq(u.Path, "/") {
 		if s == "." || s == ".." {
-			return netip.Addr{}, application.ErrUnavailableCatalog
+			return netip.Addr{}, FeedAddress
 		}
 	}
-	return publicIPv4(ctx, u.Hostname())
+	if addr, err := netip.ParseAddr(u.Hostname()); err == nil {
+		return addr, ""
+	}
+	return lookupPublicIPv4(ctx, u.Hostname())
 }
 
 // FetchFeed reads one approved Clash/Mihomo subscription. The older Fetch
@@ -111,20 +138,26 @@ func (a HTTPSApproval) fetchFeed(ctx context.Context, id domain.SourceID, addres
 
 func (a HTTPSApproval) receiveFeed(ctx context.Context, id domain.SourceID, address string, n httpsNetwork, valid func(string) bool) (*Feed, error) {
 	var out *Feed
-	err := a.receive(ctx, id, address, n, valid, func(r application.SourceReading, raw []byte) bool {
+	problem := a.receive(ctx, id, address, n, valid, func(r application.SourceReading, raw []byte) FeedProblem {
 		if r.ExpiresUnixMilli > 0 && r.ExpiresUnixMilli <= time.Now().UnixMilli() {
-			return false
+			return FeedExpired
 		}
-		out = parseFeed(id, raw)
+		out = parseDocument(id, raw)
 		if out == nil {
-			return false
+			return FeedFormat
+		}
+		if len(out.nodes) == 0 {
+			return FeedNoNodes
 		}
 		r.Catalog.Nodes = out.reading.Catalog.Nodes
 		out.reading = downloaded(r)
-		return true
+		return ""
 	})
-	if err != nil {
-		return nil, err
+	if problem != "" {
+		if a.ReportFeedProblem != nil {
+			a.ReportFeedProblem(problem)
+		}
+		return nil, application.ErrUnavailableCatalog
 	}
 	return out, nil
 }
@@ -145,6 +178,14 @@ func ImportFeed(source application.SourceRevision, raw []byte) (*Feed, error) {
 }
 
 func parseFeed(id domain.SourceID, raw []byte) *Feed {
+	f := parseDocument(id, raw)
+	if f == nil || len(f.nodes) == 0 {
+		return nil
+	}
+	return f
+}
+
+func parseDocument(id domain.SourceID, raw []byte) *Feed {
 	if len(raw) > MaxBytes || !utf8.Valid(raw) {
 		return nil
 	}
@@ -197,9 +238,6 @@ func parseFeed(id domain.SourceID, raw []byte) *Feed {
 		}
 		seen[name] = true
 		f.add(id, name, m)
-	}
-	if len(f.nodes) == 0 {
-		return nil
 	}
 	return f
 }
@@ -258,6 +296,10 @@ func normalize(m map[string]any) bool {
 	kind, _ := m["type"].(string)
 	server, _ := m["server"].(string)
 	port, _ := m["port"].(int)
+	if text, ok := m["port"].(string); ok {
+		port = sharePort(text)
+		m["port"] = port
+	}
 	if port < 1 || port > 65535 {
 		return false
 	}
@@ -396,18 +438,26 @@ func (f *Feed) PrivateNode(ctx context.Context, i int) ([]byte, error) {
 }
 
 func publicIPv4(ctx context.Context, host string) (netip.Addr, error) {
+	ip, problem := lookupPublicIPv4(ctx, host)
+	if problem != "" {
+		return netip.Addr{}, application.ErrUnavailableCatalog
+	}
+	return ip, nil
+}
+
+func lookupPublicIPv4(ctx context.Context, host string) (netip.Addr, FeedProblem) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", host+".")
 	if err != nil || len(ips) == 0 || ctx.Err() != nil {
-		return netip.Addr{}, application.ErrUnavailableCatalog
+		return netip.Addr{}, FeedConnect
 	}
 	for _, ip := range ips {
 		if !allowedDestination(ip.Unmap()) {
-			return netip.Addr{}, application.ErrUnavailableCatalog
+			return netip.Addr{}, FeedAddress
 		}
 	}
-	return ips[0].Unmap(), nil
+	return ips[0].Unmap(), ""
 }
 
 func (f *Feed) node(i int, ip netip.Addr) ([]byte, error) {
