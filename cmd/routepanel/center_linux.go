@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -33,9 +35,29 @@ func main() {
 	}
 }
 
+var requestID = regexp.MustCompile("^[0-9]{8}$")
+
+// Use the software center's loopback callback directly. A lost reply must
+// never redirect, retry the command or produce a second, conflicting result.
+func postPanelReply(tr http.RoundTripper, id, answer string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", "http://127.0.0.1:3030/_resp/"+id, strings.NewReader(answer))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	res, err := tr.RoundTrip(req)
+	if err != nil {
+		return false
+	}
+	res.Body.Close()
+	return res.StatusCode == http.StatusOK
+}
+
 func command(args []string) bool {
 	f := localFiles
-	if len(args) == 2 && args[0] == "rpc" {
+	if len(args) == 3 && args[0] == "rpc" && requestID.MatchString(args[2]) {
 		b, err := io.ReadAll(io.LimitReader(os.Stdin, 16385))
 		if err != nil || !koolshareLock(false) {
 			return false
@@ -49,10 +71,10 @@ func command(args []string) bool {
 			return viewBytes(panelView{Code: "unknown"})
 		})
 		if err != nil || resp == "" {
-			return false
+			resp = "locked"
 		}
-		_, err = io.WriteString(os.Stdout, "rp2."+resp)
-		return err == nil
+		tr := &http.Transport{DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 4096}
+		return postPanelReply(tr, args[2], "rp2."+resp)
 	}
 	if len(args) != 1 {
 		return false
