@@ -1,4 +1,4 @@
-// Package provider reads an already authorized subscription response, without fetching URLs.
+// Package provider reads one authorized subscription at a time.
 package provider
 
 import (
