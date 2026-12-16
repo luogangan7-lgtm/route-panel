@@ -176,7 +176,7 @@ UTF-8 JSON 单对象，含空白的整个文件最多 262144 字节。键区分�
 - VLESS 的 REALITY 组合要求同时指定 `sni`、`flow`（固定为 `"xtls-rprx-vision"`）和 `reality`。后者仅含 `publicKey` 与 `shortId`。公钥为 32 字节非全零值的无填充 Base64URL 编码。短 ID 为 0 至 16 个十六进制字符，长度为偶数，空值也须显式写成 `""`。此组合固定用 TCP 和内核的 `chrome` 客户端指纹，不接受自定义 `alpn`、私钥或其他扩展。残缺配置在预览时被拒绝。节点显示名不参与判断。
 - WebSocket 的 `ws-opts` 仅接收 1 到 256 字节的受限路径（可省略前导 `/`，仍拒绝空串、控制字符/CRLF、空格、`#` 等）和可选的单个 `Host` 域名头；头名称不区分大小写，未知头和其他 WS 选项会被拒绝。AnyTLS 闲置参数为 0 到 86400 的整数秒。Hysteria2 的非空 `ports`、gRPC、TUIC v4、自定义 CA 文件、订阅 URL、外部脚本和任意内核字段均会被拒绝。
 
-同名节点按来源区分，池为静态顺序选择，默认从所列来源的首个节点开始。调整顺序需重新预览和确认。version 1 不下载订阅、不探测优选、不更新远程规则。version 2 的显式车辆和优选见[版本 2](#版本-2回环与路由器)。
+同名节点按来源区分，池为静态顺序选择，默认从所列来源的首个节点开始。调整顺序需重新预览和确认。version 1 不下载订阅、不探测优选、不更新远程规则。version 2 的显式来源和优选见[版本 2](#版本-2回环与路由器)。
 
 多个池反复使用同一来源时，内核会在[组详情](https://github.com/MetaCubeX/mihomo/blob/v1.19.35/adapter/outboundgroup/selector.go#L51-L66)中重复列出节点名。编译器估算这些名称的 JSON 长度，并给每个组与内置全局组各预留 1 KiB。预计超过 256 KiB 时，每个入池来源共用一个节点组和一个只指向它的中间组。中间组使[来源清单](https://github.com/MetaCubeX/mihomo/blob/v1.19.35/adapter/provider/provider.go#L281-L295)也无需按池重复节点列表。
 
@@ -184,83 +184,7 @@ UTF-8 JSON 单对象，含空白的整个文件最多 262144 字节。键区分�
 
 ## 版本 2：回环与路由器
 
-version 2 使用与 version 1 相同的 JSON 限制、体积上限和节点字段。根上必须有 `mode`：`loopback` 或 `router`。省略 `mode`、拼错，或在 `loopback` 中写入 `listen` / `dns`，都会拒绝。控制器始终是 `127.0.0.1:<controllerPort>`，没有字段能改成其他地址。全局 `ipv6` 固定为 `false`。`external-controller` 不随 `allow-lan` 或 `bind-address` 改变。
-
-`loopback` 保持 version 1 的监听默认：`allow-lan` 为假，`bind-address` 为 `127.0.0.1`，`redir-port` 和 `tproxy-port` 为 0，`tun.enable` 为假，DNS 关闭。来源健康检查也关闭。`router` 才允许 `listen` 和 `dns`；两者都可省略，省略时监听和 DNS 仍与回环相同。健康检查只在 `router` 下由编译器写死，不是配置字段。
-
-生成的配置含订阅 URL、请求头和节点凭据，与 version 1 一样只留在私有文件和进程内。错误只报告字段位置，不回显 URL、令牌、请求头或节点名。编译器不发起连接。
-
-### 来源
-
-`sources` 仍为 1 到 64 个。每项必须带 `type`。
-
-| `type` | 字段 | 输出 |
-|---|---|---|
-| `inline` | `id`、`nodes`。节点规则与 version 1 相同 | `proxy-providers` 键为 `src:<id>`，`type: inline`。节点名仍为 `node:<id>:<name>` |
-| `http` | `id`、`url`、`interval`。可选 `userAgent`、`headers` | `type: http`。`path` 固定为 `providers/<id>.yaml`，调用方不能指定路径 |
-
-`url` 最长 2048 字节，只接受可见 ASCII。`https` 始终可以。`http` 只有根上 `allowInsecureHTTP` 为布尔 `true` 时才接受；省略或 `false` 都拒绝。这样避免内核在没有本次明确选择时去拉明文订阅。明文可能被旁路读取或改写，编译器自己不拉取。两种写法都拒绝用户信息、片段、未指定地址、组播、链路本地地址和反斜杠。查询串可以保留在私有配置里，但不会进入错误文本。
-
-`interval` 是 300 到 86400 的整数秒。`userAgent` 为 1 到 128 字节，允许空格，拒绝控制字符。`headers` 最多 4 项，每项只有 `name` 和 `value`。名称匹配 `^[A-Za-z][A-Za-z0-9-]{0,31}$`，值是 1 到 256 字节的可见 ASCII，可含空格。`User-Agent` 只能走 `userAgent`。拒绝 `Host`、`Cookie`、`Content-Length`、`Transfer-Encoding`、`Connection`、`Proxy-Authorization` 以及其他逐跳或转发头。输出为 Mihomo 的 `header` 映射。
-
-`router` 给每个来源写入固定健康检查：`enable: true`，`url: https://www.gstatic.com/generate_204`，`interval: 300`，`timeout: 5000`（毫秒），`lazy: false`，`expected-status: "204"`。不能改成其他探测地址。`loopback` 只写 `enable: false`。HTTP 来源的节点名由订阅正文决定，编译器不改写；池只能通过 `use` 引用 `src:<id>`，不能把未出现的节点名抄进来。
-
-### 池与策略组
-
-`pools` 为 1 到 64 个，`type` 只能是 `select` 或 `url-test`。`sources` 按顺序列出 1 到 64 个已声明且不重复的来源 ID。没有 `include-all`，也不会把未点名的来源补进去。`select` 不能带探测字段。`url-test` 可选：
-
-| 字段 | 默认 | 范围 |
-|---|---|---|
-| `interval` | 300 秒 | 300–86400 |
-| `tolerance` | 0 毫秒 | 0–5000 |
-| `timeout` | 5000 毫秒 | 1000–10000 |
-| `url` | `https://www.gstatic.com/generate_204` | 只能是这个地址 |
-| `expectedStatus` | 204 | 只能是 204 |
-
-输出的 `url-test` 还有 `lazy: false` 和字符串 `expected-status: "204"`。Mihomo v1.19.35 在省略 `lazy` 时按 true 处理，并把 `expected-status` 解析成区间字符串，所以这里写明 `false` 和 `"204"`。大组折叠仍只改写 `select`，`url-test` 继续用提供者的 `use`，避免把探测对象从节点换成隐藏组。HTTP 来源没有本地节点名，不按名字估算体积；一旦 `select` 折叠被触发，被引用的 HTTP 来源也会得到一层隐藏组，这样 `use` 不会留下悬空的 `ref:`。
-
-`groups` 可省略。最多 64 个，`type` 只能是 `select`。`proxies` 按顺序引用已声明的池、其他策略组或精确的 `DIRECT`，1 到 64 个，不能重复，不能引用自己、来源 ID、`REJECT` 或未声明名称。组之间必须是有向无环；后声明的组可以被先声明的组引用。池和策略组共用代理组名字，不能重名，也不能使用 version 1 的池保留字。这就是“手动选择组指向自动优选池和手动池”的形状：优选和手动选择留在 `pools`，策略组只做引用。
-
-### 规则
-
-`ruleProviders` 可省略，最多 64 个。类型固定写成 Mihomo 的 `http`，调用方不填 `type`。`behavior` 为 `domain`、`ipcidr` 或 `classical`；`format` 为 `mrs` 或 `text`。`mrs` 不能搭配 `classical`。`url` 与来源使用同一套地址规则，`interval` 同样是 300–86400 秒。`path` 固定为 `rules/<id>.mrs` 或 `rules/<id>.txt`。可选 `proxy` 只能是 `DIRECT` 或已声明的池/策略组，省略表示由内核直接获取。标识符使用来源 ID 的字符规则，避开池保留字，并且不能与池或策略组重名。
-
-`rules` 的目标和 `fallback` 只能是 `DIRECT`、`REJECT`、已声明的池或策略组。除 version 1 的 `DOMAIN`、`DOMAIN-SUFFIX`、`IP-CIDR` 外，还可以写：
-
-| `type` | `value` | 输出 |
-|---|---|---|
-| `IP-CIDR` | 主机位为 0 的 IPv4 前缀 | 规范化前缀，并加 `no-resolve` |
-| `IP-CIDR6` | 主机位为 0 的 IPv6 前缀，拒绝 IPv4 映射地址 | 同上 |
-| `GEOIP` | 两位大写字母 | `GEOIP,<代码>,<目标>`，不加 `no-resolve` |
-| `RULE-SET` | 已声明规则集 ID | `domain` 不加 `no-resolve`；`ipcidr` 和 `classical` 加 `no-resolve` |
-
-`fallback` 仍是唯一的 `MATCH`。规则列表里的 `MATCH` 会拒绝。version 1 的 `IP-CIDR` 继续同时接受 IPv4 和 IPv6；上面的分工只属于 version 2。
-
-### DNS
-
-只在 `mode: router` 时接受 `dns`。`enable: false` 时只能有这一个字段，输出与 version 1 相同。`enable: true` 时：
-
-| 字段 | 要求 |
-|---|---|
-| `listen` | 可省略，默认 `127.0.0.1:23453`。主机必须是回环、RFC 1918、IPv6 ULA 或链路本地地址，例如 `192.168.50.1:23453` 或 `[fc00::1]:23453`。拒绝 `0.0.0.0`、`::`、空主机、公网地址、组播和未指定地址，避免把 DNS 绑到 WAN。端口 1–65535，且不得与 mixed、controller、redir、tproxy 或节点端口相同 |
-| `ipv6` | 布尔，默认 `false`。这只影响 DNS 记录，不打开全局 `ipv6` |
-| `enhancedMode` | `redir-host`（默认）或 `fake-ip`。`fake-ip` 额外写死内核所需的 `fake-ip-range: 198.18.0.1/16`，不能自选网段 |
-| `respectRules` | 布尔，默认 `false`。为 `true` 时必须提供 `proxyServerNameserver` |
-| `defaultNameserver` | 1 到 4 个，必填。只接受 IPv4 字面量或指向 IP 的 `udp://` / `tcp://`，端口必须显式写出；用于解析 DoT 域名，不能再是 DoT |
-| `nameserver` | 1 到 4 个，必填 |
-| `proxyServerNameserver`、`directNameserver` | 可省略；写出时各为 1 到 4 个 |
-| `nameserverPolicy` | 可省略。有序数组，1 到 24 项，每项只有 `match` 和 `servers`。按数组顺序写入内核对象。`match` 为 `+.<域名>`，或 `rule-set:<已声明的 domain/classical 规则集>`。`servers` 规则同上，1 到 4 个 |
-
-DNS 地址只接受三类：裸 IPv4（写成 `udp://<ip>:53`）、`udp://` 或 `tcp://` 加 IP 和显式端口、`tls://` 加 IP 或域名和显式端口。拒绝 DoH、DoQ、`system`、`dhcp`、`rcode`、片段、查询串、用户信息和任何控制字符。同一列表里的规范化地址不能重复。编译器同时写 `fallback-filter.geoip: false`，并且不提供 `fallback` 名称服务器，避免为此加载 GeoIP 库。未列出的 DNS 旋钮保持 Mihomo v1.19.35 的原默认，不能从配置里传入。
-
-### 路由器监听
-
-`listen` 只在 `router` 下有效。省略时等价于回环监听。写出时 `allowLan` 和 `bindAddress` 必填：
-
-- `allowLan: false` 时，`bindAddress` 只能是 `127.0.0.1`。
-- `allowLan: true` 时，`bindAddress` 只能是 `*` 或 `0.0.0.0`。这会监听全部 IPv4 接口，包括 WAN；编译器不生成防火墙。不要把控制器地址写进这里。
-
-`redirPort` 和 `tproxyPort` 可省略或为 0，表示关闭。非 0 时为 1–65535，并与 mixed、controller 彼此不同。`tun` 是可选布尔，默认 `false`，输出只有 `{"enable": true|false}`。Mihomo v1.19.35 在 `enable: true` 且省略其他字段时，仍会套用自己的默认，其中包括 `auto-route: true` 和 DNS 劫持。本编译器不清除这些默认，因此 `tun: true` 的配置还不能拿到设备上运行；那一步要另作授权，并先写明路由和劫持字段。
+版本 2 编译器由软件中心配对版构建启用（Go 标签 `routepanel_router`），独立 ARM 包默认仍只编译版本 1，以保留冷启动 5 MiB 与 8 MiB 升级余量门槛；版本 2 测试同样用 `-tags=routepanel_router` 运行（见 `scripts/dev/verify`）。字段、校验和安全边界见 [软件中心版的路由器模式配置编译器](CENTER.md#路由器模式配置编译器)。
 
 ## 无外网复验
 
