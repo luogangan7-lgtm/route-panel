@@ -39,6 +39,31 @@ def build(public_file):
         cwd=root, env=env)
     files["res/icon-routepanel.png"] = (source / "icon-routepanel.png").read_bytes()
     files["scripts/routepanel_read.sh"] = (source / "routepanel_read.sh").read_bytes()
+    installers(files, {
+        "PREPARE": "", "HELPER": "/tmp/routepanel/bin/routepanel",
+        "PAYLOAD": "bin/routepanel scripts/routepanel_read.sh res/icon-routepanel.png webs/Module_routepanel.asp",
+        "GUARD": """[ ! -e /tmp/routepanel-live ] && [ ! -L /tmp/routepanel-live ] || fail '已有运行目录。'
+grant=/tmp/var/wwwext/routepanel-check.asp""",
+        "FREE": "END{print $(NF-2)}",
+        "INIT": "bin/routepanel init-viewer >/dev/null 2>&1 || fail '无法在内存中初始化 ARMv7 验证页。'",
+        "DESC": "访问验证版。私有采样已关闭，不读取流量或节点。",
+        "VERSION": "0.1.0", "SUCCESS": "RoutePanel 0.1.0 访问验证版安装成功。私有采样已关闭。",
+        "REMOVE": "webs/Module_routepanel.asp scripts/routepanel_read.sh res/icon-routepanel.png bin/routepanel",
+        "CLEAN": """    if [ -f bin/routepanel ]; then
+        bin/routepanel remove-viewer || { echo 'RoutePanel 验证页归属或清理失败，请核对残留。'; exit 1; }
+    else
+        for path in /tmp/routepanel-live /tmp/var/wwwext/routepanel-check.asp; do
+            [ ! -e "$path" ] && [ ! -L "$path" ] || exit 1
+        done
+    fi""",
+    })
+    return archive(files, "routepanel")
+
+
+def installers(files, values, reserve=()):
+    for k in ("PAYLOAD", "REMOVE"):
+        if sorted(values[k].split()) != sorted(files):
+            raise ValueError("inconsistent installation list")
     for path in ("scripts/uninstall_routepanel.sh", "install.sh"):
         checks = (source / "verify.sh").read_text()
         checks += "\ncheck_payload() {\n"
@@ -49,12 +74,16 @@ def build(public_file):
         script = (source / Path(path).name).read_text()
         if script.count("@VERIFY@") != 1:
             raise ValueError("verification block missing")
-        files[path] = script.replace("@VERIFY@", checks).encode()
+        script = script.replace("@VERIFY@", checks)
+        if not values["PREPARE"]:
+            for step in ("PREPARE", "UNPREPARE", "FINISH"):
+                script = script.replace("@" + step + "@\n", "")
+        files[path] = re.sub(r"@([A-Z]+)@", lambda m: values[m[1]], script).encode()
     files[".valid"] = b"hnd\n"
     # Include 4 KiB allocation rounding and staging metadata in the gate.
-    if sum((len(data) + 4095) // 4096 for data in files.values()) > 1280:
+    sizes = [len(data) for data in files.values()] + list(reserve)
+    if sum((size + 4095) // 4096 for size in sizes) > 1280:
         raise ValueError("exceeds 5 MiB device budget")
-    return archive(files, "routepanel")
 
 
 def archive(files, directory):

@@ -35,13 +35,41 @@ var (
 )
 
 type coldRelease struct {
-	client *http.Client
-	size   int64
-	packed string
+	client       *http.Client
+	size         int64
+	packed       string
+	initialSetup bool
+	recoveryID   string
+}
+
+// PinnedStatus uses the same release pin as the router's two launch paths.
+func PinnedStatus(dir string) (Reply, error) {
+	pin, _ := hex.DecodeString(imageSHA)
+	return SavedStatus(dir, [32]byte(pin))
 }
 
 // ColdStart is opt-in. Ordinary Serve never requests a remote asset.
 func ColdStart(ctx context.Context, dir, work string, watch Observe) error {
+	return withRelease(ctx, dir, work, watch, false, "")
+}
+
+// PrepareInitial starts only an empty, stopped manager for an explicit
+// first preview. It must never restore a previously saved forwarding profile.
+func PrepareInitial(ctx context.Context, dir, work string, watch Observe) error {
+	return withRelease(ctx, dir, work, watch, true, "")
+}
+
+// RecoverPinned requires the explicit readback of one interrupted commit.
+// The saved side and intent are checked again under both locks in serve.
+func RecoverPinned(ctx context.Context, dir, work string, watch Observe, recoveryID string) error {
+	r, err := PinnedStatus(dir)
+	if err != nil || recoveryID == "" || recoveryID != r.RecoveryID {
+		return errState
+	}
+	return withRelease(ctx, dir, work, watch, r.Revision == 0, recoveryID)
+}
+
+func withRelease(ctx context.Context, dir, work string, watch Observe, initial bool, recoveryID string) error {
 	if runtime.GOARCH != "arm" || work == "" || dir == work {
 		return errState
 	}
@@ -55,8 +83,8 @@ func ColdStart(ctx context.Context, dir, work string, watch Observe) error {
 		TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 25 * time.Second,
 	})
 	defer client.CloseIdleConnections()
-	release := coldRelease{client: client, size: assetSize, packed: assetSHA}
-	return serve(ctx, dir, work, src, "", watch, &release)
+	release := coldRelease{client: client, size: assetSize, packed: assetSHA, initialSetup: initial, recoveryID: recoveryID}
+	return serve(ctx, dir, work, src, recoveryID, watch, &release)
 }
 
 func assetClient(transport http.RoundTripper) *http.Client {
@@ -72,45 +100,75 @@ func assetClient(transport http.RoundTripper) *http.Client {
 	}
 }
 
-// Called with both directory locks held. Never fetch for an empty installation,
-// an unresolved publication, or an invalid last confirmed profile.
+// Called with both directory locks held. Only interactive initial setup may
+// fetch for an empty installation. It cannot recover an existing revision.
 func (r coldRelease) prepare(ctx context.Context, dir, work string, src coreproc.Source) error {
 	var fs syscall.Statfs_t
 	if syscall.Statfs(work, &fs) != nil || fs.Type != tmpfsMagic {
 		return errAsset
 	}
 	v, id, err := inspect(dir, src.SHA256)
-	if err != nil || v.Revision == 0 || id != "" {
+	if err != nil || (v.Revision == 0) != r.initialSetup || id != r.recoveryID {
 		return errState
 	}
-	if _, err := coreconfig.Compile(v.Current, randomID()); err != nil {
-		return errState
+	if !r.initialSetup {
+		if _, err := coreconfig.Compile(v.Current, randomID()); err != nil {
+			return errState
+		}
 	}
 	if err := r.ensure(ctx, src.Binary); err != nil {
 		return err
 	}
 	check, id, err := inspect(dir, src.SHA256)
-	if err != nil || id != "" || !v.equal(check) {
+	if err != nil || id != r.recoveryID || !v.equal(check) {
 		return errState
 	}
 	return ctx.Err()
 }
 
+func (r coldRelease) verifyCache(name string) error {
+	cached, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer cached.Close()
+	info, err := cached.Stat()
+	if err != nil || info.Mode() != 0400 || info.Size() != r.size || info.Sys().(*syscall.Stat_t).Nlink != 1 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return errAsset
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(cached, r.size+1))
+	if err != nil || n != r.size || hex.EncodeToString(h.Sum(nil)) != r.packed {
+		return errAsset
+	}
+	return nil
+}
+
+// ForgetCache removes only this release's verified temporary image once the
+// software-center manager has shut down and released its workspace.
+func ForgetCache(work string) error {
+	guard, err := acquire(work)
+	if err != nil {
+		return err
+	}
+	defer guard.Close()
+	name := filepath.Join(work, "mihomo-v1.19.35.gz")
+	r := coldRelease{size: assetSize, packed: assetSHA}
+	err = r.verifyCache(name)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return errAsset
+	}
+	return os.Remove(name)
+}
+
 func (r coldRelease) ensure(parent context.Context, name string) error {
 	ctx, cancel := context.WithTimeout(parent, 12*time.Minute)
 	defer cancel()
-	cached, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	err := r.verifyCache(name)
 	if err == nil {
-		defer cached.Close()
-		info, err := cached.Stat()
-		if err != nil || info.Mode() != 0400 || info.Size() != r.size || info.Sys().(*syscall.Stat_t).Nlink != 1 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-			return errAsset
-		}
-		h := sha256.New()
-		n, err := io.Copy(h, io.LimitReader(cached, r.size+1))
-		if err != nil || n != r.size || hex.EncodeToString(h.Sum(nil)) != r.packed {
-			return errAsset
-		}
 		return nil
 	}
 	if !os.IsNotExist(err) {

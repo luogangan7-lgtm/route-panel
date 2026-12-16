@@ -5,5 +5,6 @@ export PATH
 [ "$#" = 0 ] || exit 1
 cd /koolshare
 @VERIFY@
+@UNPREPARE@
 remove_owned
 echo 'RoutePanel 已卸载。'

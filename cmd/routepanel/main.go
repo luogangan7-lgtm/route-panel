@@ -9,9 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"strconv"
-	"syscall"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/dashboard"
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/merlin"
@@ -28,13 +26,6 @@ const usage = localUsage + `用法  routepanel snapshot -port <本机控制器�
 -active 统计内核当前连接的节点、来源与数量，不发起外部探测。
 -local 连续采样可比较同一出口持续连接的收发，首帧没有差值。
 dashboard 向标准输出写入独立 HTML。无参数时在浏览器打开采样文件，-asus 从标准输入读取脱敏的华硕观测摘要。`
-
-func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := run(ctx, os.Args[1:], os.Getenv("ROUTEPANEL_MIHOMO_TOKEN"), os.Stdout, os.Stderr)
-	stop()
-	os.Exit(code)
-}
 
 func run(ctx context.Context, args []string, token string, out, diagnostic io.Writer) int {
 	if len(args) > 0 {

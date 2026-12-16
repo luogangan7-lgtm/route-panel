@@ -42,6 +42,7 @@ Go 测试入口为 [架构](../../architecture/boundaries_test.go)、[原型](..
 - 门禁构建不附内核的 ARMv7 包，检查指纹拒绝、清单、文件模式和旧依赖缺席。访问验证包单独在没有第三方插件的目录安装和撤回，另验无关程序未改变。没有下载或写入设备的步骤。
 - [冷启动](../adr/0003-cold-start.md)定向检查用 Linux 上的 `go test -count=1 -run 'TestCold|TestPending' ./internal/control/adapters/standalone ./cmd/routepanel`。ARMv7 独立包关闭 Go 内联，采样常用的 `encoding/json` 保留默认优化。管理程序省去未使用的 HTTP/2，直连下载仍用 HTTPS，转发内核不变。`python3 -B scripts/merlin/verify.py` 核对脚本、双重指纹、内核版本、5 MiB 文件预算和[升级余量](STANDALONE.md#怎样核对占用)。Linux 上另用受限工具目录检验冷启动、重复调用和拒绝路径。实际断电演练须独立核对可执行临时区、同盘重启、恢复前后的接收端、异常退出及运行占用。
 - 实际转发以[独立包复验](STANDALONE.md#无外网复验)为准。保留归档摘要、内核与程序各自的摘要、收端和逐窗的交叉核对、故障与重启结果。CI 中的替身不代替实际内核测试。
+- [软件中心配对版](CENTER.md)另验 `go test -count=1 ./internal/control/adapters/center`，Linux 上运行 `go test -count=1 -tags=routepanel_center -run '^TestPanel' ./cmd/routepanel`。安装包检查由 `scripts/merlin/verify.py` 执行。实机前在无外网的临时环境以合成订阅、独立收端和真实 ARMv7 产物按 [ADR 0004](../adr/0004-paired-center.md) 复验。此包不得替换旧访问验证版的鉴权结论。
 
 ## 工作顺序
 

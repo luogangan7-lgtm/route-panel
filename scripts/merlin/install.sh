@@ -19,11 +19,12 @@ check_firmware extendno 2
 @VERIFY@
 (cd /tmp/routepanel && check_payload complete) || fail '安装文件不完整。'
 exec 9<.
-/tmp/routepanel/bin/routepanel lock-install <&9 || fail '无法运行 ARMv7、验证内存目录或独占安装。'
-files="scripts/uninstall_routepanel.sh bin/routepanel scripts/routepanel_read.sh res/icon-routepanel.png webs/Module_routepanel.asp"
+@PREPARE@
+@HELPER@ lock-install <&9 || fail '无法运行 ARMv7、验证内存目录或独占安装。'
+files="scripts/uninstall_routepanel.sh @PAYLOAD@"
 clean_pending() {
     [ -d "$pending" ] && [ ! -L "$pending" ] || exit 1
-    /tmp/routepanel/bin/routepanel check-stage < "$pending" || exit 1
+    @HELPER@ check-stage < "$pending" || exit 1
     for file in $files; do
         part="$pending/${file##*/}"
         [ ! -L "$part" ] || exit 1
@@ -53,10 +54,9 @@ if [ -f scripts/uninstall_routepanel.sh ]; then
 fi
 prior=$(dbus list softcenter_module_routepanel_) || fail '无法读取软件中心。'
 [ -z "$prior" ] || fail '已有注册记录。'
-[ ! -e /tmp/routepanel-live ] && [ ! -L /tmp/routepanel-live ] || fail '已有运行目录。'
-grant=/tmp/var/wwwext/routepanel-check.asp
+@GUARD@
 [ ! -e "$grant" ] && [ ! -L "$grant" ] || fail '已有同名验证页。'
-free=$(df -k /jffs | awk 'END{print $(NF-2)}')
+free=$(df -k /jffs | awk '@FREE@')
 case "$free" in ''|*[!0-9]*) fail '无法读取空间。';; esac
 [ "$free" -ge 13312 ] || fail '需保留至少 8 MiB 空间。'
 for file in $files; do
@@ -79,22 +79,22 @@ for file in $files; do
     cp "/tmp/routepanel/$file" "$part"
     case "$file" in bin/*|scripts/*) chmod 755 "$part";; *) chmod 644 "$part";; esac
     cmp -s "/tmp/routepanel/$file" "$part" || fail '暂存文件校验未通过。'
-    /tmp/routepanel/bin/routepanel sync-install < "$part" || fail '无法确认暂存文件已写盘。'
+    @HELPER@ sync-install < "$part" || fail '无法确认暂存文件已写盘。'
     ln "$part" "$file" || fail '目标发生变化或不支持硬链接。'
-    /tmp/routepanel/bin/routepanel sync-install < "${file%/*}" || fail '无法确认目标目录已写盘。'
+    @HELPER@ sync-install < "${file%/*}" || fail '无法确认目标目录已写盘。'
     rm -f "$part"
 done
 rmdir "$pending"
 check_payload complete
-bin/routepanel init-viewer >/dev/null 2>&1 || fail '无法在内存中初始化 ARMv7 验证页。'
+@INIT@
 register() {
     dbus set "softcenter_module_routepanel_$1=$2"
     [ "$(dbus get "softcenter_module_routepanel_$1")" = "$2" ] || fail '软件中心注册失败。'
 }
 register name routepanel
 register title RoutePanel
-register description '访问验证版。私有采样已关闭，不读取流量或节点。'
-register version 0.1.0
+register description '@DESC@'
+register version @VERSION@
 register install 1
 trap - EXIT HUP INT TERM
-echo 'RoutePanel 0.1.0 访问验证版安装成功。私有采样已关闭。'
+echo '@SUCCESS@'

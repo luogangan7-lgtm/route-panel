@@ -11,8 +11,14 @@ if [ -n "$unformatted" ]; then
   printf 'gofmt required\n%s\n' "$unformatted" >&2
   exit 1
 fi
+go mod verify
 go vet ./...
 go test -count=1 ./...
+if [ "$(uname -s)" = Linux ]; then
+  go vet -tags=routepanel_center ./cmd/routepanel
+  go test -count=1 -tags=routepanel_center -run '^TestPanel' ./cmd/routepanel
+fi
+node --check scripts/merlin/center.js
 node --check internal/telemetry/adapters/dashboard/dashboard.js
 node --check internal/telemetry/adapters/dashboard/live.js
 node --check scripts/dev/asus-map.cjs

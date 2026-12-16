@@ -166,6 +166,24 @@ func sameUser(c *net.UnixConn) bool {
 	return err == nil && ok
 }
 
+// ListenLocal reserves a second, private directory for the software-center
+// command channel. It has no access to the manager's listening socket.
+func ListenLocal(dir string) (*net.UnixListener, func(), error) {
+	lock, err := acquire(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	l, cleanup, err := controlSocket(dir)
+	if err != nil {
+		lock.Close()
+		return nil, nil, err
+	}
+	return l, func() { cleanup(); lock.Close() }, nil
+}
+
+// LocalOwner verifies the kernel-reported peer, never a field in a request.
+func LocalOwner(c *net.UnixConn) bool { return sameUser(c) }
+
 func Serve(parent context.Context, dir, work string, source coreproc.Source, resume string, watch Observe) error {
 	return serve(parent, dir, work, source, resume, watch, nil)
 }
@@ -246,34 +264,46 @@ func serve(parent context.Context, dir, work string, source coreproc.Source, res
 	return errors.Join(m.failure, m.stop())
 }
 
-func Call(ctx context.Context, dir string, r Request, profilePath string, out io.Writer) (Reply, error) {
+func DialLocal(ctx context.Context, dir string) (*net.UnixConn, error) {
 	if !privateHome(dir) {
-		return Reply{}, errLocal
+		return nil, errLocal
 	}
+	path := filepath.Join(dir, socketName)
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode() != os.ModeSocket|0600 {
+		return nil, errLocal
+	}
+	c, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+	if err != nil {
+		return nil, errLocal
+	}
+	if !sameUser(c.(*net.UnixConn)) {
+		c.Close()
+		return nil, errLocal
+	}
+	return c.(*net.UnixConn), nil
+}
+
+func Call(ctx context.Context, dir string, r Request, profilePath string, out io.Writer) (Reply, error) {
 	if profilePath != "" {
+		if !privateHome(dir) {
+			return Reply{}, errLocal
+		}
 		data, err := readPrivate(profilePath, profileLimit)
 		if err != nil {
 			return Reply{}, errors.New("invalid private profile")
 		}
 		r.Profile = data
 	}
-	path := filepath.Join(dir, socketName)
-	info, err := os.Lstat(path)
-	if err != nil || info.Mode() != os.ModeSocket|0600 {
-		return Reply{}, errLocal
-	}
-	c, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+	c, err := DialLocal(ctx, dir)
 	if err != nil {
-		return Reply{}, errLocal
+		return Reply{}, err
 	}
 	defer c.Close()
-	if !sameUser(c.(*net.UnixConn)) {
-		return Reply{}, errLocal
-	}
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	c.SetDeadline(time.Now().Add(2*time.Minute + time.Duration(r.Samples)*35*time.Second))
-	if json.NewEncoder(c).Encode(r) != nil || r.Action != "observe" && c.(*net.UnixConn).CloseWrite() != nil {
+	if json.NewEncoder(c).Encode(r) != nil || r.Action != "observe" && c.CloseWrite() != nil {
 		return Reply{}, errLocal
 	}
 	d := json.NewDecoder(c)
