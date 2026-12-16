@@ -7,17 +7,148 @@ const {webcrypto} = require("node:crypto");
 const {runInNewContext} = require("node:vm");
 
 const source = readFileSync(join(__dirname,"center.js"), "utf8");
+const pageHtml = readFileSync(join(__dirname,"center.html"), "utf8");
 const path = "/Module_routepanel.asp";
+const negativeControl = process.env.RP_PAIRING_NEGATIVE_CONTROL;
+
+const voidTags = new Set(["area","base","br","col","embed","hr","img","input","link","meta","param","source","track","wbr"]);
+
+function parseAttributes(text) {
+  const attributes = new Map();
+  for (const match of text.matchAll(/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+    attributes.set(match[1].toLowerCase(), match[2] ?? match[3] ?? match[4] ?? "");
+  }
+  return attributes;
+}
+
+function matches(node, selector) {
+  const match = selector.match(/^([a-zA-Z][\w-]*)?(?:#([\w-]+))?(?:\[([\w-]+)(?:=["']?([^\]"']*)["']?)?\])?$/);
+  if (!match) return false;
+  const [, tag, id, attr, value] = match;
+  if (tag && node.tagName !== tag.toUpperCase()) return false;
+  if (id && node.id !== id) return false;
+  if (attr) {
+    if (!node.hasAttribute(attr)) return false;
+    if (value !== undefined && node.getAttribute(attr) !== value) return false;
+  }
+  return true;
+}
+
+function element(tag, attributes, parentNode) {
+  return {
+    tagName: tag.toUpperCase(),
+    attributes,
+    parentNode,
+    children: [],
+    hidden: attributes.has("hidden"),
+    value: "",
+    textContent: "",
+    disabled: false,
+    files: [],
+    outerHTML: "",
+    content: "",
+    focus() {},
+    click() {},
+    replaceChildren() {},
+    classList: {toggle() {}},
+    get id() { return this.attributes.get("id") ?? ""; },
+    get inert() { return this.attributes.has("inert"); },
+    set inert(on) { if (on) this.attributes.set("inert", ""); else this.attributes.delete("inert"); },
+    hasAttribute(name) { return this.attributes.has(name.toLowerCase()); },
+    getAttribute(name) { const value = this.attributes.get(name.toLowerCase()); return value === undefined ? null : value; },
+    setAttribute(name, value) { this.attributes.set(name.toLowerCase(), String(value)); },
+    removeAttribute(name) { this.attributes.delete(name.toLowerCase()); },
+    closest(selector) {
+      for (let current = this; current && current.tagName; current = current.parentNode) {
+        if (matches(current, selector)) return current;
+      }
+      return null;
+    }
+  };
+}
+
+function parsePage(markup) {
+  const root = element("#document", new Map(), null);
+  root.tagName = "#DOCUMENT";
+  const stack = [root];
+  const lower = markup.toLowerCase();
+  let pos = 0;
+  while (pos < markup.length) {
+    const start = markup.indexOf("<", pos);
+    if (start === -1) break;
+    if (markup.startsWith("<!--", start)) {
+      const end = markup.indexOf("-->", start + 4);
+      pos = end === -1 ? markup.length : end + 3;
+      continue;
+    }
+    const end = markup.indexOf(">", start + 1);
+    if (end === -1) break;
+    const raw = markup.slice(start + 1, end).trim();
+    pos = end + 1;
+    if (!raw || raw.startsWith("!")) continue;
+    if (raw.startsWith("/")) {
+      const tag = raw.slice(1).trim().split(/\s+/)[0].toLowerCase();
+      let index = stack.length - 1;
+      while (index > 0 && stack[index].tagName.toLowerCase() !== tag) index--;
+      if (index > 0) stack.length = index;
+      continue;
+    }
+    const selfClosing = raw.endsWith("/");
+    const body = selfClosing ? raw.slice(0, -1).trim() : raw;
+    const gap = body.search(/\s/);
+    const tag = (gap === -1 ? body : body.slice(0, gap)).toLowerCase();
+    const parent = stack[stack.length - 1];
+    const node = element(tag, parseAttributes(gap === -1 ? "" : body.slice(gap + 1)), parent);
+    parent.children.push(node);
+    if (!selfClosing && !voidTags.has(tag)) stack.push(node);
+    if (tag === "style" || tag === "script" || tag === "noscript") {
+      const closing = lower.indexOf("</" + tag, pos);
+      if (closing !== -1) pos = closing;
+    }
+  }
+  return root;
+}
+
+function findAll(node, selector, found = []) {
+  for (const child of node.children) {
+    if (matches(child, selector)) found.push(child);
+    findAll(child, selector, found);
+  }
+  return found;
+}
 
 function page(saved, fetch) {
+  const root = parsePage(pageHtml);
   const nodes = new Map();
+  (function index(node) {
+    if (node.id) {
+      if (nodes.has(node.id)) throw new Error("duplicate id in center.html: " + node.id);
+      nodes.set(node.id, node);
+    }
+    for (const child of node.children) index(child);
+  })(root);
+  const routeMeta = findAll(root, "meta[name=routepanel]")[0];
+  assert.ok(routeMeta, "center.html has meta[name=routepanel]");
+  routeMeta.outerHTML = "marker";
+  const cspMeta = findAll(root, "meta[http-equiv]")[0];
+  assert.ok(cspMeta, "center.html has meta[http-equiv]");
+  cspMeta.content = "policy";
   function el(id) {
-    if (!nodes.has(id)) nodes.set(id, {
-      outerHTML:"marker", content:"policy", hidden:true, value:"", focus(){}, classList:{toggle(){}}, setAttribute(){}, removeAttribute(){}
-    });
+    if (!nodes.has(id)) throw new Error("center.html has no #" + id);
     return nodes.get(id);
   }
-  const document = {hidden:true, querySelector:el, getElementById:el, addEventListener(){}};
+  if (negativeControl && negativeControl !== "note-in-inert") {
+    throw new Error("unknown RP_PAIRING_NEGATIVE_CONTROL: " + negativeControl);
+  }
+  // Negative control: RP_PAIRING_NEGATIVE_CONTROL=note-in-inert moves #note into the inert panel.
+  if (negativeControl === "note-in-inert") {
+    const note = el("note");
+    const panel = el("enroll");
+    note.parentNode.children = note.parentNode.children.filter(child => child !== note);
+    panel.children.push(note);
+    note.parentNode = panel;
+  }
+  const document = {hidden:true, querySelector: selector => findAll(root, selector)[0] ?? null, getElementById:el, addEventListener(){}};
   const indexedDB = {open() {
     const req = {result:{close(){}, transaction() {
       const read = {result:saved};
@@ -196,11 +327,23 @@ test("pairing gives immediate feedback and a missing invitation stops retries", 
     paths.push(url);
     return url===path ? valid() : new Response(null,{status:404});
   });
+  // The real page shows the enroll screen after its initial status read.
+  await el("read").onclick();
+  paths.length = 0;
   const done = el("pair").onclick();
-  assert.match(el("note").textContent,/正在配对/);
+  const note = el("note");
+  assert.match(note.textContent,/正在配对/);
   assert.equal(el("pair").textContent,"正在配对…");
-  assert.ok(!el("main").inert);
   assert.equal(el("pair").disabled,true);
+  assert.equal(note.inert,false);
+  const ancestors = [];
+  for (let node = note.parentNode; node && node.tagName; node = node.parentNode) {
+    ancestors.push(node.tagName);
+    assert.equal(node.hasAttribute("inert"), false, `<${node.tagName.toLowerCase()}> ancestor of #note must not be inert`);
+  }
+  assert.ok(ancestors.includes("MAIN"), "center.html places #note under <main>");
+  assert.equal(note.closest("[inert]"), null, "#note must stay outside inert regions");
+  assert.equal(el("pair").closest("[inert]"), el("enroll"), "the disabled panel is inert while pairing");
   await done;
   assert.equal(el("pair").textContent,"配对此浏览器");
   assert.deepEqual(paths,[path,"/user/routepanel-enroll.asp"]);
