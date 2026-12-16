@@ -19,10 +19,18 @@ func plainAddress(address string) bool {
 }
 
 func ResolveHTTPFeed(ctx context.Context, address string, confirmed bool) (netip.Addr, error) {
-	if !confirmed {
+	ip, problem := ResolveHTTPFeedProblem(ctx, address, confirmed)
+	if problem != "" {
 		return netip.Addr{}, application.ErrUnavailableCatalog
 	}
-	return resolveFeed(ctx, address, plainAddress)
+	return ip, nil
+}
+
+func ResolveHTTPFeedProblem(ctx context.Context, address string, confirmed bool) (netip.Addr, FeedProblem) {
+	if !confirmed {
+		return netip.Addr{}, FeedDenied
+	}
+	return resolveFeedProblem(ctx, address, plainAddress)
 }
 
 func (a HTTPApproval) FetchFeed(ctx context.Context, id domain.SourceID, address string, confirmed bool) (*Feed, error) {

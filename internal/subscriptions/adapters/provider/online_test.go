@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -297,5 +298,44 @@ func TestFeedHTTPSCustomPort(t *testing.T) {
 	}}
 	if f, err := a.fetchFeed(t.Context(), "travel", address, n); err != nil || f == nil {
 		t.Fatal("authenticated transfer failed")
+	}
+}
+
+func TestResolveFeedProblems(t *testing.T) {
+	saved := net.DefaultResolver
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("offline synthetic resolver")
+	}}
+	t.Cleanup(func() { net.DefaultResolver = saved })
+
+	for _, tc := range []struct {
+		address string
+		want    FeedProblem
+	}{
+		{"http://8.8.8.8:49001/sub", FeedAddress},
+		{"https://192.168.1.1/sub", FeedAddress},
+		{"https://feed.example.com:80/sub", FeedAddress},
+		{"https://feed.example.com/../sub", FeedAddress},
+		{"https://feed.example.com/sub", FeedConnect},
+		{"https://8.8.8.8:10443/sub?token=fixture", ""},
+	} {
+		t.Run(tc.address, func(t *testing.T) {
+			ip, problem := ResolveFeedProblem(t.Context(), tc.address)
+			if problem != tc.want || (problem == "") != ip.IsValid() {
+				t.Fatal("wrong resolved destination or category")
+			}
+			if tc.want == "" && ip != netip.MustParseAddr("8.8.8.8") {
+				t.Fatal("wrong literal destination")
+			}
+		})
+	}
+	if ip, problem := ResolveHTTPFeedProblem(t.Context(), "http://8.8.8.8:49001/sub", false); problem != FeedDenied || ip.IsValid() {
+		t.Fatal("HTTP resolved without consent")
+	}
+	if ip, problem := ResolveHTTPFeedProblem(t.Context(), "http://8.8.8.8:49001/sub", true); problem != "" || ip != netip.MustParseAddr("8.8.8.8") {
+		t.Fatal("confirmed HTTP literal rejected")
+	}
+	if ip, err := ResolveFeed(t.Context(), "https://feed.example.com/sub"); err != application.ErrUnavailableCatalog || ip.IsValid() {
+		t.Fatal("legacy resolver error contract changed")
 	}
 }
