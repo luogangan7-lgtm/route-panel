@@ -29,12 +29,16 @@ import (
 type Feed struct {
 	reading  downloaded
 	nodes    []map[string]any
+	risk     []bool
 	excluded int
 }
 
 func (Feed) String() string   { return "[private subscription]" }
 func (Feed) GoString() string { return "[private subscription]" }
 func (f *Feed) Excluded() int { return f.excluded }
+func (f *Feed) Risk(i int) bool {
+	return i >= 0 && i < len(f.risk) && f.risk[i]
+}
 
 func (f *Feed) ReadSubscription(id domain.SourceID) (application.SourceReading, error) {
 	return f.reading.ReadSubscription(id)
@@ -254,7 +258,8 @@ func parseDocument(id domain.SourceID, raw []byte) *Feed {
 }
 
 func (f *Feed) add(id domain.SourceID, name string, m map[string]any) {
-	if !normalize(m) {
+	risky, ok := normalize(m)
+	if !ok {
 		f.excluded++
 		return
 	}
@@ -262,6 +267,7 @@ func (f *Feed) add(id domain.SourceID, name string, m map[string]any) {
 	f.reading.Catalog.Nodes = append(f.reading.Catalog.Nodes, domain.NodeID(fmt.Sprintf("%x", hash)))
 	m["name"] = fmt.Sprintf("node-%d", len(f.nodes)+1)
 	f.nodes = append(f.nodes, m)
+	f.risk = append(f.risk, risky)
 }
 
 // Decode only the selected nodes, never a full configuration or an alias graph.
@@ -306,7 +312,7 @@ func plainNode(n *yaml.Node, depth int, usable *bool) bool {
 		return true
 	case yaml.ScalarNode:
 		switch n.ShortTag() {
-		case "!!bool", "!!str", "!!int":
+		case "!!bool", "!!str", "!!int", "!!null":
 			return true
 		}
 		*usable = false
@@ -337,8 +343,187 @@ func publicName(host string) bool {
 	return len(host) <= 253 && hostname.MatchString(host) && !strings.HasSuffix(host, ".local") && !strings.HasSuffix(host, ".localhost") && !strings.HasSuffix(host, ".home.arpa")
 }
 
-func normalize(m map[string]any) bool {
+var tlsLabel = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+var wsPath = regexp.MustCompile(`^/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{0,255}$`)
+
+func validTLSName(host string) bool {
+	if len(host) == 0 || len(host) > 253 || strings.Trim(host, "0123456789.") == "" {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if !tlsLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
+func credential(s string, max int) bool {
+	return s != "" && len(s) <= max && utf8.ValidString(s) && strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
+func boolValue(m map[string]any, key string) (bool, bool, bool) {
+	v, present := m[key]
+	if !present {
+		return false, false, true
+	}
+	b, ok := v.(bool)
+	return b, true, ok
+}
+
+func stringList(v any) ([]string, bool) {
+	switch list := v.(type) {
+	case []any:
+		out := make([]string, 0, len(list))
+		for _, item := range list {
+			s, ok := item.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, s)
+		}
+		return out, true
+	case []string:
+		return append([]string(nil), list...), true
+	}
+	return nil, false
+}
+
+func validALPN(kind string, v any) bool {
+	list, ok := stringList(v)
+	if !ok || len(list) == 0 || len(list) > 2 {
+		return false
+	}
+	seen := make(map[string]bool, len(list))
+	for _, s := range list {
+		if seen[s] {
+			return false
+		}
+		seen[s] = true
+		if kind == "hysteria2" || kind == "tuic" {
+			if s != "h3" || len(list) != 1 {
+				return false
+			}
+		} else if s != "h2" && s != "http/1.1" {
+			return false
+		}
+	}
+	return true
+}
+
+func boundedInt(v any, min, max int) (int, bool) {
+	var n int64
+	switch x := v.(type) {
+	case int:
+		n = int64(x)
+	case int64:
+		n = x
+	case uint64:
+		if x > uint64(max) {
+			return 0, false
+		}
+		n = int64(x)
+	default:
+		return 0, false
+	}
+	if n < int64(min) || n > int64(max) {
+		return 0, false
+	}
+	return int(n), true
+}
+
+func nullableKey(kind, key string) bool {
+	switch kind {
+	case "trojan":
+		return key == "sni" || key == "alpn" || key == "network"
+	case "hysteria2":
+		return key == "sni" || key == "alpn" || key == "ports"
+	case "tuic":
+		return key == "sni" || key == "alpn" || key == "congestion-controller" || key == "udp-relay-mode"
+	case "vless", "vmess":
+		return key == "sni" || key == "servername" || key == "alpn" || key == "network" ||
+			key == "flow" || key == "reality-opts" || key == "ws-opts"
+	case "anytls":
+		return key == "sni" || key == "alpn" || key == "client-fingerprint"
+	}
+	return false
+}
+
+func wsOptions(v any) (map[string]any, bool) {
+	options, ok := v.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	path, ok := options["path"].(string)
+	if !ok || !wsPath.MatchString(path) {
+		return nil, false
+	}
+	out := map[string]any{"path": path}
+	for key, value := range options {
+		switch key {
+		case "path":
+		case "headers":
+			if value == nil {
+				continue
+			}
+			headers, ok := value.(map[string]any)
+			if !ok {
+				return nil, false
+			}
+			var host string
+			found := false
+			for name, raw := range headers {
+				if !strings.EqualFold(name, "Host") || found {
+					return nil, false
+				}
+				value, ok := raw.(string)
+				if !ok || !validTLSName(value) {
+					return nil, false
+				}
+				host, found = value, true
+			}
+			if found {
+				out["headers"] = map[string]any{"Host": host}
+			}
+		default:
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+func allowedFingerprint(s string) bool {
+	switch s {
+	case "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random",
+		"chrome120", "firefox120", "safari16",
+		"chrome_psk", "chrome_psk_shuffle", "chrome_padding_psk_shuffle", "chrome_pq", "chrome_pq_psk", "randomized", "none":
+		return true
+	}
+	return false
+}
+
+func allowedCongestion(s string) bool {
+	switch s {
+	case "cubic", "new_reno", "bbr_meta_v1", "bbr_meta_v2", "bbr":
+		return true
+	}
+	return false
+}
+
+func normalize(m map[string]any) (bool, bool) {
 	kind, _ := m["type"].(string)
+	if kind == "" {
+		return false, false
+	}
+	for key, value := range m {
+		if value != nil {
+			continue
+		}
+		if !nullableKey(kind, key) {
+			return false, false
+		}
+		delete(m, key)
+	}
 	server, _ := m["server"].(string)
 	port, _ := m["port"].(int)
 	if text, ok := m["port"].(string); ok {
@@ -346,123 +531,274 @@ func normalize(m map[string]any) bool {
 		m["port"] = port
 	}
 	if port < 1 || port > 65535 {
-		return false
+		return false, false
 	}
 	if addr, err := netip.ParseAddr(server); err == nil {
 		if !allowedDestination(addr) {
-			return false
+			return false, false
 		}
 	} else if !publicName(server) {
-		return false
+		return false, false
 	}
-	if v, ok := m["skip-cert-verify"]; ok && v != false {
-		return false
+	skip, hasSkip, ok := boolValue(m, "skip-cert-verify")
+	if !ok {
+		return false, false
 	}
-	if v, ok := m["tls"]; ok && v != true {
-		return false
+	if hasSkip && kind == "ss" {
+		if skip {
+			return false, false
+		}
+		delete(m, "skip-cert-verify")
+		hasSkip = false
 	}
-	if v, ok := m["udp"]; ok {
-		if _, ok := v.(bool); !ok {
-			return false
-		}
+	if _, hasUDP, ok := boolValue(m, "udp"); !ok {
+		return false, false
+	} else if hasUDP && kind != "anytls" {
+		delete(m, "udp")
 	}
-	delete(m, "udp")
-	delete(m, "skip-cert-verify")
-	switch kind {
-	case "ss":
-		if m["tls"] != nil || m["sni"] != nil || m["alpn"] != nil {
-			return false
-		}
-		switch m["cipher"] {
-		case "aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305":
-		default:
-			return false
-		}
-		fallthrough
-	case "tuic", "hysteria2", "trojan":
-		if pass, _ := m["password"].(string); pass == "" || len(pass) > 1024 || !utf8.ValidString(pass) || strings.IndexFunc(pass, unicode.IsControl) >= 0 {
-			return false
-		}
-		if kind == "trojan" && m["network"] != nil && m["network"] != "tcp" {
-			return false
-		}
-	case "vless", "vmess":
-		if m["tls"] != true {
-			return false
-		}
-		if v, ok := m["network"]; ok && v != "tcp" {
-			return false
-		}
+	tlsValue, hasTLS, ok := boolValue(m, "tls")
+	if !ok {
+		return false, false
+	}
+	if kind == "vless" || kind == "vmess" {
 		if v, ok := m["servername"]; ok {
 			if _, dup := m["sni"]; dup {
-				return false
+				return false, false
 			}
 			m["sni"] = v
 			delete(m, "servername")
 		}
+	}
+	if v, ok := m["sni"]; ok {
+		s, ok := v.(string)
+		if !ok || !validTLSName(s) {
+			return false, false
+		}
+	}
+	if v, ok := m["alpn"]; ok {
+		if kind == "ss" || !validALPN(kind, v) {
+			return false, false
+		}
+	}
+	risk := hasSkip && skip
+	switch kind {
+	case "ss":
+		if m["tls"] != nil || m["sni"] != nil || m["alpn"] != nil {
+			return false, false
+		}
+		switch m["cipher"] {
+		case "aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305":
+		default:
+			return false, false
+		}
+		if pass, _ := m["password"].(string); !credential(pass, 1024) {
+			return false, false
+		}
+	case "trojan":
+		if hasTLS && !tlsValue {
+			return false, false
+		}
+		if v, ok := m["network"]; ok && v != "tcp" {
+			return false, false
+		}
+		if pass, _ := m["password"].(string); !credential(pass, 1024) {
+			return false, false
+		}
+	case "hysteria2":
+		if hasTLS && !tlsValue {
+			return false, false
+		}
+		if pass, _ := m["password"].(string); !credential(pass, 1024) {
+			return false, false
+		}
+		if v, ok := m["ports"]; ok {
+			empty := false
+			switch p := v.(type) {
+			case string:
+				empty = p == ""
+			case []any:
+				empty = len(p) == 0
+			case []string:
+				empty = len(p) == 0
+			}
+			if !empty {
+				return false, false
+			}
+			delete(m, "ports")
+		}
+		if v, ok := m["fast-open"]; ok {
+			if _, ok := v.(bool); !ok {
+				return false, false
+			}
+			delete(m, "fast-open")
+		}
+	case "tuic":
+		if hasTLS && !tlsValue {
+			return false, false
+		}
+		if pass, _ := m["password"].(string); !credential(pass, 1024) {
+			return false, false
+		}
+		for _, key := range []string{"disable-sni", "reduce-rtt", "fast-open"} {
+			if v, ok := m[key]; ok {
+				if _, ok := v.(bool); !ok {
+					return false, false
+				}
+			}
+		}
+		if v, ok := m["congestion-controller"]; ok {
+			s, ok := v.(string)
+			if !ok || !allowedCongestion(s) {
+				return false, false
+			}
+		}
+		if v, ok := m["udp-relay-mode"]; ok {
+			s, ok := v.(string)
+			if !ok || s != "quic" && s != "native" {
+				return false, false
+			}
+		}
+	case "vless", "vmess":
+		network := "tcp"
+		if v, ok := m["network"]; ok {
+			s, ok := v.(string)
+			if !ok || s != "tcp" && s != "ws" {
+				return false, false
+			}
+			network = s
+		}
+		if kind == "vless" {
+			if !hasTLS || !tlsValue {
+				return false, false
+			}
+		} else if network == "ws" {
+			if hasTLS {
+				risk = risk || !tlsValue
+			} else {
+				m["tls"] = true
+				hasTLS, tlsValue = true, true
+			}
+		} else if !hasTLS || !tlsValue {
+			return false, false
+		}
+		if network == "ws" {
+			options, ok := wsOptions(m["ws-opts"])
+			if !ok {
+				return false, false
+			}
+			m["ws-opts"] = options
+		} else if _, ok := m["ws-opts"]; ok {
+			return false, false
+		}
 		if r, ok := m["reality-opts"]; ok {
 			options, _ := r.(map[string]any)
-			if kind != "vless" || len(options) != 2 || m["flow"] != "xtls-rprx-vision" || m["reality"] != nil {
-				return false
+			if kind != "vless" || network != "tcp" || len(options) != 2 || m["flow"] != "xtls-rprx-vision" || m["reality"] != nil {
+				return false, false
 			}
 			if fp, ok := m["client-fingerprint"]; ok && fp != "chrome" {
-				return false
+				return false, false
 			}
 			key, k := options["public-key"].(string)
 			short, s := options["short-id"].(string)
 			if !k || !s {
-				return false
+				return false, false
 			}
 			m["reality"] = map[string]any{"publicKey": key, "shortId": short}
 			delete(m, "reality-opts")
 			delete(m, "client-fingerprint")
 		} else if m["flow"] != nil || m["reality"] != nil {
-			return false
+			return false, false
+		}
+		if _, ok := m["reality"]; ok {
+			if s, _ := m["sni"].(string); s == "" {
+				return false, false
+			}
+		}
+		if kind == "vmess" {
+			if v, ok := m["cipher"]; ok {
+				s, ok := v.(string)
+				if !ok || s != "auto" && s != "aes-128-gcm" && s != "chacha20-poly1305" {
+					return false, false
+				}
+			}
+			if v, ok := m["alterId"]; ok {
+				n, ok := boundedInt(v, 0, 0)
+				if !ok {
+					return false, false
+				}
+				m["alterId"] = n
+			}
+		}
+	case "anytls":
+		if hasTLS {
+			return false, false
+		}
+		if pass, _ := m["password"].(string); !credential(pass, 1024) {
+			return false, false
+		}
+		if v, ok := m["client-fingerprint"]; ok {
+			s, ok := v.(string)
+			if !ok || !allowedFingerprint(s) {
+				return false, false
+			}
+		}
+		for _, key := range []string{"idle-session-check-interval", "idle-session-timeout"} {
+			if v, ok := m[key]; ok {
+				n, ok := boundedInt(v, 0, 86400)
+				if !ok {
+					return false, false
+				}
+				m[key] = n
+			}
 		}
 	default:
-		return false
+		return false, false
 	}
 	usesUUID := kind == "tuic" || kind == "vless" || kind == "vmess"
 	if usesUUID {
-		if u, _ := m["uuid"].(string); u == "" || !utf8.ValidString(u) || strings.IndexFunc(u, unicode.IsControl) >= 0 {
-			return false
+		if u, _ := m["uuid"].(string); !credential(u, 1024) {
+			return false, false
+		}
+	}
+	allowed := map[string]bool{"name": true, "type": true, "server": true, "port": true}
+	switch kind {
+	case "ss":
+		for _, key := range []string{"cipher", "password"} {
+			allowed[key] = true
+		}
+	case "trojan":
+		for _, key := range []string{"password", "network", "tls", "sni", "alpn", "skip-cert-verify"} {
+			allowed[key] = true
+		}
+	case "hysteria2":
+		for _, key := range []string{"password", "tls", "sni", "alpn", "skip-cert-verify"} {
+			allowed[key] = true
+		}
+	case "tuic":
+		for _, key := range []string{"uuid", "password", "tls", "sni", "alpn", "skip-cert-verify",
+			"disable-sni", "congestion-controller", "reduce-rtt", "udp-relay-mode", "fast-open"} {
+			allowed[key] = true
+		}
+	case "vless":
+		for _, key := range []string{"uuid", "tls", "network", "sni", "alpn", "flow", "reality", "skip-cert-verify", "ws-opts"} {
+			allowed[key] = true
+		}
+	case "vmess":
+		for _, key := range []string{"uuid", "tls", "network", "sni", "alpn", "cipher", "alterId", "skip-cert-verify", "ws-opts"} {
+			allowed[key] = true
+		}
+	case "anytls":
+		for _, key := range []string{"password", "sni", "alpn", "udp", "client-fingerprint",
+			"idle-session-check-interval", "idle-session-timeout", "skip-cert-verify"} {
+			allowed[key] = true
 		}
 	}
 	for key := range m {
-		switch key {
-		case "name", "type", "server", "port", "sni", "tls", "alpn":
-		case "password":
-			if kind == "vless" || kind == "vmess" {
-				return false
-			}
-		case "uuid":
-			if !usesUUID {
-				return false
-			}
-		case "network":
-			if kind != "vless" && kind != "vmess" && kind != "trojan" {
-				return false
-			}
-		case "flow", "reality":
-			if kind != "vless" {
-				return false
-			}
-		case "cipher":
-			if kind != "vmess" && kind != "ss" {
-				return false
-			}
-			if kind == "vmess" && m["cipher"] != "auto" && m["cipher"] != "aes-128-gcm" && m["cipher"] != "chacha20-poly1305" {
-				return false
-			}
-		case "alterId":
-			if kind != "vmess" {
-				return false
-			}
-		default:
-			return false
+		if !allowed[key] {
+			return false, false
 		}
 	}
-	return true
+	return risk, true
 }
 
 // PrivateNode binds just the selected server to one public IPv4. The owner
@@ -511,7 +847,7 @@ func (f *Feed) node(i int, ip netip.Addr) ([]byte, error) {
 	}
 	m := maps.Clone(f.nodes[i])
 	host := m["server"].(string)
-	if _, err := netip.ParseAddr(host); err != nil && m["type"] != "ss" {
+	if _, err := netip.ParseAddr(host); err != nil && m["type"] != "ss" && m["tls"] != false {
 		if _, ok := m["sni"]; !ok {
 			m["sni"] = host
 		}

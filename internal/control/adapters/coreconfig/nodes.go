@@ -13,6 +13,7 @@ import (
 var (
 	dnsLabel    = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
 	uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	wsPath      = regexp.MustCompile(`^/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{0,255}$`)
 )
 
 func domainName(host string) bool {
@@ -41,6 +42,58 @@ func validName(s string) bool {
 
 func credential(s string, max int) bool {
 	return s != "" && len(s) <= max && strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
+func allowedFingerprint(s string) bool {
+	switch s {
+	case "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random",
+		"chrome120", "firefox120", "safari16",
+		"chrome_psk", "chrome_psk_shuffle", "chrome_padding_psk_shuffle", "chrome_pq", "chrome_pq_psk", "randomized", "none":
+		return true
+	}
+	return false
+}
+
+func allowedCongestion(s string) bool {
+	switch s {
+	case "cubic", "new_reno", "bbr_meta_v1", "bbr_meta_v2", "bbr":
+		return true
+	}
+	return false
+}
+
+func webSocketOptions(v any) (object, bool) {
+	options, ok := v.(object)
+	if !ok || !options.only("path", "headers") {
+		return nil, false
+	}
+	path, ok := options["path"].(string)
+	if !ok || !wsPath.MatchString(path) {
+		return nil, false
+	}
+	out := object{"path": path}
+	if raw, given := options["headers"]; given {
+		headers, ok := raw.(object)
+		if !ok {
+			return nil, false
+		}
+		host := ""
+		found := false
+		for key, value := range headers {
+			if !strings.EqualFold(key, "Host") || found {
+				return nil, false
+			}
+			host, ok = value.(string)
+			if !ok || !domainName(host) {
+				return nil, false
+			}
+			found = true
+		}
+		if found {
+			out["headers"] = object{"Host": host}
+		}
+	}
+	return out, true
 }
 
 // The supported Reality profile is a single combination. Missing pieces must
@@ -104,10 +157,19 @@ func compileNode(n object, source string, mixed, controller int) (object, bool) 
 	}
 
 	allowed := append(base, "tls", "sni", "alpn")
-	if v, given := n["tls"]; given && v != true {
-		return nil, false
+	allowed = append(allowed, "skip-cert-verify")
+	if kind == "anytls" {
+		allowed = slices.Delete(allowed, slices.Index(allowed, "tls"), slices.Index(allowed, "tls")+1)
 	}
-	out["skip-cert-verify"] = false
+	if v, given := n["skip-cert-verify"]; given {
+		skip, ok := v.(bool)
+		if !ok {
+			return nil, false
+		}
+		if skip {
+			out["skip-cert-verify"] = true
+		}
+	}
 	if _, given := n["sni"]; given {
 		sni := n.text("sni")
 		if !domainName(sni) {
@@ -144,21 +206,84 @@ func compileNode(n object, source string, mixed, controller int) (object, bool) 
 	switch kind {
 	case "trojan":
 		allowed = append(allowed, "password", "network")
+		if v, given := n["tls"]; given && v != true {
+			return nil, false
+		}
 		if v, given := n["network"]; given && v != "tcp" {
 			return nil, false
 		}
 		out["network"] = "tcp"
 	case "hysteria2":
 		allowed = append(allowed, "password")
-	case "tuic":
-		allowed = append(allowed, "uuid", "password")
-	case "vless", "vmess":
-		allowed = append(allowed, "uuid", "network")
-		if _, given := n["network"]; given && n.text("network") != "tcp" {
+		if v, given := n["tls"]; given && v != true {
 			return nil, false
 		}
-		out["network"], out["tls"] = "tcp", true
+	case "tuic":
+		allowed = append(allowed, "uuid", "password", "disable-sni", "congestion-controller",
+			"reduce-rtt", "udp-relay-mode", "fast-open")
+		if v, given := n["tls"]; given && v != true {
+			return nil, false
+		}
+		for _, key := range []string{"disable-sni", "reduce-rtt", "fast-open"} {
+			if v, given := n[key]; given {
+				b, ok := v.(bool)
+				if !ok {
+					return nil, false
+				}
+				out[key] = b
+			}
+		}
+		if v, given := n["congestion-controller"]; given {
+			s, ok := v.(string)
+			if !ok || !allowedCongestion(s) {
+				return nil, false
+			}
+			out["congestion-controller"] = s
+		}
+		if v, given := n["udp-relay-mode"]; given {
+			s, ok := v.(string)
+			if !ok || s != "quic" && s != "native" {
+				return nil, false
+			}
+			out["udp-relay-mode"] = s
+		}
+	case "vless", "vmess":
+		allowed = append(allowed, "uuid", "network", "ws-opts")
+		network := "tcp"
+		if v, given := n["network"]; given {
+			s, ok := v.(string)
+			if !ok || s != "tcp" && s != "ws" {
+				return nil, false
+			}
+			network = s
+		}
+		tlsOut := true
+		if v, given := n["tls"]; given {
+			b, ok := v.(bool)
+			if !ok {
+				return nil, false
+			}
+			if !b {
+				if kind != "vmess" || network != "ws" {
+					return nil, false
+				}
+				tlsOut = false
+			}
+		}
+		out["network"], out["tls"] = network, tlsOut
+		if network == "ws" {
+			options, ok := webSocketOptions(n["ws-opts"])
+			if !ok {
+				return nil, false
+			}
+			out["ws-opts"] = options
+		} else if _, given := n["ws-opts"]; given {
+			return nil, false
+		}
 		if kind == "vless" && (n["flow"] != nil || n["reality"] != nil) {
+			if network != "tcp" {
+				return nil, false
+			}
 			opts, ok := realityOptions(n)
 			if !ok {
 				return nil, false
@@ -180,20 +305,46 @@ func compileNode(n object, source string, mixed, controller int) (object, bool) 
 			}
 			out["cipher"], out["alterId"] = cipher, 0
 		}
+	case "anytls":
+		allowed = append(allowed, "password", "udp", "client-fingerprint",
+			"idle-session-check-interval", "idle-session-timeout")
+		if v, given := n["udp"]; given {
+			b, ok := v.(bool)
+			if !ok {
+				return nil, false
+			}
+			out["udp"] = b
+		}
+		if v, given := n["client-fingerprint"]; given {
+			s, ok := v.(string)
+			if !ok || !allowedFingerprint(s) {
+				return nil, false
+			}
+			out["client-fingerprint"] = s
+		}
+		for _, key := range []string{"idle-session-check-interval", "idle-session-timeout"} {
+			if v, given := n[key]; given {
+				seconds := integer(v)
+				if seconds < 0 || seconds > 86400 {
+					return nil, false
+				}
+				out[key] = seconds
+			}
+		}
 	default:
 		return nil, false
 	}
 	if !n.only(allowed...) {
 		return nil, false
 	}
-	if kind == "hysteria2" || kind == "tuic" || kind == "trojan" {
+	if kind == "hysteria2" || kind == "tuic" || kind == "trojan" || kind == "anytls" {
 		pass := n.text("password")
 		if !credential(pass, 1024) {
 			return nil, false
 		}
 		out["password"] = pass
 	}
-	if kind != "hysteria2" && kind != "trojan" {
+	if kind == "tuic" || kind == "vless" || kind == "vmess" {
 		id := n.text("uuid")
 		if !uuidPattern.MatchString(id) || id == "00000000-0000-0000-0000-000000000000" {
 			return nil, false

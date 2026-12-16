@@ -163,6 +163,7 @@ function page(saved, fetch) {
   runInNewContext(source, {window, top:window, document, indexedDB, crypto:webcrypto, isSecureContext:true,
     location:{origin:"https://router.test",protocol:"https:",pathname:path}, TextEncoder, TextDecoder,
     addEventListener(){}, fetch, AbortController, AbortSignal, atob, btoa, Blob,
+    Option: class { constructor(text,value) { this.textContent = text; this.value = value; } },
     setTimeout:(fn,ms)=>setTimeout(fn,ms>=18000 ? 150 : 1), clearTimeout});
   document.hidden = false;
   return el;
@@ -350,4 +351,35 @@ test("pairing gives immediate feedback and a missing invitation stops retries", 
   assert.match(el("note").textContent,/邀请.*已使用/);
   assert.equal(el("enroll").hidden,true);
   assert.equal(el("read").hidden,false);
+});
+
+test("review shows the fixed risk warning only for risky nodes before confirmation", async () => {
+  const key = await webcrypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+  const warning = "该节点跳过证书校验或未启用传输 TLS，连接可能被监听或篡改。确认即表示你已知晓风险。";
+  const base = {Code:"preview",Revision:1,Running:true,Ready:true,Known:true,Count:1,Selected:0,Protocol:"vmess",Local:false,HTTP:false};
+  for (const risk of [false,true]) {
+    const el = page(key, async (url,options) => {
+      if (url===path) return valid();
+      const body = JSON.parse(options.body);
+      const [verb,packet] = body.params;
+      if (verb==="challenge") return Response.json({result:"rp2."+"a".repeat(32)});
+      const request = await openRequest(key,packet);
+      const preview = {Protocols:["vmess"],Index:0,Excluded:0,Expires:Date.now()+60000,Confirm:"c".repeat(32),Checked:true,Risk:risk};
+      return answer(key,packet,{...base,Preview:preview,Operation:request.Operation});
+    });
+    await el("read").onclick();
+    assert.equal(el("review").hidden,false);
+    assert.equal(el("risk").closest("#review"),el("review"),"risk warning lives inside #review");
+    assert.equal(el("risk").hidden,!risk);
+    assert.equal(el("apply").disabled,false);
+    assert.equal(el("apply").textContent,"确认切换");
+    if (risk) {
+      assert.equal(el("risk").textContent,warning);
+      assert.ok(!el("risk").textContent.includes("ws.example.org"));
+      assert.ok(!el("risk").textContent.includes("node-01"));
+      assert.ok(!el("risk").textContent.includes("fixture"));
+    } else {
+      assert.equal(el("risk").textContent,"");
+    }
+  }
 });

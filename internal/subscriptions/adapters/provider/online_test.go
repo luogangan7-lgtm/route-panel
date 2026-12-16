@@ -344,7 +344,7 @@ func TestFeedNullAndUnsupportedClassification(t *testing.T) {
 	const mixed = `proxies:
   - {name: Kept, type: hysteria2, server: test.example.com, port: 443, password: fixture}
   - {name: NullPorts, type: hysteria2, server: test.example.com, port: 443, password: fixture, ports: null}
-  - {name: Unsupported, type: anytls, server: test.example.com, port: 443, password: fixture}
+  - {name: Unsupported, type: wireguard, server: test.example.com, port: 443, password: fixture}
 `
 	var reports []FeedProblem
 	a := approved(link)
@@ -353,17 +353,17 @@ func TestFeedNullAndUnsupportedClassification(t *testing.T) {
 		io.WriteString(w, mixed)
 	})
 	f, err := a.fetchFeed(t.Context(), "travel", link, n)
-	if err != nil || f == nil || len(reports) != 0 || f.Excluded() != 2 || f.Protocol(0) != "hysteria2" || f.Protocol(1) != "" {
+	if err != nil || f == nil || len(reports) != 0 || f.Excluded() != 1 || f.Protocol(0) != "hysteria2" || f.Protocol(1) != "hysteria2" || f.Protocol(2) != "" {
 		t.Fatal("mixed feed with null optional field or unsupported node")
 	}
 	r, err := f.ReadSubscription("travel")
-	if err != nil || len(r.Catalog.Nodes) != 1 {
+	if err != nil || len(r.Catalog.Nodes) != 2 {
 		t.Fatal("projection after exclusions")
 	}
 	for _, body := range []string{
 		"proxies: [{name: Only, type: hysteria2, server: test.example.com, port: 443, password: null}]",
-		"proxies:\n  - name: Only\n    type: hysteria2\n    server: test.example.com\n    port: 443\n    password: fixture\n    ports:\n",
-		"proxies: [{name: Only, type: anytls, server: test.example.com, port: 443, password: fixture}]",
+		"proxies:\n  - name: Only\n    type: hysteria2\n    server: test.example.com\n    port: 443\n    password: fixture\n    ports: [443]\n",
+		"proxies: [{name: Only, type: anytls, server: test.example.com, port: 443}]",
 	} {
 		var got []FeedProblem
 		b := approved(link)
