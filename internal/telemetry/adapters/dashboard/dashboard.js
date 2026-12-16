@@ -108,10 +108,9 @@ function showActivity(v) {
   }
   for (const n of nodes.slice(0,3)) {
     const t = n.transfer;
-    let label = "已观测";
-    if (a.exitWindow) {
-      if (!t) label = "无法比较";
-      else if (t.moving) label = "有收发";
+    let label = onRouter ? "已观测" : "收发无法比较";
+    if (t) {
+      if (t.moving) label = "有收发";
       else label = t.matched === n.count ? "未见收发" : "部分可比";
     }
     eventRow(a.exitWindow?.readAtMs ?? a.readAtMs ?? v.at,n.source+"　/　"+n.name,n.count+" 条连接　·　编号 "+n.code,label);
@@ -165,7 +164,7 @@ function showKernel(v) {
 function render() {
   const v = current ?? empty, device = v.device;
   el("events").replaceChildren();
-  el("events").dataset.transfers = v.active?.exitWindow ? "true" : "false";
+  el("events").dataset.transfers = !onRouter && v.active?.nodes.length ? "true" : "false";
   el("explore").parentElement.dataset.open = "details";
   if (device) showDevice(device);
   else showKernel(v);
