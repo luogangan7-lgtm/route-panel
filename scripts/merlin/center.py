@@ -30,7 +30,7 @@ def build():
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(tmp) / "manager"
         subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-mod=readonly",
-                        "-gcflags=all=-l", "-gcflags=encoding/json=", "-tags=routepanel_center,nethttpomithttp2",
+                        "-gcflags=all=-l", "-gcflags=encoding/json=", "-tags=routepanel_center,nethttpomithttp2,routepanel_router",
                         "-ldflags=-s -w", "-o", binary, "./cmd/routepanel"],
                        cwd=root, env={**env, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7"}, check=True)
         manager = binary.read_bytes()

@@ -28,24 +28,44 @@ var (
 	errJSON      = errors.New("invalid profile JSON")
 )
 
-// Compile validates an owned profile and returns a private loopback-only Mihomo configuration.
+// Compile validates an owned profile and returns a private Mihomo configuration.
+// Version 1 stays loopback-only. Version 2 adds explicit provider, group, rule and router fields.
 func Compile(profile []byte, token string) (Bundle, error) {
 	if !tokenPattern.MatchString(token) {
 		return Bundle{}, errors.New("invalid controller token")
 	}
+	root, err := decodeProfile(profile)
+	if err != nil {
+		return Bundle{}, err
+	}
+	switch integer(root["version"]) {
+	case 1:
+		return compileV1(root, token)
+	case 2:
+		return compileV2(root, token)
+	default:
+		return Bundle{}, errors.New("invalid profile header")
+	}
+}
+
+func decodeProfile(profile []byte) (object, error) {
 	if len(profile) > maxProfileBytes || !utf8.Valid(profile) {
-		return Bundle{}, errJSON
+		return nil, errJSON
 	}
 	d := json.NewDecoder(bytes.NewReader(profile))
 	d.UseNumber()
 	value, err := readValue(d, 0)
 	if err != nil {
-		return Bundle{}, errJSON
+		return nil, errJSON
 	}
 	if _, err = d.Token(); err != io.EOF {
-		return Bundle{}, errJSON
+		return nil, errJSON
 	}
 	root, _ := value.(object)
+	return root, nil
+}
+
+func compileV1(root object, token string) (Bundle, error) {
 	if !root.only("version", "mixedPort", "controllerPort", "sources", "pools", "rules", "fallback") || integer(root["version"]) != 1 {
 		return Bundle{}, errors.New("invalid profile header")
 	}
@@ -243,14 +263,26 @@ func shareLargePools(groups []object, providers object) []object {
 	// Reserve 1 KiB per selector (including GLOBAL) for metadata and the current choice.
 	remaining := (256 << 10) - (len(groups)+1)*1024
 	sizes := make(map[string]int, len(providers))
+	seen := make(map[string]bool, len(providers))
 	repeated := false
 	for _, g := range groups {
-		for _, src := range g["use"].([]string) {
-			if sizes[src] == 0 {
-				for _, node := range providers[src].(object)["payload"].([]object) {
-					name := node.text("name")
-					escaped := strings.Count(name, "<") + strings.Count(name, ">") + strings.Count(name, "&")
-					sizes[src] += len(name) + 3 + 5*escaped
+		if g.text("type") != "select" {
+			continue
+		}
+		use, ok := g["use"].([]string)
+		if !ok {
+			continue
+		}
+		for _, src := range use {
+			if !seen[src] {
+				seen[src] = true
+				payload, payloadOK := providers[src].(object)["payload"].([]object)
+				if payloadOK {
+					for _, node := range payload {
+						name := node.text("name")
+						escaped := strings.Count(name, "<") + strings.Count(name, ">") + strings.Count(name, "&")
+						sizes[src] += len(name) + 3 + 5*escaped
+					}
 				}
 			} else {
 				repeated = true
@@ -263,17 +295,24 @@ func shareLargePools(groups []object, providers object) []object {
 	}
 
 	// A one-member reference keeps /providers/proxies from repeating the leaf's payload too.
-	shared := make([]object, 0, 2*len(sizes)+len(groups))
+	shared := make([]object, 0, 2*len(providers)+len(groups))
+	sharedSources := make(map[string]bool, len(providers))
 	for _, g := range groups {
-		use := g["use"].([]string)
+		if g.text("type") != "select" {
+			continue
+		}
+		use, ok := g["use"].([]string)
+		if !ok {
+			continue
+		}
 		for i, src := range use {
 			use[i] = "ref:" + src
-			if sizes[src] != 0 {
+			if !sharedSources[src] {
+				sharedSources[src] = true
 				shared = append(shared,
 					object{"name": "pool:" + src, "type": "select", "hidden": true, "use": []string{src}},
 					object{"name": use[i], "type": "select", "hidden": true, "proxies": []string{"pool:" + src}},
 				)
-				delete(sizes, src)
 			}
 		}
 		g["proxies"] = use
