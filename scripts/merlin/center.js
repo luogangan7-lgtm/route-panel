@@ -10,11 +10,11 @@
     return Uint8Array.from(atob(text.replaceAll("-","+").replaceAll("_","/")), x => x.charCodeAt(0));
   }
 
-  let key, state, waiting, timer, active, screen;
+  let key, pending, state, waiting, timer, active, screen;
   const origin = location.origin;
-  // A stored non-extractable key survives a lost pairing response. Never
-  // put the invitation, a subscription or an operation in browser storage.
-  async function pairingKey(value) {
+  // Until an authenticated call succeeds, keep the browser's public point
+  // and the invitation digest so a retry can use the same non-extractable key.
+  async function pairingKey(candidate, confirmed) {
     const db = await new Promise((resolve, reject) => {
       const req = indexedDB.open("routepanel-center-v1", 1);
       req.onupgradeneeded = () => req.result.createObjectStore("device");
@@ -22,14 +22,23 @@
       req.onerror = req.onblocked = reject;
     });
     try {
-      return await new Promise((resolve,reject) => {
-        const tx = db.transaction("device", value ? "readwrite" : "readonly");
+      const saved = await new Promise((resolve,reject) => {
+        const tx = db.transaction("device", candidate || confirmed ? "readwrite" : "readonly");
         const store = tx.objectStore("device");
-        if (value) store.put(value, "key");
         const read = store.get("key");
-        tx.oncomplete = () => resolve(read.result);
+        let value;
+        read.onsuccess = () => {
+          value = read.result;
+          // Serialize competing tabs. A late retry cannot overwrite an owner.
+          if (candidate && (!value || value.point && value.digest !== candidate.digest)) value = candidate;
+          if (confirmed && value?.point === confirmed) value = value.key;
+          if (value !== read.result) store.put(value, "key");
+        };
+        tx.oncomplete = () => resolve(value);
         tx.onabort = tx.onerror = reject;
       });
+      pending = saved?.point;
+      key = pending ? saved.key : saved;
     } finally { db.close(); }
   }
 
@@ -91,10 +100,10 @@
     const seed = await crypto.subtle.importKey("raw",shared,"HKDF",false,["deriveKey"]);
     const session = await crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt:grant.slice(65),
       info:utf.encode("routepanel/center/v1")},seed,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
-    key = await pairingKey(session);
-    check(key && !key.extractable);
     const pub = await crypto.subtle.exportKey("raw",local.publicKey);
-    check(await submit("pair",encode(pub)+"."+await encrypt("enroll",origin)) === "paired");
+    await pairingKey({key:session,point:encode(pub),digest:encode(await crypto.subtle.digest("SHA-256",grant))});
+    check(key && !key.extractable);
+    if (pending) check(await submit("pair",pending+"."+await encrypt("enroll",origin)) === "paired");
   }
 
   const messages = {
@@ -167,7 +176,8 @@
   function uncertain(text) {
     state = waiting = null;
     badge("待核对");
-    show("", "待核对", "请确认路由器仍已登录，再读取当前状态。");
+    show(pending ? "enroll" : "", "待核对", pending ?
+      "请先重新核对状态。如果仍未配对且邀请有效，可再次点击配对。" : "请确认路由器仍已登录，再读取当前状态。");
     note(text || messages.unknown,"warn");
     el("read").hidden = false;
   }
@@ -214,9 +224,9 @@
       check(window === top && location.protocol === "https:" && location.pathname === "/Module_routepanel.asp" &&
         !location.search && !location.username && !location.password && isSecureContext && crypto.subtle);
       await checkPage();
-      if (!key) key = await pairingKey();
+      if (!key || pending) await pairingKey();
       if (action === "pair") {
-        await pair();
+        if (!key || pending) await pair();
         action = "status";
       }
       if (!key) {
@@ -236,6 +246,7 @@
       const packet = await encrypt("call",JSON.stringify({origin,challenge,body}));
       const result = await submit("call",packet);
       active.signal.throwIfAborted();
+      if (pending) await pairingKey(null,pending);
       render(JSON.parse(result));
     } catch {
       uncertain(!isSecureContext || location.protocol !== "https:" ? "请使用受信任的 HTTPS 管理地址打开插件。" :
