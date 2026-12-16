@@ -18,9 +18,41 @@ type WindowPlan struct {
 	MeasureFrom, Deadline, MinimumDuration            time.Duration
 }
 
+type Allowance struct {
+	Known               bool
+	RemainingBytes      uint64
+	UnknownCostAccepted bool
+}
+
+type MeasurementPlan struct {
+	id     uint64
+	window WindowPlan
+}
+
+func (m MeasurementPlan) ID() uint64         { return m.id }
+func (m MeasurementPlan) Window() WindowPlan { return m.window }
+
+func PlanMeasurement(id uint64, p WindowPlan, allowance Allowance) (MeasurementPlan, error) {
+	if err := p.validate(); err != nil {
+		return MeasurementPlan{}, err
+	}
+	if id == 0 {
+		return MeasurementPlan{}, errors.New("missing run ID")
+	}
+	if allowance.Known && p.Budget > allowance.RemainingBytes ||
+		!allowance.Known && !allowance.UnknownCostAccepted {
+		return MeasurementPlan{}, errors.New("insufficient or unapproved allowance")
+	}
+	return MeasurementPlan{id: id, window: p}, nil
+}
+
 // PayloadRange uses one logical payload address space for every stream and retry in the run.
 type PayloadRange struct {
 	Offset, Bytes uint64
+}
+
+func (b *PayloadRange) ValidFor(cost uint64) bool {
+	return b == nil || b.Bytes <= cost && b.Bytes <= math.MaxUint64-b.Offset
 }
 
 type TransferEvent struct {
@@ -37,6 +69,7 @@ const (
 	Cancelled       StopReason = "cancelled"
 	PathChanged     StopReason = "path_changed"
 	ControlLost     StopReason = "control_lost"
+	TransferFailed  StopReason = "transfer_failed"
 	ResourceAlarm   StopReason = "resource_alarm"
 	Expired         StopReason = "expired"
 	BudgetExhausted StopReason = "budget_exhausted"
@@ -62,19 +95,29 @@ type WindowResult struct {
 	ReceivedBytes, BitsPerSecond   *uint64
 }
 
-// AccountWindow evaluates one synthetic trace ordered by monotonic observation time.
-// finishedAt is the observed closing time on the same clock as the plan and events.
-func AccountWindow(p WindowPlan, events []TransferEvent, finishedAt time.Duration) (WindowResult, error) {
+func (p WindowPlan) validate() error {
 	if !p.Consented || !p.TargetApproved || strings.TrimSpace(p.ExecutionPoint) == "" ||
 		strings.TrimSpace(p.Endpoint) == "" || strings.TrimSpace(p.PathEvidence) == "" {
-		return WindowResult{}, errors.New("missing consent, approved target, execution point or path evidence")
+		return errors.New("missing consent, approved target, execution point or path evidence")
 	}
 	if (p.Direction != "upload" && p.Direction != "download") ||
 		(p.Mode != "preflight" && p.Mode != "measurement") {
-		return WindowResult{}, errors.New("invalid transfer direction or mode")
+		return errors.New("invalid transfer direction or mode")
 	}
 	if p.Budget == 0 || (p.Mode == "preflight" && p.Budget > 32<<20) ||
-		p.MeasureFrom < 0 || p.Deadline <= p.MeasureFrom || p.MinimumDuration <= 0 || finishedAt < 0 {
+		p.MeasureFrom < 0 || p.Deadline <= p.MeasureFrom || p.MinimumDuration <= 0 {
+		return errors.New("invalid byte or time bounds")
+	}
+	return nil
+}
+
+// AccountWindow evaluates one trace ordered by monotonic observation time.
+// finishedAt is the observed closing time on the same clock as the plan and events.
+func AccountWindow(p WindowPlan, events []TransferEvent, finishedAt time.Duration) (WindowResult, error) {
+	if err := p.validate(); err != nil {
+		return WindowResult{}, err
+	}
+	if finishedAt < 0 {
 		return WindowResult{}, errors.New("invalid byte or time bounds")
 	}
 
@@ -96,7 +139,7 @@ func AccountWindow(p WindowPlan, events []TransferEvent, finishedAt time.Duratio
 		}
 		if e.Stop != "" {
 			switch e.Stop {
-			case Cancelled, PathChanged, ControlLost, ResourceAlarm:
+			case Cancelled, PathChanged, ControlLost, ResourceAlarm, TransferFailed:
 				r.Stop, end = e.Stop, e.At
 			default:
 				return WindowResult{}, errors.New("invalid stop reason")
@@ -116,7 +159,7 @@ func AccountWindow(p WindowPlan, events []TransferEvent, finishedAt time.Duratio
 		}
 		r.BudgetUsed += e.Cost
 		b := e.Received
-		if b != nil && (b.Bytes > e.Cost || b.Bytes > math.MaxUint64-b.Offset) {
+		if !b.ValidFor(e.Cost) {
 			return WindowResult{}, errors.New("invalid receiver payload range")
 		}
 		switch {
