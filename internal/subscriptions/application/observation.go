@@ -18,6 +18,7 @@ type SubscriptionUsage struct {
 
 type SourceReading struct {
 	Catalog                             SourceCatalog
+	ContentSHA256                       [32]byte
 	ObservedUnixMilli, ExpiresUnixMilli int64
 	Provider, Local                     SubscriptionUsage
 }
@@ -77,6 +78,8 @@ func (o *SourceObservation) Refresh(target SourceRevision, atUnixMilli int64, ac
 		err = errors.New("expired subscription reading")
 	case reading.Catalog.Revision < o.lastSuccess.Catalog.Revision:
 		err = ErrStaleRevision
+	case reading.Catalog.Revision == o.lastSuccess.Catalog.Revision && o.lastSuccess.ContentSHA256 != [32]byte{} && reading.ContentSHA256 != o.lastSuccess.ContentSHA256:
+		err = ErrStaleRevision
 	case reading.Catalog.Revision == o.lastSuccess.Catalog.Revision && !slices.Equal(reading.Catalog.Nodes, o.lastSuccess.Catalog.Nodes):
 		err = ErrStaleRevision
 	case active != nil && reading.Catalog.Revision == target.Revision:
@@ -100,6 +103,7 @@ func (o *SourceObservation) Refresh(target SourceRevision, atUnixMilli int64, ac
 	if err != nil {
 		o.LastFailure, o.LastFailureUnixMilli = err, atUnixMilli
 	} else {
+		preview.CandidateSHA256 = reading.ContentSHA256
 		reading.Catalog.Nodes = slices.Clone(reading.Catalog.Nodes)
 		o.lastSuccess = reading
 		o.LastSuccessUnixMilli = atUnixMilli

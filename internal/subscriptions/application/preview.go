@@ -27,6 +27,7 @@ type PoolRef struct {
 type SubscriptionPreview struct {
 	Source                          domain.SourceID
 	BaseRevision, CandidateRevision uint64
+	CandidateSHA256                 [32]byte
 	Added, Removed, Unchanged       []domain.NodeID
 	AffectedPools                   []PoolRef
 }
