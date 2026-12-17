@@ -101,6 +101,49 @@ func TestBootCreateAndRemove(t *testing.T) {
 	}
 }
 
+func TestBootRejectsAncestorSymlink(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real", "scripts")
+	if err := os.MkdirAll(real, 0755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(real, "services-start")
+	original := []byte("echo keep\n")
+	if err := os.WriteFile(script, original, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(base, "jffs")); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallBootHook(base, false); err == nil {
+		t.Fatal("followed an ancestor symlink")
+	}
+	got, err := os.ReadFile(script)
+	if err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("script %q %v", got, err)
+	}
+	leaf := t.TempDir()
+	jffs := filepath.Join(leaf, "jffs")
+	if err := os.Mkdir(jffs, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(jffs, "scripts")); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallBootHook(leaf, false); err == nil {
+		t.Fatal("followed scripts symlink")
+	}
+	if err := os.Remove(filepath.Join(jffs, "scripts")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(jffs, "scripts"), []byte("nope"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallBootHook(leaf, false); err == nil {
+		t.Fatal("opened a file as scripts")
+	}
+}
+
 func TestBootRejectsLiveRoot(t *testing.T) {
 	if err := InstallBootHook("/", false); !errors.Is(err, ErrUnknown) {
 		t.Fatal(err)

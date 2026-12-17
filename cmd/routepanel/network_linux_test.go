@@ -274,6 +274,116 @@ func TestRouterNetworkRemove(t *testing.T) {
 	}
 }
 
+func TestRouterNetworkCleanupKeepsCause(t *testing.T) {
+	run := newScript()
+	net := testNet(t, run, lanStore())
+	if err := net.Apply(context.Background(), fullPlan()); err != nil {
+		t.Fatal(err)
+	}
+	stuck := filepath.Join(net.dir, "routepanel.marker.new", "keep")
+	if err := os.MkdirAll(stuck, 0700); err != nil {
+		t.Fatal(err)
+	}
+	net.store = fixedStore{fail: true}
+	err := net.Apply(context.Background(), fullPlan())
+	if err == nil || err.Error() != "network_unavailable" || strings.Contains(err.Error(), "SECRETTOKEN") {
+		t.Fatal(err)
+	}
+	if _, stat := os.Stat(filepath.Join(net.dir, "routepanel.marker")); !os.IsNotExist(stat) {
+		t.Fatal("cleanup did not run", stat)
+	}
+	net = testNet(t, newScript(), fixedStore{values: map[string]string{
+		"lan_ifname": "\n", "lan_ipaddr": "\n", "lan_netmask": "\n",
+	}})
+	if err := os.Chmod(net.dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	err = net.Apply(context.Background(), fullPlan())
+	if err == nil || err.Error() != "network_failed" || strings.Contains(err.Error(), "SECRETTOKEN") {
+		t.Fatal(err)
+	}
+}
+
+func TestRouterBootFailure(t *testing.T) {
+	run := newScript()
+	net := testNet(t, run, lanStore())
+	script := filepath.Join(net.bootRoot, "jffs", "scripts", "services-start")
+	helper := filepath.Join(net.bootRoot, "jffs", "scripts", "routepanel.boot")
+	if err := os.Remove(script); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing", script); err != nil {
+		t.Fatal(err)
+	}
+	err := net.SetBoot(context.Background(), true)
+	if err == nil || err.Error() != "network_unavailable" {
+		t.Fatal(err)
+	}
+	if _, stat := os.Lstat(helper); !os.IsNotExist(stat) {
+		t.Fatal("helper left after hook failure", stat)
+	}
+	beforeDropHelper = func(*os.Root) error { return errNetworkFailed }
+	t.Cleanup(func() { beforeDropHelper = nil })
+	err = net.SetBoot(context.Background(), true)
+	if err == nil || err.Error() != "network_failed" {
+		t.Fatal(err)
+	}
+	body, rerr := os.ReadFile(helper)
+	if rerr != nil || !bytes.Equal(body, bootHelperBody) {
+		t.Fatal("helper removed despite deletion failure", rerr)
+	}
+}
+
+func TestRouterBootAndNetBoundaries(t *testing.T) {
+	_, beforeErr := os.Lstat("/jffs")
+	if _, err := ensureNetDir("/jffs/routepanel-center"); os.IsNotExist(beforeErr) && err == nil {
+		t.Fatal("created live net without /jffs")
+	}
+	if _, err := openBoot("/", true); os.IsNotExist(beforeErr) && err == nil {
+		t.Fatal("opened live boot without /jffs")
+	}
+	if _, afterErr := os.Lstat("/jffs"); os.IsNotExist(beforeErr) && afterErr == nil {
+		t.Fatal("created /jffs")
+	}
+	base := t.TempDir()
+	realScripts := filepath.Join(base, "real", "scripts")
+	if err := os.MkdirAll(realScripts, 0755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(realScripts, "services-start")
+	if err := os.WriteFile(script, []byte("echo keep\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(base, "jffs")); err != nil {
+		t.Fatal(err)
+	}
+	run := newScript()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	net, err := newCenterNet(dir, run, lanStore(), routernet.Conflicts{
+		Set: true, AiProtection: "0", QoS: "0", Traffic: "0", FlowCache: "1", CTF: "1",
+	}, base, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := net.SetBoot(context.Background(), true); err == nil {
+		t.Fatal("followed boot ancestor symlink")
+	}
+	if _, stat := os.Lstat(filepath.Join(realScripts, "routepanel.boot")); !os.IsNotExist(stat) {
+		t.Fatal("helper written through ancestor symlink", stat)
+	}
+	home := t.TempDir()
+	link := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(home, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensureNetDir(link); err == nil {
+		t.Fatal("followed home symlink")
+	}
+}
+
 func fullPlan() networkPlan {
 	return networkPlan{
 		Revision: 1, Mixed: routerMixed, Controller: routerController,

@@ -841,9 +841,18 @@ func TestNewRefusesLiveAndNil(t *testing.T) {
 		t.Fatal("nil runner")
 	}
 	run := &fake{}
-	got, err := NewLive("/jffs/routepanel-center/net", run)
-	if err != nil || got == nil || got.Dir != "/jffs/routepanel-center/net" {
-		t.Fatal(err)
+	before, beforeErr := os.Lstat("/jffs")
+	if _, err := NewLive("/jffs/routepanel-center/net", run); os.IsNotExist(beforeErr) && err == nil {
+		t.Fatal("NewLive accepted a missing live directory")
+	}
+	if _, afterErr := os.Lstat("/jffs"); os.IsNotExist(beforeErr) && afterErr == nil {
+		t.Fatal("created /jffs")
+	}
+	if beforeErr == nil {
+		after, afterErr := os.Lstat("/jffs")
+		if afterErr != nil || !os.SameFile(before, after) {
+			t.Fatal("live check changed /jffs", afterErr)
+		}
 	}
 	for _, path := range []string{"/", "/jffs", "/jffs/scripts", "/jffs/routepanel-center", "/jffs/routepanel-center/net/extra"} {
 		if _, err := NewLive(path, run); err == nil {
@@ -852,6 +861,112 @@ func TestNewRefusesLiveAndNil(t *testing.T) {
 	}
 	if len(run.snapshot()) != 0 {
 		t.Fatal("constructor ran a command")
+	}
+}
+
+func TestLooseAndLinkedStateDir(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(dir, &fake{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Status(context.Background()); err == nil {
+		t.Fatal("0755 state directory")
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	linked, err := New(link, &fake{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := linked.Status(context.Background()); err == nil {
+		t.Fatal("followed state directory symlink")
+	}
+	if _, err := a.Status(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOpenTree(t *testing.T) {
+	base := t.TempDir()
+	netDir := filepath.Join(base, "jffs", "routepanel-center", "net")
+	if err := os.MkdirAll(netDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	root, err := OpenTree(base, "jffs", "routepanel-center", "net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := root.Lstat(".")
+	root.Close()
+	info, lerr := os.Lstat(netDir)
+	if err != nil || lerr != nil || !os.SameFile(info, opened) {
+		t.Fatal(err, lerr)
+	}
+	parent, err := OpenTree(base, "jffs", "routepanel-center")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(netDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureDir(parent, "net", 0700); err != nil {
+		t.Fatal(err)
+	}
+	parent.Close()
+	info, err = os.Lstat(netDir)
+	if err != nil || info.Mode() != os.ModeDir|0700 {
+		t.Fatalf("mode %v %v", info, err)
+	}
+	linkBase := t.TempDir()
+	real := filepath.Join(linkBase, "real")
+	if err := os.MkdirAll(filepath.Join(real, "routepanel-center", "net"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(linkBase, "jffs")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenTree(linkBase, "jffs", "routepanel-center", "net"); err == nil {
+		t.Fatal("ancestor symlink")
+	}
+	leaf := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(leaf, "jffs", "routepanel-center"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(leaf, "jffs", "routepanel-center", "net")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenTree(leaf, "jffs", "routepanel-center", "net"); err == nil {
+		t.Fatal("leaf symlink")
+	}
+	fileBase := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fileBase, "jffs"), []byte("nope"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenTree(fileBase, "jffs"); err == nil {
+		t.Fatal("file component")
+	}
+	if _, err := OpenTree(filepath.Join(fileBase, "jffs")); err == nil {
+		t.Fatal("opened a file")
+	}
+	before, beforeErr := os.Lstat("/jffs")
+	if _, err := OpenTree("/", "jffs", "routepanel-center", "net"); os.IsNotExist(beforeErr) && err == nil {
+		t.Fatal("opened missing live tree")
+	}
+	after, afterErr := os.Lstat("/jffs")
+	if os.IsNotExist(beforeErr) && afterErr == nil {
+		t.Fatal("created /jffs")
+	}
+	if beforeErr == nil && (afterErr != nil || !os.SameFile(before, after)) {
+		t.Fatal("live walk changed /jffs", afterErr)
 	}
 }
 

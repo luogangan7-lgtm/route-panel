@@ -32,10 +32,14 @@ const (
 )
 
 const (
-	helperRel  = "jffs/scripts/routepanel.boot"
-	helperNew  = "jffs/scripts/routepanel.boot.new"
+	helperRel  = "routepanel.boot"
+	helperNew  = "routepanel.boot.new"
 	helperMode = os.FileMode(0700)
 )
+
+// beforeDropHelper, when set, runs before an owned helper is removed.
+// Tests use it to fail that removal. Production leaves it nil.
+var beforeDropHelper func(*os.Root) error
 
 // bootHelperBody fails closed. The software-center manager is unpacked into
 // tmpfs only while a paired command runs, so boot cannot safely recheck and
@@ -84,28 +88,28 @@ func openCenterNetwork(home string) (networkLifecycle, error) {
 }
 
 func ensureNetDir(home string) (string, error) {
-	info, err := os.Lstat(home)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+	abs, err := filepath.Abs(home)
+	if err != nil {
 		return "", errNetworkUnavailable
 	}
-	dir := filepath.Join(home, "net")
-	info, err = os.Lstat(dir)
+	abs = filepath.Clean(abs)
+	var parent *os.Root
 	switch {
-	case os.IsNotExist(err):
-		if err := os.Mkdir(dir, 0700); err != nil {
-			return "", errNetworkUnavailable
-		}
-	case err != nil:
+	case abs == "/jffs/routepanel-center":
+		parent, err = routernet.OpenTree("/", "jffs", "routepanel-center")
+	case abs == "/jffs" || strings.HasPrefix(abs, "/jffs/"):
 		return "", errNetworkUnavailable
 	default:
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return "", errNetworkUnavailable
-		}
+		parent, err = routernet.OpenTree(abs)
 	}
-	if err := os.Chmod(dir, 0700); err != nil {
+	if err != nil {
 		return "", errNetworkUnavailable
 	}
-	return dir, nil
+	defer parent.Close()
+	if err := routernet.EnsureDir(parent, "net", 0700); err != nil {
+		return "", errNetworkUnavailable
+	}
+	return filepath.Join(abs, "net"), nil
 }
 
 func installedNetwork(f center.Files) (networkLifecycle, error) {
@@ -170,9 +174,7 @@ func (n *centerNet) Apply(ctx context.Context, plan networkPlan) error {
 	}
 	iface, ip, mask, err := n.lan(ctx)
 	if err != nil {
-		if cerr := n.Cleanup(ctx); cerr != nil {
-			return cerr
-		}
+		_ = n.Cleanup(ctx)
 		return err
 	}
 	if !sameLAN(plan.DNSHost, ip) {
@@ -207,7 +209,9 @@ func (n *centerNet) SetBoot(_ context.Context, on bool) error {
 			return err
 		}
 		if err := routernet.InstallBootHook(n.bootRoot, n.live); err != nil {
-			_ = removeBootHelper(n.bootRoot, n.live)
+			if rerr := removeBootHelper(n.bootRoot, n.live); rerr != nil {
+				return rerr
+			}
 			return mapNet(err)
 		}
 		return nil
@@ -383,14 +387,13 @@ func openBoot(root string, live bool) (*os.Root, error) {
 		return nil, errNetworkUnavailable
 	}
 	abs = filepath.Clean(abs)
+	if live && abs != "/" {
+		return nil, errNetworkFailed
+	}
 	if !live && (abs == "/" || abs == "/jffs" || strings.HasPrefix(abs, "/jffs/")) {
 		return nil, errNetworkFailed
 	}
-	info, err := os.Lstat(abs)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return nil, errNetworkUnavailable
-	}
-	r, err := os.OpenRoot(abs)
+	r, err := routernet.OpenTree(abs, "jffs", "scripts")
 	if err != nil {
 		return nil, errNetworkUnavailable
 	}
@@ -429,6 +432,11 @@ func putHelper(r *os.Root) error {
 }
 
 func dropHelper(r *os.Root) error {
+	if beforeDropHelper != nil {
+		if err := beforeDropHelper(r); err != nil {
+			return err
+		}
+	}
 	body, exists, err := readHelper(r)
 	if err != nil {
 		return err
@@ -449,11 +457,9 @@ func dropHelper(r *os.Root) error {
 }
 
 func helperParents(r *os.Root) error {
-	for _, dir := range []string{"jffs", "jffs/scripts"} {
-		info, err := r.Lstat(dir)
-		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return errNetworkUnavailable
-		}
+	info, err := r.Lstat(".")
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errNetworkUnavailable
 	}
 	return nil
 }
@@ -527,7 +533,7 @@ func chmodHelper(r *os.Root) error {
 }
 
 func syncScripts(r *os.Root) error {
-	d, err := r.Open("jffs/scripts")
+	d, err := r.Open(".")
 	if err != nil {
 		return err
 	}
