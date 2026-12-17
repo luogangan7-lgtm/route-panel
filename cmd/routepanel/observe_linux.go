@@ -1,0 +1,300 @@
+//go:build routepanel_center && !routepanel_trial
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/standalone"
+	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/mihomo"
+	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
+)
+
+// centerAPI is the loopback controller seam. Tests substitute it; production
+// builds it from the private core config and never puts the secret on the view.
+type centerAPI interface {
+	Center(context.Context) domain.CenterStatus
+	CenterAct(context.Context, domain.CenterOp) domain.CenterResult
+}
+
+func (p *panel) attachEvents(v *panelView) {
+	p.eventMu.Lock()
+	defer p.eventMu.Unlock()
+	p.loadEvents()
+	if len(p.events) > 0 {
+		v.Events = append([]domain.CenterEvent(nil), p.events...)
+	}
+}
+
+func (p *panel) attachRuntime(v *panelView, r standalone.Reply) {
+	p.attachEvents(v)
+	if !v.Known {
+		return
+	}
+	if v.Code == "recovery" || v.Code == "exited" || !r.Running {
+		reason := "stopped"
+		if v.Code == "recovery" || v.Code == "exited" {
+			reason = "unavailable"
+		}
+		st := &domain.CenterStatus{State: domain.Unavailable, Reason: reason}
+		if r.Running {
+			st.PID = r.PID
+		}
+		v.Observe = st
+		return
+	}
+	st := domain.CenterStatus{State: domain.Unavailable, Reason: "unavailable", PID: r.PID}
+	if api := p.openCenter(r.Revision); api != nil {
+		parent := p.ctx
+		if parent == nil {
+			parent = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(parent, 500*time.Millisecond)
+		st = api.Center(ctx)
+		cancel()
+		st.PID = r.PID
+	}
+	v.Observe = &st
+}
+
+func (p *panel) openCenter(rev uint64) centerAPI {
+	if p.centerTest != nil {
+		return p.centerTest
+	}
+	stage := "even"
+	if rev%2 == 1 {
+		stage = "odd"
+	}
+	secret, ok := controllerSecret(filepath.Join(p.work(), stage, "config.yaml"))
+	if !ok {
+		p.centerLive = nil
+		return nil
+	}
+	sum := sha256.Sum256([]byte(secret))
+	if p.centerLive != nil && p.centerSum == sum {
+		return p.centerLive
+	}
+	client, err := mihomo.New(routerController, secret)
+	if err != nil {
+		return nil
+	}
+	p.centerLive = client
+	p.centerSum = sum
+	return client
+}
+
+func (p *panel) observeAct(c panelCommand) panelView {
+	op := domain.CenterOp{Kind: observeKind(c.Action), Group: c.ObserveGroup, Node: c.ObserveNode, Provider: c.ObserveProvider}
+	if !op.Valid() {
+		p.remember(c.Action, "rejected")
+		return p.view("rejected")
+	}
+	if op.Kind == "measure" {
+		_ = domain.NotMeasured()
+		return p.view("unavailable")
+	}
+	_ = p.view("idle")
+	if p.draft != nil || p.router != nil {
+		p.remember(c.Action, "conflict")
+		return p.view("conflict")
+	}
+	prev, err := p.inspect()
+	if err != nil || !prev.Running || prev.Revision != c.Revision {
+		p.remember(c.Action, "unavailable")
+		return p.view("unavailable")
+	}
+	api := p.openCenter(prev.Revision)
+	if api == nil {
+		p.remember(c.Action, "unavailable")
+		return p.view("unavailable")
+	}
+	parent := p.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 2500*time.Millisecond)
+	res := api.CenterAct(ctx, op)
+	cancel()
+	code := observeCode(op.Kind, res.Code)
+	p.remember(c.Action, code)
+	v := p.view(code)
+	v.DelayMS = res.DelayMS
+	return v
+}
+
+func observeKind(action string) string {
+	switch action {
+	case "observe_delay":
+		return "delay"
+	case "observe_refresh":
+		return "refresh"
+	case "observe_select":
+		return "select"
+	case "observe_auto":
+		return "auto"
+	case "observe_measure":
+		return "measure"
+	default:
+		return ""
+	}
+}
+
+func observeCode(kind, result string) string {
+	if result != "ok" {
+		if result == "" {
+			return "unavailable"
+		}
+		return result
+	}
+	switch kind {
+	case "delay":
+		return "delay_ok"
+	case "refresh":
+		return "refreshed"
+	case "select":
+		return "selected"
+	case "auto":
+		return "auto_ok"
+	default:
+		return "unavailable"
+	}
+}
+
+func (p *panel) remember(action, result string) {
+	code, ok := domain.EventCode(action, result)
+	if !ok || p.files.Home == "" {
+		return
+	}
+	p.eventMu.Lock()
+	defer p.eventMu.Unlock()
+	p.loadEvents()
+	p.events = append(p.events, domain.CenterEvent{At: time.Now().UnixMilli(), Code: code})
+	if len(p.events) > domain.EventLimit {
+		p.events = append([]domain.CenterEvent(nil), p.events[len(p.events)-domain.EventLimit:]...)
+	}
+	p.saveEvents()
+}
+
+func (p *panel) loadEvents() {
+	if p.eventsOn || p.files.Home == "" {
+		return
+	}
+	p.eventsOn = true
+	data, ok := readPrivateFile(filepath.Join(p.files.Home, "events"), 4096)
+	if !ok || bytes.Contains(data, []byte("://")) || bytes.Contains(data, []byte("@")) {
+		return
+	}
+	var ev []domain.CenterEvent
+	if json.Unmarshal(data, &ev) != nil || len(ev) == 0 || len(ev) > domain.EventLimit {
+		return
+	}
+	for _, e := range ev {
+		if e.At <= 0 || !domain.KnownEvent(e.Code) {
+			return
+		}
+	}
+	p.events = ev
+}
+
+func (p *panel) saveEvents() {
+	if p.files.Home == "" {
+		return
+	}
+	raw, err := json.Marshal(p.events)
+	if err != nil || len(raw) == 0 || len(raw) > 4096 || bytes.Contains(raw, []byte("://")) {
+		return
+	}
+	path := filepath.Join(p.files.Home, "events")
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return
+	}
+	tmp := path + ".tmp"
+	if info, err := os.Lstat(tmp); err == nil {
+		if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+			return
+		}
+		os.Remove(tmp)
+	}
+	fd, err := syscall.Open(tmp, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0600)
+	if err != nil {
+		return
+	}
+	f := os.NewFile(uintptr(fd), "events.tmp")
+	_, werr := f.Write(raw)
+	cerr := f.Close()
+	if werr != nil || cerr != nil || os.Chmod(tmp, 0600) != nil {
+		os.Remove(tmp)
+		return
+	}
+	if os.Rename(tmp, path) != nil {
+		os.Remove(tmp)
+	}
+}
+
+func controllerSecret(path string) (string, bool) {
+	if filepath.Base(path) != "config.yaml" {
+		return "", false
+	}
+	data, ok := readPrivateFile(path, 1<<20)
+	if !ok {
+		return "", false
+	}
+	defer func() {
+		for i := range data {
+			data[i] = 0
+		}
+	}()
+	const marker = `"external-controller":"127.0.0.1:28742"`
+	const key = `"secret":"`
+	if bytes.Count(data, []byte(marker)) != 1 || bytes.Count(data, []byte(key)) != 1 {
+		return "", false
+	}
+	rest := data[bytes.Index(data, []byte(key))+len(key):]
+	end := bytes.IndexByte(rest, '"')
+	if end != 64 || end+1 >= len(rest) || (rest[end+1] != ',' && rest[end+1] != '}') || !hex64(rest[:end]) {
+		return "", false
+	}
+	return string(rest[:end]), true
+}
+
+func hex64(b []byte) bool {
+	if len(b) != 64 {
+		return false
+	}
+	for _, c := range b {
+		if c < '0' || (c > '9' && c < 'a') || c > 'f' {
+			return false
+		}
+	}
+	return true
+}
+
+func readPrivateFile(path string, limit int64) ([]byte, bool) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, false
+	}
+	f := os.NewFile(uintptr(fd), filepath.Base(path))
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() <= 0 || info.Size() > limit {
+		return nil, false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid != uint32(os.Geteuid()) || st.Nlink != 1 {
+		return nil, false
+	}
+	data := make([]byte, info.Size())
+	if _, err := io.ReadFull(f, data); err != nil {
+		return nil, false
+	}
+	return data, true
+}

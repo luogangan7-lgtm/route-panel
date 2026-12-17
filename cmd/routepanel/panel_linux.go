@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/center"
@@ -20,20 +21,22 @@ import (
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/standalone"
 	"github.com/luogangan7-lgtm/route-panel/internal/subscriptions/adapters/provider"
 	"github.com/luogangan7-lgtm/route-panel/internal/subscriptions/application"
+	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
 
 type panelCommand struct {
-	Action       string
-	Operation    string
-	Link         string
-	AllowHTTP    bool
-	Gzip         bool
-	Digest       string
-	Data         []byte
-	Size, Offset int
-	Index        int
-	Confirm      string
-	Revision     uint64
+	Action                                     string
+	Operation                                  string
+	Link                                       string
+	AllowHTTP                                  bool
+	Gzip                                       bool
+	Digest                                     string
+	Data                                       []byte
+	Size, Offset                               int
+	Index                                      int
+	Confirm                                    string
+	Revision                                   uint64
+	ObserveGroup, ObserveNode, ObserveProvider string
 }
 
 type pendingView struct {
@@ -58,7 +61,10 @@ type panelView struct {
 	Local, HTTP           bool
 	Recovery              string
 	Preview               *pendingView
-	Router                *routerPublic `json:",omitempty"`
+	Router                *routerPublic        `json:",omitempty"`
+	Observe               *domain.CenterStatus `json:",omitempty"`
+	Events                []domain.CenterEvent `json:",omitempty"`
+	DelayMS               *int                 `json:",omitempty"`
 }
 
 type pendingFeed struct {
@@ -70,17 +76,23 @@ type pendingFeed struct {
 }
 
 type panel struct {
-	ctx       context.Context
-	files     center.Files
-	draft     *pendingFeed
-	router    *routerDraft
-	network   networkLifecycle
-	launchFn  func(bool, string) bool
-	restoring bool
-	engine    func(standalone.Request) (standalone.Reply, error)
-	problem   provider.FeedProblem
-	done      chan error
-	cancel    context.CancelFunc
+	ctx        context.Context
+	files      center.Files
+	draft      *pendingFeed
+	router     *routerDraft
+	network    networkLifecycle
+	launchFn   func(bool, string) bool
+	restoring  bool
+	engine     func(standalone.Request) (standalone.Reply, error)
+	problem    provider.FeedProblem
+	done       chan error
+	cancel     context.CancelFunc
+	centerTest centerAPI
+	centerLive centerAPI
+	centerSum  [32]byte
+	events     []domain.CenterEvent
+	eventsOn   bool
+	eventMu    sync.Mutex
 }
 
 func (p *panel) state() string { return filepath.Join(p.files.Home, "state") }
@@ -120,7 +132,9 @@ func (p *panel) inspect() (standalone.Reply, error) {
 func (p *panel) view(code string) panelView {
 	r, err := p.inspect()
 	if err != nil {
-		return panelView{Code: "unknown"}
+		v := panelView{Code: "unknown"}
+		p.attachEvents(&v)
+		return v
 	}
 	v := panelView{Code: code, Revision: r.Revision, Running: r.Running, Ready: p.done != nil, Known: true}
 	if r.Status == "readback_required" {
@@ -134,7 +148,9 @@ func (p *panel) view(code string) panelView {
 		s, err := p.files.Source(r.LastChange)
 		if err != nil {
 			if _, rerr := p.files.Router(r.LastChange); rerr != nil {
-				return panelView{Code: "unknown", Running: r.Running, Ready: p.done != nil}
+				v := panelView{Code: "unknown", Running: r.Running, Ready: p.done != nil}
+				p.attachEvents(&v)
+				return v
 			}
 		} else {
 			v.Protocol, v.Count, v.Selected = s.Protocol, s.Count, s.Selected
@@ -152,6 +168,7 @@ func (p *panel) view(code string) panelView {
 		}
 	}
 	p.decorate(&v, r.LastChange)
+	p.attachRuntime(&v, r)
 	return v
 }
 
@@ -338,7 +355,8 @@ func (p *panel) choose(d *pendingFeed, index int) string {
 	return "preview"
 }
 
-func (p *panel) execute(c panelCommand) string {
+func (p *panel) execute(c panelCommand) (code string) {
+	defer func() { p.remember(c.Action, code) }()
 	if c.Action == "stop" || c.Action == "router_stop" {
 		if p.done != nil {
 			current, err := p.inspect()

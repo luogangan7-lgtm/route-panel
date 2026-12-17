@@ -215,6 +215,13 @@ func (s *service) request(raw []byte) ([]byte, bool) {
 	if d.Decode(&cmd) != nil || d.Decode(new(any)) != io.EOF {
 		return nil, false
 	}
+	switch cmd.Action {
+	case "observe_delay", "observe_refresh", "observe_select", "observe_auto", "observe_measure":
+	default:
+		if cmd.ObserveGroup != "" || cmd.ObserveNode != "" || cmd.ObserveProvider != "" {
+			return nil, false
+		}
+	}
 	part := cmd.Action == "import" || cmd.Action == "router_preview" || cmd.Action == "preview" && cmd.Data != nil
 	if cmd.Gzip && cmd.Action != "import" && cmd.Action != "router_preview" || cmd.AllowHTTP && cmd.Action != "preview" && cmd.Action != "refresh" && cmd.Action != "router_preview" {
 		return nil, false
@@ -264,6 +271,14 @@ func (s *service) request(raw []byte) ([]byte, bool) {
 		} else if s.op != cmd.Operation {
 			return viewBytes(panelView{Code: "busy"}), false
 		}
+	case "observe_delay", "observe_refresh", "observe_select", "observe_auto", "observe_measure":
+		if s.job != nil {
+			return viewBytes(panelView{Code: "busy"}), false
+		}
+		if cmd.Operation != "" || cmd.Link != "" || cmd.Confirm != "" || cmd.Index != 0 {
+			return nil, false
+		}
+		return viewBytes(s.p.observeAct(cmd)), false
 	default:
 		return nil, false
 	}

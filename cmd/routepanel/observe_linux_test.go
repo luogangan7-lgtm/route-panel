@@ -1,0 +1,215 @@
+//go:build routepanel_center && !routepanel_trial
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/center"
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/standalone"
+	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
+)
+
+type fakeCenter struct {
+	status domain.CenterStatus
+	result domain.CenterResult
+	acts   []domain.CenterOp
+	reads  int
+}
+
+func (f *fakeCenter) Center(context.Context) domain.CenterStatus {
+	f.reads++
+	return f.status
+}
+
+func (f *fakeCenter) CenterAct(_ context.Context, op domain.CenterOp) domain.CenterResult {
+	f.acts = append(f.acts, op)
+	return f.result
+}
+
+func TestPanelObserve(t *testing.T) {
+	home := t.TempDir()
+	run := t.TempDir()
+	if os.Chmod(home, 0700) != nil || os.Chmod(run, 0700) != nil {
+		t.Fatal("private dirs")
+	}
+	fake := &fakeCenter{status: domain.CenterStatus{State: domain.Observed, Version: "v1.19.35", Mode: &domain.CenterField{State: domain.Observed, Value: "rule"}}}
+	delay := 15
+	fake.result = domain.CenterResult{Code: "ok", DelayMS: &delay}
+	p := &panel{
+		ctx: context.Background(), files: center.Files{Home: home, Run: run}, centerTest: fake,
+		engine: func(r standalone.Request) (standalone.Reply, error) {
+			if r.Action != "status" {
+				t.Fatalf("observe called the engine: %s", r.Action)
+			}
+			return standalone.Reply{Status: "ok", Running: true, Revision: 0, PID: 77}, nil
+		},
+		draft: &pendingFeed{preview: pendingView{Confirm: "keep", Expires: time.Now().Add(time.Minute).UnixMilli()}},
+	}
+	s := service{p: p, code: "applied"}
+	if out, _ := s.request([]byte(`{"Action":"status","ObserveNode":"home:0"}`)); len(out) != 0 {
+		t.Fatal("status accepted an observe field")
+	}
+	if out, _ := s.request([]byte(`{"Action":"observe_delay","ObserveNode":"home:0","Link":"https://secret.invalid/hidden"}`)); len(out) != 0 || len(fake.acts) != 0 {
+		t.Fatal("link accepted", out)
+	}
+	raw, _ := s.request([]byte(`{"Action":"observe_select","ObserveGroup":"ENTRY","ObserveNode":"https://secret.invalid/node"}`))
+	if strings.Contains(string(raw), "secret.invalid") || strings.Contains(string(raw), "https://") || len(fake.acts) != 0 || p.draft == nil {
+		t.Fatal("rejected select leaked or cleared the preview", string(raw))
+	}
+	var rejected panelView
+	if json.Unmarshal(raw, &rejected) != nil || rejected.Code != "rejected" || rejected.Preview == nil || rejected.Preview.Confirm != "keep" {
+		t.Fatal("preview disturbed", string(raw))
+	}
+	if s.code != "applied" {
+		t.Fatal("observe entered the confirm state", s.code)
+	}
+	measure, _ := s.request([]byte(`{"Action":"observe_measure"}`))
+	if strings.Contains(string(measure), "secret.invalid") || len(fake.acts) != 0 || p.draft == nil {
+		t.Fatal("measure dialed or cleared state", string(measure))
+	}
+	var idle panelView
+	if json.Unmarshal(measure, &idle) != nil || idle.Code != "unavailable" {
+		t.Fatal("measure", string(measure))
+	}
+	p.draft = nil
+	selected, _ := s.request([]byte(`{"Action":"observe_select","ObserveGroup":"ENTRY","ObserveNode":"home:0","Revision":0}`))
+	if s.code != "applied" || len(fake.acts) != 1 || fake.acts[0].Kind != "select" || fake.acts[0].Node != "home:0" {
+		t.Fatalf("act %#v code %s", fake.acts, s.code)
+	}
+	var view panelView
+	if json.Unmarshal(selected, &view) != nil || view.Code != "selected" || view.DelayMS == nil || *view.DelayMS != 15 || view.Observe == nil || view.Observe.PID != 77 || view.Observe.Version != "v1.19.35" {
+		t.Fatalf("selected view %s", selected)
+	}
+	assertNoSecret(t, string(selected))
+	status, _ := s.request([]byte(`{"Action":"status"}`))
+	var again panelView
+	if json.Unmarshal(status, &again) != nil || again.Code != "applied" || again.Observe == nil || again.Observe.PID != 77 || again.DelayMS != nil {
+		t.Fatal("status changed confirm code or kept the action delay", string(status))
+	}
+	if len(again.Events) == 0 || again.Events[len(again.Events)-1].Code != "select" {
+		t.Fatalf("events %#v", again.Events)
+	}
+	next := &panel{ctx: context.Background(), files: p.files, engine: p.engine}
+	reloaded := next.view("idle")
+	if len(reloaded.Events) != len(again.Events) {
+		t.Fatalf("events did not persist: %#v", reloaded.Events)
+	}
+	for i := 0; i < domain.EventLimit+5; i++ {
+		next.remember("stop", "unknown")
+	}
+	if len(next.events) != domain.EventLimit {
+		t.Fatal("ring", len(next.events))
+	}
+	body, err := os.ReadFile(filepath.Join(home, "events"))
+	if err != nil || strings.Contains(string(body), "secret") || strings.Contains(string(body), "://") {
+		t.Fatal("event file", err)
+	}
+	info, err := os.Stat(filepath.Join(home, "events"))
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("event mode", info.Mode())
+	}
+}
+
+func TestPanelControllerSecret(t *testing.T) {
+	secret := strings.Repeat("ab", 32)
+	sentinel := "https://secret.invalid/hidden?token=TOPSECRET"
+	dir := t.TempDir()
+	if os.Chmod(dir, 0700) != nil {
+		t.Fatal("dir")
+	}
+	path := filepath.Join(dir, "config.yaml")
+	writeSecret := func(body string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), mode); err != nil || os.Chmod(path, mode) != nil {
+			t.Fatal(err)
+		}
+	}
+	good := `{"external-controller":"127.0.0.1:28742","secret":"` + secret + `","url":"` + sentinel + `"}`
+	writeSecret(good, 0600)
+	got, ok := controllerSecret(path)
+	if !ok || got != secret {
+		t.Fatal("secret not read")
+	}
+	writeSecret(`{"external-controller":"192.0.2.1:28742","secret":"`+secret+`","url":"`+sentinel+`"}`, 0600)
+	if _, ok := controllerSecret(path); ok {
+		t.Fatal("accepted a non-loopback controller")
+	}
+	writeSecret(good, 0644)
+	if _, ok := controllerSecret(path); ok {
+		t.Fatal("accepted a shared config")
+	}
+	writeSecret(good, 0600)
+	other := t.TempDir()
+	link := filepath.Join(other, "config.yaml")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := controllerSecret(link); ok {
+		t.Fatal("followed a symlink")
+	}
+	dup := `{"secret":"` + secret + `","secret":"` + secret + `","external-controller":"127.0.0.1:28742"}`
+	writeSecret(dup, 0600)
+	if _, ok := controllerSecret(path); ok {
+		t.Fatal("accepted two secrets")
+	}
+	home := t.TempDir()
+	run := t.TempDir()
+	if os.Chmod(home, 0700) != nil || os.Chmod(run, 0700) != nil || os.MkdirAll(filepath.Join(run, "engine", "even"), 0700) != nil {
+		t.Fatal("layout")
+	}
+	cfg := filepath.Join(run, "engine", "even", "config.yaml")
+	if err := os.WriteFile(cfg, []byte(`{"external-controller":"10.1.2.3:28742","secret":"`+secret+`","url":"`+sentinel+`"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := &panel{
+		ctx: context.Background(), files: center.Files{Home: home, Run: run},
+		engine: func(standalone.Request) (standalone.Reply, error) {
+			return standalone.Reply{Status: "ok", Running: true, PID: 9}, nil
+		},
+	}
+	view, _ := json.Marshal(p.view("idle"))
+	if strings.Contains(string(view), secret) || strings.Contains(string(view), sentinel) || strings.Contains(string(view), "10.1.2.3") {
+		t.Fatal("view leaked controller material", string(view))
+	}
+	var parsed panelView
+	if json.Unmarshal(view, &parsed) != nil || parsed.Observe == nil || parsed.Observe.State != domain.Unavailable || parsed.Observe.PID != 9 || parsed.Running != true {
+		t.Fatal("unavailable controller changed the running state", string(view))
+	}
+}
+
+func TestPanelEventFileDropsSecrets(t *testing.T) {
+	home := t.TempDir()
+	if os.Chmod(home, 0700) != nil {
+		t.Fatal("home")
+	}
+	raw := []byte(`[{"At":1,"Code":"start"},{"At":2,"Code":"https://secret.invalid/a"}]`)
+	if err := os.WriteFile(filepath.Join(home, "events"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := &panel{ctx: context.Background(), files: center.Files{Home: home, Run: t.TempDir()}}
+	p.attachEvents(&panelView{})
+	if len(p.events) != 0 {
+		t.Fatal("kept a poisoned ring")
+	}
+	p.remember("start", "started")
+	body, err := os.ReadFile(filepath.Join(home, "events"))
+	if err != nil || strings.Contains(string(body), "secret.invalid") || !strings.Contains(string(body), `"Code":"start"`) {
+		t.Fatal("rewritten ring", string(body), err)
+	}
+}
+
+func assertNoSecret(t *testing.T, text string) {
+	t.Helper()
+	for _, needle := range []string{"secret.invalid", "TOPSECRET", "://", "10.1.2.3"} {
+		if strings.Contains(text, needle) {
+			t.Fatalf("leaked %s in %s", needle, text)
+		}
+	}
+}

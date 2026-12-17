@@ -188,8 +188,42 @@ LAN 接口、地址和掩码来自 NVRAM，测试可以注入。地址必须是 
 | `router_rollback` / `rollback` | 预览上一份已确认配置。回到路由器文档时重新 `Apply`；回到版本 1 时只 `Cleanup` |
 | `router_start` / `start` | 拉起已保存的一代。若该代是路由器文档，启动后再套网络规则 |
 | `router_stop` / `stop` | 停止内核。该代曾经 `Apply` 成功时再 `Cleanup` |
-| `status` | 原视图；符合条件时带 `Router`。页面据此显示模式、来源、池、规则、DNS、监听、版本、boot 和 applied，并保留本机回环与回退入口 |
+| `status` | 原视图；符合条件时带 `Router`。内核在运行且能读到本机控制器时另带 `Observe`，有记录时带 `Events`。页面据此显示模式、来源、池、规则、DNS、监听、版本、boot 和 applied，并保留本机回环与回退入口 |
 
 确认顺序是：编译通过，内核预览，用户确认，私有保存，内核切换成功，然后 `Cleanup` + `Apply`。网络、开机、拉起或 `Cleanup` 失败时直接停止本次内核并再 `Cleanup`，不经过 `stop` 的版本号和运行中检查，也不把流量改成直连。若这次切换已经离开上一份已确认的路由器配置或版本 1 来源，会先尝试恢复那一份并重新套上它的网络；恢复成功也不把本次操作报成 `applied` 或 `started`。没有网络适配器时不恢复，只停内核。固定分类还有 `router_rejected`、`router_source`、`router_node`、`router_pool`、`router_group`、`router_provider`、`router_rule`、`router_fallback`、`router_dns`、`router_listen`、`http_denied`、`network_unavailable` 和 `network_failed`。过期、冲突、未改变、保存失败和内核失败仍用原来的 `expired`、`conflict`、`unchanged`、`save_failed` 和 `engine_failed`。
 
 `networkLifecycle` 只有 `Apply`、`Cleanup` 和 `SetBoot`。`Apply` 收到的计划有版本号、确认号、固定混合/控制器端口、`allowLan`、绑定地址、redir、tproxy、tun、DNS 开关，以及 DNS 监听主机和端口。空接口的三个方法都返回 `network_unavailable`。`boot` 省略或为 false 时不调用 `SetBoot`。
+
+## 运行观测
+
+软件中心状态在原字段之外增加只读观测，供运行页使用。控制器只连接 `127.0.0.1:28742`。密钥只从当前一代私有 `config.yaml` 读取，条件是文件为 0600 普通文件、属主是本进程用户、且配置里的 `external-controller` 正好是这个回环地址。密钥不进入视图、错误或日志。读不到、超时、超限或控制器拒绝时，`Observe.State` 为 `unavailable` 或分项为 `unknown`，不把缺失补成 0，也不改 `Code`、`Revision`、`Running` 和已有的确认草稿。
+
+`status` 在内核运行时附带 `Observe`，有事件时附带 `Events`。两次状态读取间隔短于 2 秒时复用上一帧，避免慢控制器堵住状态；单次采集预算 400 毫秒。已经有一次采集在进行时，后到的状态直接返回上一帧或 `busy`。响应里没有控制器正文、请求头、订阅地址、节点原名或密钥。
+
+| 字段 | 含义 |
+| --- | --- |
+| `Version` | 只在确认是 Mihomo v1.19.35 时出现 |
+| `PID` | 管理器报告的内核进程号；控制器读不到时仍可出现 |
+| `Mode` | `rule`、`global` 或 `direct` |
+| `Traffic` | 上下行字节每秒。0 是读到的值，缺读数则该项不是 `observed` |
+| `Connections.Total` | 活跃连接条数，不含目标地址。列表为 JSON `null` 或空数组时是 0；缺字段不是 0 |
+| `Providers` | 来源 ID（`src:<id>` 取 `<id>`，否则 `p0` 起的序号）、类型、`ready` / `empty` / `missing`、节点数、更新时间 |
+| `Health` | 节点标签 `<来源>:<序号>`、最近一次延迟毫秒和检查时间。没有记录就省略延迟，不当成 0 |
+| `Groups` | 已声明的组 ID、类型、成员数、当前选择的安全标签。隐藏的 `pool:` / `ref:` 组不出现 |
+| `Exit` | 优先取当前选择已经落到节点的组；否则是组、`DIRECT` 或 `REJECT` |
+
+节点原名、延迟探测地址和提供方里的网址只留在采集进程里，用来把页面上的安全标签对回控制器。名字含空格、控制字符、`/`、`?`、`#` 或 `..` 的目标可以出现为序号，但不能被下面的动作选中。
+
+动作不进入原来的单任务队列，不改 `Operation`，也不清除未过期的预览。有未过期预览时，除测速占位外都返回 `conflict`。参数只接受上表里的安全标签；多出来的网址、命令或未知字段整次拒绝。
+
+| 动作 | 参数 | 结果 |
+| --- | --- | --- |
+| `observe_delay` | `ObserveNode` 或 `ObserveProvider` 二选一 | 节点探测返回 `delay_ok` 和 `DelayMS`。探测地址固定为 `https://www.gstatic.com/generate_204`，超时 1500 毫秒，只发给本机控制器，响应里不回显。来源探测是对该来源做健康检查 |
+| `observe_refresh` | `ObserveProvider` | 只接受 HTTP 来源，成功为 `refreshed` |
+| `observe_select` | `ObserveGroup` 与 `ObserveNode` | 只对 `Selector`，目标必须是该组当前成员里的安全标签、`DIRECT` 或 `REJECT`。成功为 `selected` |
+| `observe_auto` | `ObserveGroup` | 该选择组恰好有一个自动优选成员时，把当前选择设回那个成员。成功为 `auto_ok` |
+| `observe_measure` | 无 | 固定 `unavailable`。本卡不打开测速连接 |
+
+带宽测速留给后续页面：目标必须固定或严格白名单，限时、限字节、可取消，并且不测量时不影响转发。本卡不报告速率，也不访问外网。延迟和下载速率是两件事。
+
+`Events` 最多 32 条，保存在私有目录的 `events`（0600）。每条只有时间和固定码：`start`、`stop`、`preview`、`apply`、`rollback`、`cancel`、`network`、`fail`、`delay`、`refresh`、`select`、`auto`。启动、停止、预览、确认后的切换、回退、网络失败和观测动作记入这里。文件里一旦出现网址或未登记的码，整份丢弃。原始错误、节点名和密钥不写进环。

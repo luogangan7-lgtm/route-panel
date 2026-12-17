@@ -1,0 +1,847 @@
+package mihomo
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
+)
+
+// centerMemo is keyed by client and referenced only from Center. The standalone
+// link drops it, so the cold-upgrade budget does not pay for this view.
+type centerMemo struct {
+	mu   sync.Mutex
+	busy bool
+	seen time.Time
+	last domain.CenterStatus
+	now  func() time.Time
+	hold time.Duration
+}
+
+var centerMemos sync.Map
+
+func memo(c *Client) *centerMemo {
+	if v, ok := centerMemos.Load(c); ok {
+		return v.(*centerMemo)
+	}
+	m := &centerMemo{}
+	actual, loaded := centerMemos.LoadOrStore(c, m)
+	if !loaded {
+		runtime.SetFinalizer(c, func(c *Client) { centerMemos.Delete(c) })
+	}
+	return actual.(*centerMemo)
+}
+
+const centerProbe = "https://www.gstatic.com/generate_204"
+
+type providerRef struct{ name, vehicle string }
+type groupRef struct {
+	name, kind, auto string
+	members          map[string]string
+}
+type centerBind struct {
+	providers map[string]providerRef
+	nodes     map[string]string
+	groups    map[string]groupRef
+}
+
+type rawNode struct {
+	name    string
+	delay   *int
+	checked int64
+}
+type rawProvider struct {
+	name, vehicle string
+	updated       int64
+	listed        bool
+	nodes         []rawNode
+}
+type rawGroup struct {
+	name, kind, now string
+	all             []string
+}
+
+func (m *centerMemo) clock() time.Time {
+	if m.now != nil {
+		return m.now()
+	}
+	return time.Now()
+}
+
+func (m *centerMemo) fresh() bool {
+	if m.last.State == "" || m.seen.IsZero() {
+		return false
+	}
+	ttl := m.hold
+	if ttl <= 0 {
+		ttl = 2 * time.Second
+	}
+	now := m.clock()
+	return !now.Before(m.seen) && now.Sub(m.seen) < ttl
+}
+
+// Center reads a short, cached view. A read already in flight returns the previous view or busy.
+func (c *Client) Center(ctx context.Context) domain.CenterStatus {
+	m := memo(c)
+	m.mu.Lock()
+	if !m.busy && m.fresh() {
+		v := m.last
+		m.mu.Unlock()
+		return v
+	}
+	if m.busy {
+		v := m.last
+		m.mu.Unlock()
+		if v.State == "" {
+			return domain.CenterStatus{State: domain.Unavailable, Reason: "busy"}
+		}
+		return v
+	}
+	m.busy = true
+	m.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	view, _ := c.readCenter(ctx)
+	m.mu.Lock()
+	m.busy = false
+	m.last = view
+	m.seen = m.clock()
+	m.mu.Unlock()
+	return view
+}
+
+// CenterAct runs one whitelisted change against the loopback controller.
+// measure does not open a connection. The fixed probe URL is never returned.
+func (c *Client) CenterAct(ctx context.Context, op domain.CenterOp) domain.CenterResult {
+	if !op.Valid() {
+		return domain.CenterResult{Code: "rejected"}
+	}
+	if op.Kind == "measure" {
+		_ = domain.NotMeasured()
+		return domain.CenterResult{Code: "unavailable", Reason: "not_measured"}
+	}
+	m := memo(c)
+	m.mu.Lock()
+	if m.busy {
+		m.mu.Unlock()
+		return domain.CenterResult{Code: "unavailable", Reason: "busy"}
+	}
+	m.busy = true
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.busy = false
+		m.seen = time.Time{}
+		m.mu.Unlock()
+	}()
+	readCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	view, bind := c.readCenter(readCtx)
+	cancel()
+	m.mu.Lock()
+	m.last = view
+	m.mu.Unlock()
+	if view.State != domain.Observed {
+		reason := view.Reason
+		if reason == "" {
+			reason = "unavailable"
+		}
+		return domain.CenterResult{Code: "unavailable", Reason: reason}
+	}
+	actCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	return c.perform(actCtx, op, bind)
+}
+
+func (c *Client) readCenter(ctx context.Context) (domain.CenterStatus, centerBind) {
+	session, why := c.connect(ctx)
+	if why != "" {
+		return domain.CenterStatus{State: domain.Unavailable, Reason: why}, centerBind{}
+	}
+	out := domain.CenterStatus{State: domain.Observed, Version: "v1.19.35", AtMS: memo(c).clock().UnixMilli()}
+	out.Mode = readMode(session)
+	providers, pWhy := readProviders(session)
+	groups, gWhy := readGroups(session)
+	out.Traffic = centerTraffic(session.traffic())
+	session.close()
+	var bind centerBind
+	out.Providers, out.Groups, out.Exit, bind = finishCenter(providers, groups, pWhy, gWhy)
+	if out.Exit == nil {
+		out.Exit = &domain.CenterExit{State: domain.Unknown}
+	}
+	lane, why := c.connect(ctx)
+	if why != "" {
+		out.Connections = &domain.CenterConnections{State: fieldState(why), Reason: why}
+		return out, bind
+	}
+	out.Connections = readConnections(lane)
+	lane.close()
+	return out, bind
+}
+
+func finishCenter(providers []rawProvider, groups []rawGroup, pWhy, gWhy string) (*domain.CenterProviders, *domain.CenterGroups, *domain.CenterExit, centerBind) {
+	if pWhy == "" && gWhy == "" {
+		return projectCenter(providers, groups)
+	}
+	bind := centerBind{providers: map[string]providerRef{}, nodes: map[string]string{}, groups: map[string]groupRef{}}
+	var prov *domain.CenterProviders
+	var grp *domain.CenterGroups
+	var exit *domain.CenterExit
+	if pWhy != "" {
+		prov = &domain.CenterProviders{State: fieldState(pWhy), Reason: pWhy}
+	} else {
+		prov, _, _, bind = projectCenter(providers, nil)
+	}
+	if gWhy != "" {
+		grp = &domain.CenterGroups{State: fieldState(gWhy), Reason: gWhy}
+		exit = &domain.CenterExit{State: domain.Unknown}
+	} else {
+		var gbind centerBind
+		_, grp, exit, gbind = projectCenter(nil, groups)
+		bind.groups = gbind.groups
+	}
+	return prov, grp, exit, bind
+}
+
+func fieldState(why string) domain.State {
+	switch why {
+	case "invalid", "unsupported", "not_observed", "unresolved", "ambiguous":
+		return domain.Unknown
+	default:
+		return domain.Unavailable
+	}
+}
+
+func readMode(x *exchange) *domain.CenterField {
+	var config struct{ Mode string }
+	if why := x.get("/configs", true, 64<<10, &config); why != "" {
+		return &domain.CenterField{State: fieldState(why), Reason: why}
+	}
+	switch config.Mode {
+	case "rule", "global", "direct":
+		return &domain.CenterField{State: domain.Observed, Value: config.Mode}
+	default:
+		return &domain.CenterField{State: domain.Unknown, Reason: "unsupported"}
+	}
+}
+
+func centerTraffic(r domain.Reading[domain.Traffic]) *domain.CenterTraffic {
+	if r.State != domain.Observed || r.Value == nil {
+		state := r.State
+		if state == "" {
+			state = domain.Unavailable
+		}
+		return &domain.CenterTraffic{State: state, Reason: r.Reason}
+	}
+	return &domain.CenterTraffic{State: domain.Observed, UploadBPS: r.Value.UploadBPS, DownloadBPS: r.Value.DownloadBPS}
+}
+
+type centerNodeWire struct {
+	Name    string
+	History []struct {
+		Time  time.Time
+		Delay int
+	}
+}
+type centerProviderWire struct {
+	Name, Type, VehicleType string
+	UpdatedAt               time.Time `json:"updatedAt"`
+	Proxies                 []centerNodeWire
+}
+
+func readProviders(x *exchange) ([]rawProvider, string) {
+	if x.clipped {
+		return nil, "disconnected"
+	}
+	var body struct {
+		Providers map[string]centerProviderWire
+	}
+	if why := x.get("/providers/proxies", true, 512<<10, &body); why != "" {
+		return nil, why
+	}
+	if body.Providers == nil {
+		return nil, "invalid"
+	}
+	if len(body.Providers) > 64 {
+		return nil, "too_large"
+	}
+	out := make([]rawProvider, 0, len(body.Providers))
+	for name, p := range body.Providers {
+		if name == "" || p.Type != "Proxy" || p.VehicleType != "Compatible" && p.Name != name {
+			return nil, "invalid"
+		}
+		switch p.VehicleType {
+		case "HTTP", "File", "Inline", "Compatible":
+		default:
+			return nil, "unsupported"
+		}
+		item := rawProvider{name: name, vehicle: p.VehicleType, listed: p.Proxies != nil}
+		if !p.UpdatedAt.IsZero() && p.UpdatedAt.UnixMilli() > 0 {
+			item.updated = p.UpdatedAt.UnixMilli()
+		}
+		if p.Proxies != nil {
+			if len(p.Proxies) > 256 {
+				return nil, "too_large"
+			}
+			for _, n := range p.Proxies {
+				node := rawNode{name: n.Name}
+				if len(n.History) > 0 {
+					last := n.History[len(n.History)-1]
+					if last.Delay >= 0 && last.Delay <= 60000 {
+						d := last.Delay
+						node.delay = &d
+					}
+					if !last.Time.IsZero() && last.Time.UnixMilli() > 0 {
+						node.checked = last.Time.UnixMilli()
+					}
+				}
+				item.nodes = append(item.nodes, node)
+			}
+		}
+		out = append(out, item)
+	}
+	return out, ""
+}
+
+type centerGroupWire struct {
+	Name, Type, Now string
+	All             []string
+}
+
+func readGroups(x *exchange) ([]rawGroup, string) {
+	if x.clipped {
+		return nil, "disconnected"
+	}
+	var body struct {
+		Proxies []centerGroupWire
+	}
+	if why := x.get("/group", true, 256<<10, &body); why != "" {
+		return nil, why
+	}
+	if body.Proxies == nil {
+		return nil, "invalid"
+	}
+	if len(body.Proxies) > 64 {
+		return nil, "too_large"
+	}
+	out := make([]rawGroup, 0, len(body.Proxies))
+	seen := map[string]bool{}
+	for _, g := range body.Proxies {
+		if g.Name == "" || seen[g.Name] || g.All == nil || len(g.All) > 64 || slices.Contains(g.All, "") {
+			return nil, "invalid"
+		}
+		switch g.Type {
+		case "Selector", "URLTest", "Fallback", "LoadBalance":
+		default:
+			return nil, "unsupported"
+		}
+		seen[g.Name] = true
+		out = append(out, rawGroup{name: g.Name, kind: g.Type, now: g.Now, all: append([]string(nil), g.All...)})
+	}
+	return out, ""
+}
+
+func readConnections(x *exchange) *domain.CenterConnections {
+	if x.clipped {
+		return &domain.CenterConnections{State: domain.Unavailable, Reason: "disconnected"}
+	}
+	var body struct {
+		Connections json.RawMessage
+	}
+	if why := x.get("/connections", true, 1<<20, &body); why != "" {
+		return &domain.CenterConnections{State: fieldState(why), Reason: why}
+	}
+	n, why := countConnections(body.Connections)
+	if why != "" {
+		return &domain.CenterConnections{State: fieldState(why), Reason: why}
+	}
+	return &domain.CenterConnections{State: domain.Observed, Total: &n}
+}
+
+func countConnections(raw json.RawMessage) (int, string) {
+	if len(raw) == 0 {
+		return 0, "invalid"
+	}
+	if bytes.Equal(raw, []byte("null")) {
+		return 0, ""
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('[') {
+		return 0, "invalid"
+	}
+	n := 0
+	for dec.More() {
+		var skip json.RawMessage
+		if dec.Decode(&skip) != nil {
+			return 0, "invalid"
+		}
+		n++
+		if n > 4096 {
+			return 0, "too_large"
+		}
+	}
+	tok, err = dec.Token()
+	if err != nil || tok != json.Delim(']') {
+		return 0, "invalid"
+	}
+	return n, ""
+}
+
+func safeID(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i, r := range s {
+		switch {
+		case r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+		case i > 0 && (r == '_' || r == '.' || r == '-'):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func storeName(name string) bool {
+	if name == "" || name == "DIRECT" || name == "REJECT" || name == "GLOBAL" || name == "." || name == ".." || len(name) > 256 || strings.Contains(name, "..") {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' || r == '?' || r == '#' || r == ' ' {
+			return false
+		}
+	}
+	return true
+}
+
+func pathSegment(name string) (string, bool) {
+	if !storeName(name) {
+		return "", false
+	}
+	return url.PathEscape(name), true
+}
+
+func projectCenter(providers []rawProvider, groups []rawGroup) (*domain.CenterProviders, *domain.CenterGroups, *domain.CenterExit, centerBind) {
+	bind := centerBind{providers: map[string]providerRef{}, nodes: map[string]string{}, groups: map[string]groupRef{}}
+	labels := map[string]string{}
+	used := map[string]bool{}
+	var unmatched []string
+	if len(providers) > 64 {
+		return &domain.CenterProviders{State: domain.Unavailable, Reason: "too_large"}, nil, nil, bind
+	}
+	for _, p := range providers {
+		if rest, ok := strings.CutPrefix(p.name, "src:"); ok && safeID(rest) && !used[rest] {
+			labels[p.name] = rest
+			used[rest] = true
+			continue
+		}
+		unmatched = append(unmatched, p.name)
+	}
+	slices.Sort(unmatched)
+	n := 0
+	for _, name := range unmatched {
+		for n <= 63 && used["p"+strconv.Itoa(n)] {
+			n++
+		}
+		if n > 63 || name == "" {
+			return &domain.CenterProviders{State: domain.Unavailable, Reason: "too_large"}, nil, nil, centerBind{}
+		}
+		id := "p" + strconv.Itoa(n)
+		labels[name] = id
+		used[id] = true
+		n++
+	}
+	items := make([]domain.CenterProvider, 0, len(providers))
+	nodeNames := map[string]struct{ label string }{}
+	nodeDup := map[string]bool{}
+	for _, p := range providers {
+		id := labels[p.name]
+		ref := providerRef{name: p.name, vehicle: p.vehicle}
+		if storeName(p.name) {
+			bind.providers[id] = ref
+		}
+		item := domain.CenterProvider{ID: id, Status: "missing"}
+		switch p.vehicle {
+		case "HTTP", "File", "Inline", "Compatible":
+			item.Vehicle = p.vehicle
+		}
+		if p.updated > 0 {
+			item.UpdatedMS = p.updated
+		}
+		if !p.listed {
+			items = append(items, item)
+			continue
+		}
+		var health []domain.CenterHealth
+		for i, node := range p.nodes {
+			if !storeName(node.name) {
+				continue
+			}
+			label := id + ":" + strconv.Itoa(i)
+			if _, ok := nodeNames[node.name]; ok {
+				nodeDup[node.name] = true
+			} else {
+				nodeNames[node.name] = struct{ label string }{label}
+			}
+			bind.nodes[label] = node.name
+			h := domain.CenterHealth{ID: label, DelayMS: node.delay}
+			if node.checked > 0 {
+				h.CheckedMS = node.checked
+			}
+			health = append(health, h)
+		}
+		count := len(health)
+		item.Nodes = &count
+		if count == 0 {
+			item.Status = "empty"
+		} else {
+			item.Status = "ready"
+			item.Health = health
+		}
+		items = append(items, item)
+	}
+	slices.SortFunc(items, func(a, b domain.CenterProvider) int { return cmp.Compare(a.ID, b.ID) })
+	prov := &domain.CenterProviders{State: domain.Observed, Items: items}
+
+	groupLabels := map[string]string{}
+	var public []rawGroup
+	for _, g := range groups {
+		if !safeID(g.name) {
+			continue
+		}
+		groupLabels[g.name] = g.name
+		public = append(public, g)
+	}
+	gitems := make([]domain.CenterGroup, 0, len(public))
+	for _, g := range public {
+		members := map[string]string{}
+		var autos []string
+		for _, member := range g.all {
+			switch member {
+			case "DIRECT", "REJECT":
+				if _, ok := members[member]; ok {
+					delete(members, member)
+					continue
+				}
+				members[member] = member
+			default:
+				if other, ok := groupLabels[member]; ok && other != "" {
+					if prev, exists := members[other]; exists && prev != member {
+						delete(members, other)
+					} else if !exists {
+						members[other] = member
+					}
+					for _, candidate := range groups {
+						if candidate.name == member && candidate.kind == "URLTest" {
+							autos = append(autos, member)
+						}
+					}
+					continue
+				}
+				if nodeDup[member] {
+					continue
+				}
+				if found, ok := nodeNames[member]; ok {
+					if prev, exists := members[found.label]; exists && prev != member {
+						delete(members, found.label)
+						continue
+					}
+					members[found.label] = member
+				}
+			}
+		}
+		auto := ""
+		if len(autos) == 1 {
+			auto = autos[0]
+		}
+		if storeName(g.name) {
+			bind.groups[g.name] = groupRef{name: g.name, kind: g.kind, auto: auto, members: members}
+		}
+		now, nowState, _ := resolveNow(g.now, g.name, groupLabels, nodeNames, nodeDup)
+		gitems = append(gitems, domain.CenterGroup{ID: g.name, Kind: g.kind, Members: len(g.all), Now: now, NowState: nowState})
+	}
+	slices.SortFunc(gitems, func(a, b domain.CenterGroup) int { return cmp.Compare(a.ID, b.ID) })
+	grp := &domain.CenterGroups{State: domain.Observed, Items: gitems}
+	exit := chooseExit(gitems)
+	return prov, grp, exit, bind
+}
+
+func resolveNow(now, self string, groups map[string]string, nodes map[string]struct{ label string }, dup map[string]bool) (string, domain.State, string) {
+	if now == "" || now == self {
+		return "", domain.Unknown, ""
+	}
+	switch now {
+	case "DIRECT":
+		return "DIRECT", domain.Observed, "direct"
+	case "REJECT":
+		return "REJECT", domain.Observed, "reject"
+	}
+	if label, ok := groups[now]; ok && label != "" {
+		if _, node := nodes[now]; node {
+			return "", domain.Unknown, ""
+		}
+		return label, domain.Observed, "group"
+	}
+	if dup[now] {
+		return "", domain.Unknown, ""
+	}
+	if found, ok := nodes[now]; ok {
+		return found.label, domain.Observed, "node"
+	}
+	return "", domain.Unknown, ""
+}
+
+func chooseExit(groups []domain.CenterGroup) *domain.CenterExit {
+	var best *domain.CenterExit
+	for _, g := range groups {
+		if g.NowState != domain.Observed || g.Now == "" {
+			continue
+		}
+		kind := "group"
+		switch g.Now {
+		case "DIRECT":
+			kind = "direct"
+		case "REJECT":
+			kind = "reject"
+		default:
+			if strings.Contains(g.Now, ":") {
+				kind = "node"
+			}
+		}
+		candidate := &domain.CenterExit{State: domain.Observed, Group: g.ID, Now: g.Now, Kind: kind}
+		if best == nil || kind == "node" && best.Kind != "node" || kind == best.Kind && g.ID < best.Group {
+			if best != nil && best.Kind == "node" && kind != "node" {
+				continue
+			}
+			best = candidate
+		}
+	}
+	if best == nil {
+		return &domain.CenterExit{State: domain.Unknown}
+	}
+	return best
+}
+
+func (c *Client) perform(ctx context.Context, op domain.CenterOp, bind centerBind) domain.CenterResult {
+	session, why := c.connect(ctx)
+	if why != "" {
+		return domain.CenterResult{Code: "unavailable", Reason: why}
+	}
+	defer session.close()
+	switch op.Kind {
+	case "delay":
+		return delay(session, op, bind)
+	case "refresh":
+		return refresh(session, op, bind)
+	case "select":
+		return selectMember(session, op, bind)
+	case "auto":
+		return restoreAuto(session, op, bind)
+	default:
+		return domain.CenterResult{Code: "rejected"}
+	}
+}
+
+func delay(x *exchange, op domain.CenterOp, bind centerBind) domain.CenterResult {
+	if op.Provider != "" {
+		p, ok := bind.providers[op.Provider]
+		if !ok || p.vehicle != "HTTP" && p.vehicle != "File" && p.vehicle != "Inline" {
+			return domain.CenterResult{Code: "rejected"}
+		}
+		seg, ok := pathSegment(p.name)
+		if !ok {
+			return domain.CenterResult{Code: "rejected"}
+		}
+		why := x.round(http.MethodGet, "/providers/proxies/"+seg+"/healthcheck", true, 1024, nil, nil, roundOpts{emptyOK: true})
+		if why != "" {
+			return domain.CenterResult{Code: actCode(why), Reason: why}
+		}
+		return domain.CenterResult{Code: "ok"}
+	}
+	name, ok := bind.nodes[op.Node]
+	if !ok {
+		return domain.CenterResult{Code: "rejected"}
+	}
+	seg, ok := pathSegment(name)
+	if !ok {
+		return domain.CenterResult{Code: "rejected"}
+	}
+	q := url.Values{}
+	q.Set("timeout", "1500")
+	q.Set("url", centerProbe)
+	var box struct {
+		Delay *int `json:"delay"`
+	}
+	why := x.round(http.MethodGet, "/proxies/"+seg+"/delay?"+q.Encode(), true, 1024, nil, &box, roundOpts{gatewayTimeout: true})
+	if why != "" {
+		return domain.CenterResult{Code: actCode(why), Reason: why}
+	}
+	if box.Delay == nil || *box.Delay < 0 || *box.Delay > 60000 {
+		return domain.CenterResult{Code: "invalid"}
+	}
+	d := *box.Delay
+	return domain.CenterResult{Code: "ok", DelayMS: &d}
+}
+
+func refresh(x *exchange, op domain.CenterOp, bind centerBind) domain.CenterResult {
+	p, ok := bind.providers[op.Provider]
+	if !ok || p.vehicle != "HTTP" {
+		return domain.CenterResult{Code: "rejected"}
+	}
+	seg, ok := pathSegment(p.name)
+	if !ok {
+		return domain.CenterResult{Code: "rejected"}
+	}
+	why := x.round(http.MethodPut, "/providers/proxies/"+seg, true, 1024, nil, nil, roundOpts{emptyOK: true})
+	if why != "" {
+		return domain.CenterResult{Code: actCode(why), Reason: why}
+	}
+	return domain.CenterResult{Code: "ok"}
+}
+
+func selectMember(x *exchange, op domain.CenterOp, bind centerBind) domain.CenterResult {
+	g, ok := bind.groups[op.Group]
+	if !ok || g.kind != "Selector" {
+		return domain.CenterResult{Code: "rejected"}
+	}
+	member, ok := g.members[op.Node]
+	if !ok {
+		return domain.CenterResult{Code: "rejected"}
+	}
+	return putName(x, g.name, member)
+}
+
+func restoreAuto(x *exchange, op domain.CenterOp, bind centerBind) domain.CenterResult {
+	g, ok := bind.groups[op.Group]
+	if !ok || g.kind != "Selector" || g.auto == "" {
+		return domain.CenterResult{Code: "rejected"}
+	}
+	return putName(x, g.name, g.auto)
+}
+
+func putName(x *exchange, group, member string) domain.CenterResult {
+	gseg, ok := pathSegment(group)
+	if !ok || !storeName(member) && member != "DIRECT" && member != "REJECT" {
+		return domain.CenterResult{Code: "rejected"}
+	}
+	if member != "DIRECT" && member != "REJECT" {
+		if _, ok = pathSegment(member); !ok {
+			return domain.CenterResult{Code: "rejected"}
+		}
+	}
+	body, err := json.Marshal(struct {
+		Name string `json:"name"`
+	}{Name: member})
+	if err != nil || len(body) > 512 {
+		return domain.CenterResult{Code: "rejected"}
+	}
+	why := x.round(http.MethodPut, "/proxies/"+gseg, true, 1024, body, nil, roundOpts{emptyOK: true})
+	if why != "" {
+		return domain.CenterResult{Code: actCode(why), Reason: why}
+	}
+	return domain.CenterResult{Code: "ok"}
+}
+
+func actCode(why string) string {
+	switch why {
+	case "timeout", "rejected", "invalid", "denied", "too_large", "http_status":
+		return why
+	default:
+		return "unavailable"
+	}
+}
+
+type roundOpts struct {
+	emptyOK        bool
+	gatewayTimeout bool
+}
+
+func (x *exchange) round(method, path string, auth bool, limit int, body []byte, dst any, opt roundOpts) (reason string) {
+	if x.clipped {
+		return "disconnected"
+	}
+	if method != http.MethodGet && method != http.MethodPut || !strings.HasPrefix(path, "/") || strings.ContainsAny(path, " \r\n") {
+		return "invalid"
+	}
+	var payload io.Reader
+	if len(body) > 0 {
+		payload = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(x.ctx, method, "http://"+x.client.addr+path, payload)
+	if err != nil {
+		return "invalid"
+	}
+	if auth {
+		req.Header.Set("Authorization", "Bearer "+x.client.token)
+	}
+	if len(body) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if err = req.Write(x.conn); err != nil {
+		return transportReason(x.ctx)
+	}
+	x.wire.N = 16 << 10
+	resp, err := http.ReadResponse(x.reader, req)
+	if err != nil {
+		x.conn.Close()
+		if x.wire.N == 0 {
+			x.clipped = true
+			return "too_large"
+		}
+		return transportReason(x.ctx)
+	}
+	x.wire.N = int64(limit) + (16 << 10)
+	defer func() {
+		if resp.Close || path == "/traffic" {
+			x.conn.Close()
+		}
+		err := resp.Body.Close()
+		unusable := resp.Close || err != nil || x.reader.Buffered() != 0
+		x.clipped = x.wire.N == 0 || (reason == "too_large" && unusable)
+		if unusable || x.clipped {
+			x.conn.Close()
+		}
+	}()
+	switch {
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		return "redirect"
+	case !auth && resp.StatusCode == http.StatusOK:
+		return "unprotected"
+	case resp.StatusCode == http.StatusForbidden || auth && resp.StatusCode == http.StatusUnauthorized:
+		return "denied"
+	case opt.emptyOK && resp.StatusCode == http.StatusNoContent:
+		return ""
+	case opt.gatewayTimeout && (resp.StatusCode == http.StatusGatewayTimeout || resp.StatusCode == http.StatusRequestTimeout):
+		return "timeout"
+	case !auth && resp.StatusCode != http.StatusUnauthorized || auth && resp.StatusCode != http.StatusOK:
+		return "http_status"
+	}
+	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" || resp.Header.Get("Content-Encoding") != "" {
+		return "invalid"
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+	if len(data) > limit {
+		return "too_large"
+	}
+	if err != nil {
+		return transportReason(x.ctx)
+	}
+	if dst == nil || !utf8.Valid(data) || json.Unmarshal(data, dst) != nil {
+		return "invalid"
+	}
+	return ""
+}
