@@ -507,6 +507,42 @@ func TestRouterFailureReclaim(t *testing.T) {
 		t.Fatal("start failure replaced the saved profile")
 	}
 
+	net.calls, eng.calls = nil, nil
+	resumed := false
+	original := p.engine
+	p.engine = func(r standalone.Request) (standalone.Reply, error) {
+		if r.Action == "resume" {
+			resumed = true
+		}
+		if r.Action == "status" && resumed {
+			return standalone.Reply{}, fmt.Errorf("inspect TOPSECRET token=hidden.example")
+		}
+		return original(r)
+	}
+	code = p.execute(panelCommand{Action: "router_start", Revision: eng.rev})
+	if code != "engine_failed" || eng.running || !saw(eng.calls, "stop") || !saw(net.calls, "cleanup") ||
+		saw(eng.calls, "rollback") || saw(net.calls, "apply") {
+		t.Fatal("inspect failure", code, eng.running, eng.calls, net.calls)
+	}
+	assertClean(t, "inspect failure", code)
+	p.engine = original
+
+	net.calls, eng.calls = nil, nil
+	p.engine = func(r standalone.Request) (standalone.Reply, error) {
+		reply, err := original(r)
+		if err == nil && r.Action == "resume" {
+			reply.Running = false
+		}
+		return reply, err
+	}
+	code = p.execute(panelCommand{Action: "router_start", Revision: eng.rev})
+	if code != "engine_failed" || eng.running || !saw(eng.calls, "stop") || !saw(net.calls, "cleanup") ||
+		saw(eng.calls, "rollback") || saw(net.calls, "apply") {
+		t.Fatal("resume not running", code, eng.running, eng.calls, net.calls)
+	}
+	assertClean(t, "resume not running", code)
+	p.engine = original
+
 	second := bytes.Replace(doc, []byte(`"tolerance":50`), []byte(`"tolerance":80`), 1)
 	if p.execute(panelCommand{Action: "router_start", Revision: eng.rev}) != "started" {
 		t.Fatal("restart saved generation", eng.rev, eng.running)
