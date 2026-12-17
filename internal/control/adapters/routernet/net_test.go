@@ -37,11 +37,13 @@ func ready(t *testing.T, run Runner) *Adapter {
 }
 
 type fake struct {
-	mu    sync.Mutex
-	calls [][]string
-	fail  map[int]bool
-	out   func([]string) ([]byte, error)
-	park  func(int, []string)
+	mu     sync.Mutex
+	calls  [][]string
+	fail   map[int]bool
+	out    func([]string) ([]byte, error)
+	park   func(int, []string)
+	module bool
+	lsmod  string
 }
 
 func (f *fake) Run(_ context.Context, argv []string) ([]byte, error) {
@@ -56,17 +58,51 @@ func (f *fake) Run(_ context.Context, argv []string) ([]byte, error) {
 	if park != nil {
 		park(n, cp)
 	}
+	if len(cp) > 0 && cp[0] == "lsmod" {
+		if fail {
+			return []byte("SECRETTOKEN"), errors.New("SECRETTOKEN")
+		}
+		return f.lsmodOut(), nil
+	}
 	if fail {
 		return []byte("SECRETTOKEN"), errors.New("SECRETTOKEN")
 	}
+	var b []byte
+	var err error
 	if out != nil {
-		b, err := out(cp)
-		if err != nil {
-			return []byte("SECRETTOKEN"), err
-		}
-		return b, nil
+		b, err = out(cp)
+	} else {
+		b, err = benign(cp)
 	}
-	return benign(cp)
+	if err != nil {
+		return []byte("SECRETTOKEN"), err
+	}
+	f.noteModprobe(cp)
+	return b, nil
+}
+
+func (f *fake) lsmodOut() []byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.lsmod != "" {
+		return []byte(f.lsmod)
+	}
+	b := "Module                  Size  Used by\n"
+	if f.module {
+		b += "xt_TPROXY              16384  0\n"
+	}
+	return []byte(b)
+}
+
+func (f *fake) noteModprobe(argv []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case len(argv) == 2 && argv[0] == "modprobe" && argv[1] == "xt_TPROXY":
+		f.module = true
+	case len(argv) == 3 && argv[0] == "modprobe" && argv[1] == "-r" && argv[2] == "xt_TPROXY":
+		f.module = false
+	}
 }
 
 func (f *fake) snapshot() [][]string {
@@ -115,7 +151,7 @@ func sameArgv(t *testing.T, got, want [][]string) {
 
 func assertDirect(t *testing.T, calls [][]string) {
 	t.Helper()
-	allow := map[string]bool{"iptables": true, "ipset": true, "ip": true, "modprobe": true, "nvram": true}
+	allow := map[string]bool{"iptables": true, "ipset": true, "ip": true, "modprobe": true, "lsmod": true, "nvram": true}
 	for _, c := range calls {
 		if len(c) == 0 || !allow[c[0]] {
 			t.Fatalf("argv0 %q", c)
@@ -136,7 +172,9 @@ func wantProbes(iface string) [][]string {
 		{"ip", "rule", "show"},
 		{"ip", "route", "show", "table", "all"},
 		{"ip", "link", "show", "dev", iface},
+		{"lsmod"},
 		{"modprobe", "xt_TPROXY"},
+		{"lsmod"},
 	}
 }
 
@@ -294,6 +332,7 @@ func TestRollbackEachStep(t *testing.T) {
 			for j := i - 1; j >= 0; j-- {
 				want = append(want, undoOf(mut[j])...)
 			}
+			want = append(want, []string{"modprobe", "-r", "xt_TPROXY"}, []string{"lsmod"})
 			sameArgv(t, f.snapshot(), want)
 			if _, err := os.Stat(filepath.Join(a.Dir, markerFile)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatal("marker left after rollback")
@@ -715,6 +754,8 @@ func TestStatus(t *testing.T) {
 	if err := a.Apply(context.Background(), specOK()); err != nil {
 		t.Fatal(err)
 	}
+	w := fullWorld()
+	f.out = w.reply
 	f.mu.Lock()
 	f.calls = nil
 	f.mu.Unlock()
@@ -735,30 +776,49 @@ func TestStatus(t *testing.T) {
 }
 
 func TestClassifyOwnership(t *testing.T) {
-	if own, ok := classifyRule("0:\tfrom all lookup local\n15900:\tfrom all fwmark 0x1/0x1 lookup 159\n"); own != ownYes || !ok {
+	p, err := validate(specOK())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own, conflict, ok := classifyRule("0:\tfrom all lookup local\n15900:\tfrom all fwmark 0x1/0x1 lookup 159\n"); own != ownYes || conflict || !ok {
+		t.Fatal(own, conflict, ok)
+	}
+	if own, conflict, ok := classifyRule("0:\tfrom all lookup local\n15900:\tfrom all fwmark 0x1/0x1 lookup 159\n20000:\tfrom all fwmark 0x1/0x1 lookup 100\n"); own != ownYes || !conflict || !ok {
+		t.Fatal(own, conflict, ok)
+	}
+	if own, _, ok := classifyRule("0:\tfrom all lookup local\n20000:\tfrom all fwmark 0x1/0x1 lookup 100\n"); own != ownAbsent || !ok {
 		t.Fatal(own, ok)
 	}
-	if own, ok := classifyRule("0:\tfrom all lookup local\n15900:\tfrom all fwmark 0x1 lookup 159\n"); own != ownForeign || !ok {
+	if own, conflict, ok := classifyRule("0:\tfrom all lookup local\n20000:\tfrom all fwmark 0x1/0x1 lookup 100\n"); !conflict || !ok || own != ownAbsent {
+		t.Fatal(own, conflict, ok)
+	}
+	if own, _, ok := classifyRule("0:\tfrom all lookup local\n15900:\tfrom all fwmark 0x1 lookup 159\n"); own != ownForeign || !ok {
 		t.Fatal(own, ok)
 	}
-	if own, ok := classifyRule("0:\tfrom all lookup local\n15900:\tfrom all fwmark 0x1/0xff lookup 159\n"); own != ownForeign || !ok {
+	if own, _, ok := classifyRule("0:\tfrom all lookup local\n15900:\tfrom all fwmark 0x1/0xff lookup 159\n"); own != ownForeign || !ok {
 		t.Fatal(own, ok)
 	}
 	if own, ok := classifyRoute("local default dev lo table 159 scope host\nlocal 127.0.0.1 dev lo table local\n"); own != ownYes || !ok {
 		t.Fatal(own, ok)
 	}
+	if own, ok := classifyRoute("local 0.0.0.0/0 dev lo scope host table 159\nlocal 127.0.0.1 dev lo table local\n"); own != ownYes || !ok {
+		t.Fatal(own, ok)
+	}
+	if own, ok := classifyRoute("local default dev lo table 159 scope host proto static\n"); own != ownForeign || !ok {
+		t.Fatal(own, ok)
+	}
 	if own, ok := classifyRoute("local default dev lo table 159 scope host\ndefault via 1.2.3.4 dev lo table 159\n"); own != ownForeign || !ok {
 		t.Fatal(own, ok)
 	}
-	chain, jump, ok := classifyTable("-P PREROUTING ACCEPT\n-N routepanel_nat\n-A routepanel_nat -m comment --comment routepanel-other -j RETURN\n", ChainNAT, "br0")
+	chain, jump, ok := classifyTable("-P PREROUTING ACCEPT\n-N routepanel_nat\n-A routepanel_nat -m comment --comment routepanel-other -j RETURN\n", ChainNAT, "br0", natRules(p))
 	if chain != ownForeign || !ok || jump != ownAbsent {
 		t.Fatal(chain, jump, ok)
 	}
-	own, ok := classifySet("Name: routepanel_bypass\nType: hash:ip\nHeader: family inet comment\nMembers:\n")
+	own, ok := classifySet("Name: routepanel_bypass\nType: hash:ip\nHeader: family inet comment\nMembers:\n", bypassCIDRs(p.cidr))
 	if own != ownForeign || !ok {
 		t.Fatal(own, ok)
 	}
-	own, ok = classifySet("Name: routepanel_bypass\nType: hash:net\nHeader: family inet comment\nMembers:\n1.2.3.0/24\n")
+	own, ok = classifySet("Name: routepanel_bypass\nType: hash:net\nHeader: family inet comment\nMembers:\n1.2.3.0/24 comment \"routepanel\"\n", bypassCIDRs(p.cidr))
 	if own != ownForeign || !ok {
 		t.Fatal(own, ok)
 	}
@@ -813,9 +873,9 @@ func (w *world) reply(argv []string) ([]byte, error) {
 	defer w.mu.Unlock()
 	switch {
 	case argv[0] == "iptables" && slices.Contains(argv, "-S") && slices.Contains(argv, "mangle"):
-		return []byte(w.table(w.mangleChain, w.mangleJump, w.mangleForeign, "routepanel_mangle")), nil
+		return []byte(w.table(w.mangleChain, w.mangleJump, w.mangleForeign, "routepanel_mangle", mangleRules(mustPlan()))), nil
 	case argv[0] == "iptables" && slices.Contains(argv, "-S") && slices.Contains(argv, "nat"):
-		return []byte(w.table(w.natChain, w.natJump, w.natForeign, "routepanel_nat")), nil
+		return []byte(w.table(w.natChain, w.natJump, w.natForeign, "routepanel_nat", natRules(mustPlan()))), nil
 	case argv[0] == "ip" && argv[1] == "rule" && argv[2] == "show":
 		b := "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n"
 		if w.rule {
@@ -834,7 +894,7 @@ func (w *world) reply(argv []string) ([]byte, error) {
 		}
 		return []byte{}, nil
 	case argv[0] == "ipset" && len(argv) > 1 && argv[1] == "list":
-		return []byte("Name: routepanel_bypass\nType: hash:net\nHeader: family inet hashsize 1024 maxelem 65536 comment\nMembers:\n10.0.0.0/8 comment \"routepanel\"\n192.168.50.0/24 comment \"routepanel\"\n"), nil
+		return []byte(ownedSet(bypassCIDRs(mustPlan().cidr))), nil
 	case argv[0] == "iptables" && slices.Contains(argv, "-D") && slices.Contains(argv, "mangle"):
 		w.mangleJump = false
 		return []byte{}, nil
@@ -861,7 +921,23 @@ func (w *world) reply(argv []string) ([]byte, error) {
 	}
 }
 
-func (w *world) table(chain, jump, foreign bool, name string) string {
+func mustPlan() plan {
+	p, err := validate(specOK())
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+func ownedSet(members []string) string {
+	b := "Name: routepanel_bypass\nType: hash:net\nHeader: family inet hashsize 1024 maxelem 65536 comment\nMembers:\n"
+	for _, cidr := range members {
+		b += cidr + " comment \"routepanel\"\n"
+	}
+	return b
+}
+
+func (w *world) table(chain, jump, foreign bool, name string, rules [][]string) string {
 	b := "-P PREROUTING ACCEPT\n-P INPUT ACCEPT\n-P OUTPUT ACCEPT\n-P POSTROUTING ACCEPT\n"
 	if !chain && !jump {
 		return b
@@ -871,7 +947,9 @@ func (w *world) table(chain, jump, foreign bool, name string) string {
 		if foreign {
 			b += "-A " + name + " -j ACCEPT\n"
 		} else {
-			b += "-A " + name + " -m comment --comment routepanel -j RETURN\n"
+			for _, rule := range rules {
+				b += strings.Join(rule, " ") + "\n"
+			}
 		}
 	}
 	if jump {

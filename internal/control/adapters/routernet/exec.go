@@ -55,7 +55,7 @@ func validateArgv(argv []string) error {
 		return fail(ErrUnknown, "argv")
 	}
 	switch argv[0] {
-	case "iptables", "ipset", "ip", "modprobe", "nvram":
+	case "iptables", "ipset", "ip", "modprobe", "lsmod", "nvram":
 	default:
 		return fail(ErrUnknown, "argv")
 	}

@@ -21,26 +21,28 @@ import (
 )
 
 const (
-	// RouteTable and RulePriority are fixed. Apply refuses if either is already used
-	// by a rule that is not exactly fwmark 0x1/0x1 lookup 159 at priority 15900,
-	// or if table 159 contains anything other than local 0.0.0.0/0 dev lo.
-	RouteTable   = "159"
-	RulePriority = "15900"
-	FWMark       = "0x1/0x1"
-	SetBypass    = "routepanel_bypass"
-	ChainNAT     = "routepanel_nat"
-	ChainMangle  = "routepanel_mangle"
-	ownComment   = "routepanel"
-	lockFile     = "routepanel.lock"
-	markerFile   = "routepanel.marker"
-	markerNew    = "routepanel.marker.new"
-	maxProbe     = 256 << 10
-	maxMarker    = 4096
-	StateAbsent  = "absent"
-	StateApplied = "applied"
-	StateBusy    = "busy"
-	StateForeign = "foreign"
-	StateUnknown = "unknown"
+	// RouteTable and RulePriority are fixed. Apply refuses if table 159 or priority
+	// 15900 is already used, if any ip rule already matches fwmark 0x1/0x1, or if an
+	// owned name is present. Cleanup deletes only a resource whose saved spec matches
+	// in full.
+	RouteTable      = "159"
+	RulePriority    = "15900"
+	FWMark          = "0x1/0x1"
+	SetBypass       = "routepanel_bypass"
+	ChainNAT        = "routepanel_nat"
+	ChainMangle     = "routepanel_mangle"
+	ownComment      = "routepanel"
+	lockFile        = "routepanel.lock"
+	markerFile      = "routepanel.marker"
+	markerNew       = "routepanel.marker.new"
+	maxProbe        = 256 << 10
+	maxMarker       = 4096
+	StateAbsent     = "absent"
+	StateApplied    = "applied"
+	StateBusy       = "busy"
+	StateForeign    = "foreign"
+	StateIncomplete = "incomplete"
+	StateUnknown    = "unknown"
 )
 
 var (
@@ -50,6 +52,7 @@ var (
 	ErrTool        = errors.New("tool unavailable")
 	ErrConflict    = errors.New("forwarder conflict")
 	ErrForeign     = errors.New("foreign network resource")
+	ErrIncomplete  = errors.New("forwarder incomplete")
 	ErrUnknown     = errors.New("forwarder state unknown")
 	ErrFailed      = errors.New("forwarder change failed")
 	errNoMarker    = errors.New("no marker")
@@ -116,7 +119,8 @@ type Conflicts struct {
 }
 
 // CleanupOption removes this adapter's rules.
-// Without a marker, rules are removed only when AllowWithoutMarker is set and every rule carries the routepanel comment.
+// Without a marker, rules are removed only when AllowWithoutMarker is set and every
+// chain rule, set member, and route matches the saved spec with nothing extra.
 type CleanupOption struct {
 	AllowWithoutMarker bool
 	Spec               Spec
@@ -150,17 +154,19 @@ const (
 	ownAbsent ownership = iota
 	ownYes
 	ownEmpty
+	ownPartial
 	ownForeign
 )
 
 type seen struct {
-	mangleChain ownership
-	mangleJump  ownership
-	natChain    ownership
-	natJump     ownership
-	rule        ownership
-	route       ownership
-	set         ownership
+	mangleChain  ownership
+	mangleJump   ownership
+	natChain     ownership
+	natJump      ownership
+	rule         ownership
+	route        ownership
+	set          ownership
+	markConflict bool
 }
 
 // Adapter is safe for one Apply or Cleanup at a time. The lock file is the forwarder lock.
@@ -204,10 +210,16 @@ func (a *Adapter) Apply(ctx context.Context, spec Spec) error {
 		if err := a.conflicts(ctx); err != nil {
 			return err
 		}
-		if err := a.probeApply(ctx, p); err != nil {
+		weLoaded, err := a.probeApply(ctx, p)
+		if err != nil {
 			return err
 		}
 		if err := publishMarker(root, p); err != nil {
+			if weLoaded {
+				if uerr := a.unloadNewModule(ctx); uerr != nil {
+					return uerr
+				}
+			}
 			return err
 		}
 		var done []action
@@ -215,6 +227,11 @@ func (a *Adapter) Apply(ctx context.Context, spec Spec) error {
 			if _, err := a.run(ctx, act.argv); err != nil {
 				if rollback(ctx, a, done) != nil {
 					return fail(ErrFailed, "rollback")
+				}
+				if weLoaded {
+					if uerr := a.unloadNewModule(ctx); uerr != nil {
+						return uerr
+					}
 				}
 				if removeMarker(root) != nil {
 					return fail(ErrFailed, "marker")
@@ -287,8 +304,12 @@ func (a *Adapter) Status(ctx context.Context) (Status, error) {
 			return fail(ErrForeign, "present")
 		}
 		if st.Marker {
-			st.State = StateApplied
-			return nil
+			if view.complete() {
+				st.State = StateApplied
+				return nil
+			}
+			st.State = StateIncomplete
+			return fail(ErrIncomplete, "status")
 		}
 		if view.present() {
 			st.State = StateForeign
@@ -433,42 +454,121 @@ func cleanSetting(v string) string {
 	return s
 }
 
-func (a *Adapter) probeApply(ctx context.Context, p plan) error {
+func (a *Adapter) probeApply(ctx context.Context, p plan) (bool, error) {
 	nat, err := a.tool(ctx, ipt("nat", "-S"), "iptables")
 	if err != nil {
-		return err
+		return false, err
 	}
 	mangle, err := a.tool(ctx, ipt("mangle", "-S"), "iptables")
 	if err != nil {
-		return err
+		return false, err
 	}
 	names, err := a.tool(ctx, []string{"ipset", "list", "-n"}, "ipset")
 	if err != nil {
-		return err
+		return false, err
 	}
 	rules, err := a.tool(ctx, []string{"ip", "rule", "show"}, "rule")
 	if err != nil {
-		return err
+		return false, err
 	}
 	routes, err := a.tool(ctx, []string{"ip", "route", "show", "table", "all"}, "route")
 	if err != nil {
-		return err
+		return false, err
 	}
 	link, err := a.tool(ctx, []string{"ip", "link", "show", "dev", p.iface}, "link")
 	if err != nil || !linkOK(string(link), p.iface) {
-		return fail(ErrInvalidLAN, "lan")
+		return false, fail(ErrInvalidLAN, "lan")
 	}
-	view, ok := classify(string(nat), string(mangle), string(names), "", string(rules), string(routes), p.iface)
+	view, ok := classify(string(nat), string(mangle), string(names), "", string(rules), string(routes), p)
 	if !ok {
-		return fail(ErrUnknown, "probe")
+		return false, fail(ErrUnknown, "probe")
 	}
 	if view.present() {
-		return fail(ErrForeign, "present")
+		return false, fail(ErrForeign, "present")
+	}
+	if view.markConflict {
+		return false, fail(ErrConflict, "rule")
+	}
+	return a.ensureModule(ctx)
+}
+
+func (a *Adapter) ensureModule(ctx context.Context) (bool, error) {
+	loaded, err := a.tproxyState(ctx)
+	if err != nil {
+		return false, err
 	}
 	if _, err := a.tool(ctx, []string{"modprobe", "xt_TPROXY"}, "modprobe"); err != nil {
+		return false, err
+	}
+	if loaded {
+		return false, nil
+	}
+	now, err := a.tproxyState(ctx)
+	if err != nil || !now {
+		if _, rerr := a.run(ctx, []string{"modprobe", "-r", "xt_TPROXY"}); rerr != nil {
+			return false, fail(ErrFailed, "modprobe")
+		}
+		if err != nil {
+			return false, err
+		}
+		return false, fail(ErrUnknown, "modprobe")
+	}
+	return true, nil
+}
+
+func (a *Adapter) unloadNewModule(ctx context.Context) error {
+	if _, err := a.run(ctx, []string{"modprobe", "-r", "xt_TPROXY"}); err != nil {
+		return fail(ErrFailed, "modprobe")
+	}
+	loaded, err := a.tproxyState(ctx)
+	if err != nil {
 		return err
 	}
+	if loaded {
+		return fail(ErrUnknown, "modprobe")
+	}
 	return nil
+}
+
+func (a *Adapter) tproxyState(ctx context.Context) (bool, error) {
+	out, err := a.tool(ctx, []string{"lsmod"}, "modprobe")
+	if err != nil {
+		return false, err
+	}
+	loaded, ok := parseLsmod(string(out))
+	if !ok {
+		return false, fail(ErrUnknown, "modprobe")
+	}
+	return loaded, nil
+}
+
+func parseLsmod(out string) (bool, bool) {
+	lines := strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
+	header := strings.Fields(lines[0])
+	if len(header) < 3 || header[0] != "Module" {
+		return false, false
+	}
+	loaded := false
+	for _, line := range lines[1:] {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			return false, false
+		}
+		if _, err := strconv.Atoi(fields[1]); err != nil {
+			return false, false
+		}
+		if _, err := strconv.Atoi(fields[2]); err != nil {
+			return false, false
+		}
+		if fields[0] == "xt_TPROXY" {
+			loaded = true
+		}
+	}
+	return loaded, true
 }
 
 func (a *Adapter) probeOwned(ctx context.Context, p plan) (seen, error) {
@@ -500,7 +600,7 @@ func (a *Adapter) probeOwned(ctx context.Context, p plan) (seen, error) {
 		}
 		body = string(raw)
 	}
-	view, ok := classify(string(nat), string(mangle), string(names), body, string(rules), string(routes), p.iface)
+	view, ok := classify(string(nat), string(mangle), string(names), body, string(rules), string(routes), p)
 	if !ok {
 		return seen{}, fail(ErrUnknown, "probe")
 	}
@@ -652,24 +752,42 @@ func actions(p plan) []action {
 			argv: []string{"ipset", "add", SetBypass, cidr, "comment", ownComment, "-exist"},
 		})
 	}
-	dst := p.ip + ":" + strconv.Itoa(p.dns)
+	acts = append(acts, action{step: "nat-chain", argv: ipt("nat", "-N", ChainNAT), undo: [][]string{ipt("nat", "-F", ChainNAT), ipt("nat", "-X", ChainNAT)}})
+	natSteps := []string{"nat-dns", "nat-dns", "nat-bypass", "nat-redirect"}
+	for i, rule := range natRules(p) {
+		acts = append(acts, action{step: natSteps[i], argv: ipt("nat", rule...)})
+	}
+	acts = append(acts, action{step: "mangle-chain", argv: ipt("mangle", "-N", ChainMangle), undo: [][]string{ipt("mangle", "-F", ChainMangle), ipt("mangle", "-X", ChainMangle)}})
+	// mangle PREROUTING runs before nat PREROUTING, so UDP 53 must return before TPROXY.
+	mangleSteps := []string{"mangle-bypass", "mangle-dns", "mangle-tproxy"}
+	for i, rule := range mangleRules(p) {
+		acts = append(acts, action{step: mangleSteps[i], argv: ipt("mangle", rule...)})
+	}
 	acts = append(acts,
-		action{step: "nat-chain", argv: ipt("nat", "-N", ChainNAT), undo: [][]string{ipt("nat", "-F", ChainNAT), ipt("nat", "-X", ChainNAT)}},
-		action{step: "nat-dns", argv: ipt("nat", "-A", ChainNAT, "-p", "udp", "--dport", "53", "-m", "comment", "--comment", ownComment, "-j", "DNAT", "--to-destination", dst)},
-		action{step: "nat-dns", argv: ipt("nat", "-A", ChainNAT, "-p", "tcp", "--dport", "53", "-m", "comment", "--comment", ownComment, "-j", "DNAT", "--to-destination", dst)},
-		action{step: "nat-bypass", argv: ipt("nat", "-A", ChainNAT, "-p", "tcp", "-m", "set", "--match-set", SetBypass, "dst", "-m", "comment", "--comment", ownComment, "-j", "RETURN")},
-		action{step: "nat-redirect", argv: ipt("nat", "-A", ChainNAT, "-p", "tcp", "-m", "comment", "--comment", ownComment, "-j", "REDIRECT", "--to-ports", strconv.Itoa(p.redir))},
-		action{step: "mangle-chain", argv: ipt("mangle", "-N", ChainMangle), undo: [][]string{ipt("mangle", "-F", ChainMangle), ipt("mangle", "-X", ChainMangle)}},
-		action{step: "mangle-bypass", argv: ipt("mangle", "-A", ChainMangle, "-m", "set", "--match-set", SetBypass, "dst", "-m", "comment", "--comment", ownComment, "-j", "RETURN")},
-		// mangle PREROUTING runs before nat PREROUTING, so UDP 53 must return before TPROXY.
-		action{step: "mangle-dns", argv: ipt("mangle", "-A", ChainMangle, "-p", "udp", "--dport", "53", "-m", "comment", "--comment", ownComment, "-j", "RETURN")},
-		action{step: "mangle-tproxy", argv: ipt("mangle", "-A", ChainMangle, "-p", "udp", "-m", "comment", "--comment", ownComment, "-j", "TPROXY", "--on-port", strconv.Itoa(p.tproxy), "--tproxy-mark", FWMark)},
 		action{step: "route", argv: []string{"ip", "route", "add", "local", "0.0.0.0/0", "dev", "lo", "table", RouteTable}, undo: [][]string{{"ip", "route", "del", "local", "0.0.0.0/0", "dev", "lo", "table", RouteTable}}},
 		action{step: "rule", argv: []string{"ip", "rule", "add", "fwmark", FWMark, "lookup", RouteTable, "priority", RulePriority}, undo: [][]string{{"ip", "rule", "del", "fwmark", FWMark, "lookup", RouteTable, "priority", RulePriority}}},
 		action{step: "nat-jump", argv: jumpArgv("nat", p.iface, ChainNAT, "-A"), undo: [][]string{jumpArgv("nat", p.iface, ChainNAT, "-D")}},
 		action{step: "mangle-jump", argv: jumpArgv("mangle", p.iface, ChainMangle, "-A"), undo: [][]string{jumpArgv("mangle", p.iface, ChainMangle, "-D")}},
 	)
 	return acts
+}
+
+func natRules(p plan) [][]string {
+	dst := p.ip + ":" + strconv.Itoa(p.dns)
+	return [][]string{
+		{"-A", ChainNAT, "-p", "udp", "--dport", "53", "-m", "comment", "--comment", ownComment, "-j", "DNAT", "--to-destination", dst},
+		{"-A", ChainNAT, "-p", "tcp", "--dport", "53", "-m", "comment", "--comment", ownComment, "-j", "DNAT", "--to-destination", dst},
+		{"-A", ChainNAT, "-p", "tcp", "-m", "set", "--match-set", SetBypass, "dst", "-m", "comment", "--comment", ownComment, "-j", "RETURN"},
+		{"-A", ChainNAT, "-p", "tcp", "-m", "comment", "--comment", ownComment, "-j", "REDIRECT", "--to-ports", strconv.Itoa(p.redir)},
+	}
+}
+
+func mangleRules(p plan) [][]string {
+	return [][]string{
+		{"-A", ChainMangle, "-m", "set", "--match-set", SetBypass, "dst", "-m", "comment", "--comment", ownComment, "-j", "RETURN"},
+		{"-A", ChainMangle, "-p", "udp", "--dport", "53", "-m", "comment", "--comment", ownComment, "-j", "RETURN"},
+		{"-A", ChainMangle, "-p", "udp", "-m", "comment", "--comment", ownComment, "-j", "TPROXY", "--on-port", strconv.Itoa(p.tproxy), "--tproxy-mark", FWMark},
+	}
 }
 
 func deletes(p plan, view seen, marker bool) [][]string {
@@ -686,13 +804,13 @@ func deletes(p plan, view seen, marker bool) [][]string {
 	if view.route == ownYes {
 		out = append(out, []string{"ip", "route", "del", "local", "0.0.0.0/0", "dev", "lo", "table", RouteTable})
 	}
-	if view.mangleChain == ownYes || (view.mangleChain == ownEmpty && marker) {
+	if removable(view.mangleChain, marker) {
 		out = append(out, ipt("mangle", "-F", ChainMangle), ipt("mangle", "-X", ChainMangle))
 	}
-	if view.natChain == ownYes || (view.natChain == ownEmpty && marker) {
+	if removable(view.natChain, marker) {
 		out = append(out, ipt("nat", "-F", ChainNAT), ipt("nat", "-X", ChainNAT))
 	}
-	if view.set == ownYes || (view.set == ownEmpty && marker) {
+	if removable(view.set, marker) {
 		out = append(out, []string{"ipset", "destroy", SetBypass})
 	}
 	return out
@@ -706,8 +824,12 @@ func jumpArgv(table, iface, chain, op string) []string {
 	return ipt(table, op, "PREROUTING", "-i", iface, "-m", "comment", "--comment", ownComment, "-j", chain)
 }
 
+func (s seen) resources() []ownership {
+	return []ownership{s.mangleChain, s.mangleJump, s.natChain, s.natJump, s.rule, s.route, s.set}
+}
+
 func (s seen) present() bool {
-	for _, o := range []ownership{s.mangleChain, s.mangleJump, s.natChain, s.natJump, s.rule, s.route, s.set} {
+	for _, o := range s.resources() {
 		if o != ownAbsent {
 			return true
 		}
@@ -715,30 +837,43 @@ func (s seen) present() bool {
 	return false
 }
 
+func (s seen) complete() bool {
+	for _, o := range s.resources() {
+		if o != ownYes {
+			return false
+		}
+	}
+	return true
+}
+
 func (s seen) blocked(marker bool) bool {
-	for _, o := range []ownership{s.mangleChain, s.mangleJump, s.natChain, s.natJump, s.rule, s.route, s.set} {
+	for _, o := range s.resources() {
 		if o == ownForeign {
 			return true
 		}
-		if !marker && o == ownEmpty {
+		if !marker && (o == ownEmpty || o == ownPartial) {
 			return true
 		}
 	}
 	return false
 }
 
-func classify(nat, mangle, names, body, rules, routes, iface string) (seen, bool) {
+func removable(o ownership, marker bool) bool {
+	return o == ownYes || (marker && (o == ownEmpty || o == ownPartial))
+}
+
+func classify(nat, mangle, names, body, rules, routes string, p plan) (seen, bool) {
 	var view seen
 	var ok bool
-	view.natChain, view.natJump, ok = classifyTable(nat, ChainNAT, iface)
+	view.natChain, view.natJump, ok = classifyTable(nat, ChainNAT, p.iface, natRules(p))
 	if !ok {
 		return seen{}, false
 	}
-	view.mangleChain, view.mangleJump, ok = classifyTable(mangle, ChainMangle, iface)
+	view.mangleChain, view.mangleJump, ok = classifyTable(mangle, ChainMangle, p.iface, mangleRules(p))
 	if !ok {
 		return seen{}, false
 	}
-	view.rule, ok = classifyRule(rules)
+	view.rule, view.markConflict, ok = classifyRule(rules)
 	if !ok {
 		return seen{}, false
 	}
@@ -757,100 +892,128 @@ func classify(nat, mangle, names, body, rules, routes, iface string) (seen, bool
 		view.set = ownForeign
 		return view, true
 	}
-	view.set, ok = classifySet(body)
+	view.set, ok = classifySet(body, bypassCIDRs(p.cidr))
 	if !ok {
 		return seen{}, false
 	}
 	return view, true
 }
 
-func classifyTable(out, chain, iface string) (ownership, ownership, bool) {
+func classifyTable(out, chain, iface string, want [][]string) (ownership, ownership, bool) {
 	if !strings.Contains(out, "-P PREROUTING ") {
 		return 0, 0, false
 	}
 	sawN := false
-	rules := 0
-	foreignRule := false
-	jumps := 0
-	jumpOwn := ownAbsent
+	var got [][]string
+	var jumps [][]string
+	wantJump := []string{"-A", "PREROUTING", "-i", iface, "-m", "comment", "--comment", ownComment, "-j", chain}
 	for _, raw := range strings.Split(out, "\n") {
 		fields := strings.Fields(strings.TrimSpace(raw))
 		if len(fields) < 2 {
 			continue
 		}
 		if fields[0] == "-N" && fields[1] == chain {
+			if sawN || len(fields) != 2 {
+				return ownForeign, ownForeign, true
+			}
 			sawN = true
 			continue
 		}
 		if fields[0] == "-A" && fields[1] == chain {
-			rules++
-			if !hasPair(fields, "--comment", ownComment) {
-				foreignRule = true
-			}
+			got = append(got, fields)
 			continue
 		}
 		if hasPair(fields, "-j", chain) {
-			jumps++
-			if ourJump(fields, iface, chain) && jumpOwn != ownForeign {
-				jumpOwn = ownYes
-			} else {
-				jumpOwn = ownForeign
-			}
+			jumps = append(jumps, fields)
 		}
 	}
 	chainOwn := ownAbsent
 	switch {
-	case foreignRule || (rules > 0 && !sawN):
+	case !sawN && len(got) == 0:
+		chainOwn = ownAbsent
+	case !sawN || !rulesKnown(got, want):
 		chainOwn = ownForeign
-	case sawN && rules == 0:
+	case len(got) == 0:
 		chainOwn = ownEmpty
-	case sawN:
+	case rulesEqual(got, want):
 		chainOwn = ownYes
+	default:
+		chainOwn = ownPartial
 	}
-	if jumps == 0 {
+	jumpOwn := ownAbsent
+	switch len(jumps) {
+	case 0:
 		jumpOwn = ownAbsent
-	} else if jumps > 1 {
+	case 1:
+		if slices.Equal(jumps[0], wantJump) {
+			jumpOwn = ownYes
+		} else {
+			jumpOwn = ownForeign
+		}
+	default:
 		jumpOwn = ownForeign
 	}
 	return chainOwn, jumpOwn, true
 }
 
-func ourJump(fields []string, iface, chain string) bool {
-	return len(fields) >= 2 && fields[0] == "-A" && fields[1] == "PREROUTING" &&
-		hasPair(fields, "-i", iface) && hasPair(fields, "--comment", ownComment) && hasPair(fields, "-j", chain)
+func rulesKnown(got, want [][]string) bool {
+	if len(got) > len(want) {
+		return false
+	}
+	for i := range got {
+		if !slices.Equal(got[i], want[i]) {
+			return false
+		}
+	}
+	return true
 }
 
-func classifyRule(out string) (ownership, bool) {
+func rulesEqual(got, want [][]string) bool {
+	return len(got) == len(want) && rulesKnown(got, want)
+}
+
+func classifyRule(out string) (ownership, bool, bool) {
 	if !strings.Contains(out, "lookup") {
-		return 0, false
+		return 0, false, false
 	}
 	n := 0
+	conflict := false
+	foreign := false
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
-		pri, rest, ok := strings.Cut(line, ":")
-		if !ok {
-			return 0, false
+		pri, rest, found := strings.Cut(line, ":")
+		if !found {
+			return 0, false, false
 		}
+		pri = strings.TrimSpace(pri)
 		fields := strings.Fields(rest)
-		lookup := pair(fields, "lookup")
-		if strings.TrimSpace(pri) != RulePriority && lookup != RouteTable {
+		if len(fields) == 0 {
+			return 0, false, false
+		}
+		if ruleOwned(pri, fields) {
+			n++
 			continue
 		}
-		n++
-		if !ruleOwned(strings.TrimSpace(pri), fields) {
-			return ownForeign, true
+		if pri == RulePriority || pair(fields, "lookup") == RouteTable {
+			foreign = true
 		}
+		if hasPair(fields, "fwmark", FWMark) {
+			conflict = true
+		}
+	}
+	if foreign {
+		return ownForeign, conflict, true
 	}
 	switch n {
 	case 0:
-		return ownAbsent, true
+		return ownAbsent, conflict, true
 	case 1:
-		return ownYes, true
+		return ownYes, conflict, true
 	default:
-		return ownForeign, true
+		return ownForeign, conflict, true
 	}
 }
 
@@ -884,18 +1047,17 @@ func classifyRoute(out string) (ownership, bool) {
 
 func routeOwned(line string) bool {
 	fields := strings.Fields(line)
-	if len(fields) < 4 || fields[0] != "local" || (fields[1] != "default" && fields[1] != "0.0.0.0/0") {
-		return false
-	}
-	if !hasPair(fields, "dev", "lo") || !hasPair(fields, "table", RouteTable) {
-		return false
-	}
-	for _, tok := range fields {
-		if tok == "via" {
-			return false
+	for _, dst := range []string{"default", "0.0.0.0/0"} {
+		for _, seq := range [][]string{
+			{"local", dst, "dev", "lo", "table", RouteTable, "scope", "host"},
+			{"local", dst, "dev", "lo", "scope", "host", "table", RouteTable},
+		} {
+			if slices.Equal(fields, seq) {
+				return true
+			}
 		}
 	}
-	return true
+	return false
 }
 
 func namesOK(out string) bool {
@@ -923,60 +1085,101 @@ func setNamed(out string) bool {
 	return false
 }
 
-func classifySet(out string) (ownership, bool) {
+func classifySet(out string, want []string) (ownership, bool) {
 	if strings.TrimSpace(out) == "" {
 		return 0, false
 	}
-	header := false
-	kind := false
-	name := false
-	members := false
-	count := 0
+	name, kind, header, members := false, false, false, false
+	got := map[string]int{}
 	for _, raw := range strings.Split(out, "\n") {
 		line := strings.TrimSpace(raw)
 		switch {
 		case line == "":
 			continue
 		case line == "Name: "+SetBypass:
+			if name {
+				return 0, false
+			}
 			name = true
-		case strings.HasPrefix(line, "Type:"):
-			if strings.TrimSpace(strings.TrimPrefix(line, "Type:")) != "hash:net" {
-				return ownForeign, true
+		case line == "Type: hash:net":
+			if kind {
+				return 0, false
 			}
 			kind = true
+		case strings.HasPrefix(line, "Type:"):
+			return ownForeign, true
 		case strings.HasPrefix(line, "Header:"):
-			if !strings.Contains(line, "comment") {
+			if header || !headerOK(line) {
 				return ownForeign, true
 			}
 			header = true
+		case strings.HasPrefix(line, "Revision:"), strings.HasPrefix(line, "Size in memory:"), strings.HasPrefix(line, "References:"), strings.HasPrefix(line, "Number of entries:"):
 		case line == "Members:":
+			if members {
+				return 0, false
+			}
 			members = true
 		case members:
-			if !memberOwned(line) {
-				return ownForeign, true
-			}
-			count++
+			got[line]++
+		default:
+			return 0, false
 		}
 	}
 	if !name || !kind || !header || !members {
 		return 0, false
 	}
-	if count == 0 {
-		return ownEmpty, true
+	expect := map[string]struct{}{}
+	for _, cidr := range want {
+		expect[strings.Join(memberFields(cidr), " ")] = struct{}{}
 	}
-	return ownYes, true
+	for line, n := range got {
+		if n != 1 {
+			return ownForeign, true
+		}
+		if _, ok := expect[strings.Join(strings.Fields(line), " ")]; !ok {
+			return ownForeign, true
+		}
+	}
+	switch {
+	case len(got) == 0:
+		return ownEmpty, true
+	case len(got) == len(expect):
+		return ownYes, true
+	default:
+		return ownPartial, true
+	}
 }
 
-func memberOwned(line string) bool {
-	fields := strings.Fields(line)
-	if len(fields) != 3 || fields[1] != "comment" {
-		return false
+func memberFields(cidr string) []string {
+	return []string{cidr, "comment", `"` + ownComment + `"`}
+}
+
+func headerOK(line string) bool {
+	fields := strings.Fields(strings.TrimPrefix(line, "Header:"))
+	sawFamily, sawInet, sawComment := false, false, false
+	for i := 0; i < len(fields); i++ {
+		switch fields[i] {
+		case "family":
+			if i+1 >= len(fields) || fields[i+1] != "inet" {
+				return false
+			}
+			sawFamily, sawInet = true, true
+			i++
+		case "comment":
+			sawComment = true
+		case "hashsize", "maxelem":
+			if i+1 >= len(fields) {
+				return false
+			}
+			if _, err := strconv.Atoi(fields[i+1]); err != nil {
+				return false
+			}
+			i++
+		default:
+			return false
+		}
 	}
-	if strings.Trim(fields[2], `"`) != ownComment {
-		return false
-	}
-	p, err := netip.ParsePrefix(fields[0])
-	return err == nil && p.IsValid() && p.Addr().Is4()
+	return sawFamily && sawInet && sawComment
 }
 
 func linkOK(out, iface string) bool {

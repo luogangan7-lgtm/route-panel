@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -28,6 +29,10 @@ const (
 	bootMeta   = "jffs/scripts/services-start.routepanel-meta"
 	maxScript  = 1 << 20
 )
+
+// beforeScriptCommit runs after a replacement file is ready and before it is renamed into place.
+// Tests use it to change the original between the read and the commit.
+var beforeScriptCommit func(*os.Root) error
 
 // InstallBootHook appends the marked block under root/jffs/scripts/services-start.
 // The original bytes are stored beside it first. live must be set to allow a real /jffs root.
@@ -110,7 +115,7 @@ func installBoot(r *os.Root) error {
 		if !same {
 			return fail(ErrUnknown, "script")
 		}
-		return replaceScript(r, compose(original), modeOrDefault(existed, mode))
+		return replaceScript(r, compose(original), modeOrDefault(existed, mode), current, exists)
 	}
 	if bytes.Contains(current, []byte(bootBegin)) {
 		return fail(ErrUnknown, "script")
@@ -133,13 +138,7 @@ func installBoot(r *os.Root) error {
 	if err := syncDir(r, "jffs/scripts"); err != nil {
 		return fail(ErrFailed, "script")
 	}
-	if err := replaceScript(r, compose(current), metaMode); err != nil {
-		if rerr := restoreUninstall(r, current, exists, metaMode); rerr != nil {
-			return rerr
-		}
-		return err
-	}
-	return nil
+	return replaceScript(r, compose(current), metaMode, current, exists)
 }
 
 func uninstallBoot(r *os.Root) error {
@@ -188,26 +187,75 @@ func removeBackup(r *os.Root) error {
 
 func restoreUninstall(r *os.Root, original []byte, existed bool, mode os.FileMode) error {
 	if !existed {
-		if err := r.Remove(bootScript); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fail(ErrFailed, "script")
-		}
-		return syncDir(r, "jffs/scripts")
+		return removeMatched(r, compose(original))
 	}
-	return replaceScript(r, original, modeOrDefault(true, mode))
+	return replaceScript(r, original, modeOrDefault(true, mode), compose(original), true)
 }
 
-func replaceScript(r *os.Root, data []byte, mode os.FileMode) error {
+func removeMatched(r *os.Root, want []byte) error {
+	f, err := lockScript(r)
+	if err != nil {
+		return err
+	}
+	defer unlockScript(f)
+	body, err := readFD(f)
+	if err != nil || !bytes.Equal(body, want) {
+		return fail(ErrConflict, "script")
+	}
+	if err := r.Remove(bootScript); err != nil {
+		return fail(ErrFailed, "script")
+	}
+	if err := syncDir(r, "jffs/scripts"); err != nil {
+		return fail(ErrFailed, "script")
+	}
+	return nil
+}
+
+func replaceScript(r *os.Root, data []byte, mode os.FileMode, prev []byte, had bool) error {
 	if len(data) > maxScript {
+		return fail(ErrUnknown, "script")
+	}
+	if had {
+		f, err := lockScript(r)
+		if err != nil {
+			return err
+		}
+		defer unlockScript(f)
+		body, err := readFD(f)
+		if err != nil || !bytes.Equal(body, prev) {
+			return fail(ErrConflict, "script")
+		}
+	} else if _, err := r.Lstat(bootScript); !errors.Is(err, os.ErrNotExist) {
 		return fail(ErrUnknown, "script")
 	}
 	if err := writeNew(r, bootNew, data, false); err != nil {
 		return err
 	}
-	if err := r.Rename(bootNew, bootScript); err != nil {
+	if err := r.Chmod(bootNew, mode.Perm()); err != nil {
 		_ = r.Remove(bootNew)
 		return fail(ErrFailed, "script")
 	}
-	if err := r.Chmod(bootScript, mode.Perm()); err != nil {
+	if beforeScriptCommit != nil {
+		if err := beforeScriptCommit(r); err != nil {
+			_ = r.Remove(bootNew)
+			return err
+		}
+	}
+	if had {
+		body, exists, err := readScript(r)
+		if err != nil || !exists || !bytes.Equal(body, prev) {
+			_ = r.Remove(bootNew)
+			if err != nil {
+				return err
+			}
+			return fail(ErrConflict, "script")
+		}
+	} else if _, err := r.Lstat(bootScript); !errors.Is(err, os.ErrNotExist) {
+		_ = r.Remove(bootNew)
+		return fail(ErrConflict, "script")
+	}
+	if err := r.Rename(bootNew, bootScript); err != nil {
+		_ = r.Remove(bootNew)
 		return fail(ErrFailed, "script")
 	}
 	if err := syncDir(r, "jffs/scripts"); err != nil {
@@ -217,34 +265,88 @@ func replaceScript(r *os.Root, data []byte, mode os.FileMode) error {
 }
 
 func writeNew(r *os.Root, name string, data []byte, excl bool) error {
-	info, err := r.Lstat(name)
-	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+	if len(data) > maxScript {
 		return fail(ErrUnknown, "script")
 	}
-	flag := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
-	if excl {
-		if err == nil {
+	info, err := r.Lstat(name)
+	switch {
+	case err == nil:
+		if err := rejectPlain(info); err != nil {
+			return err
+		}
+		if excl {
 			return fail(ErrUnknown, "script")
 		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return fail(ErrUnknown, "script")
+		if err := r.Remove(name); err != nil {
+			return fail(ErrFailed, "script")
 		}
-		flag = os.O_CREATE | os.O_EXCL | os.O_WRONLY
+	case !errors.Is(err, os.ErrNotExist):
+		return fail(ErrUnknown, "script")
 	}
-	f, err := r.OpenFile(name, flag, 0600)
+	f, err := r.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return fail(ErrFailed, "script")
 	}
+	st, sterr := f.Stat()
 	_, werr := f.Write(data)
 	serr := f.Sync()
 	cerr := f.Close()
-	if werr != nil || serr != nil || cerr != nil {
-		if excl {
-			_ = r.Remove(name)
-		}
+	if sterr != nil || rejectPlain(st) != nil || werr != nil || serr != nil || cerr != nil {
+		_ = r.Remove(name)
 		return fail(ErrFailed, "script")
 	}
 	return nil
+}
+
+func rejectPlain(info os.FileInfo) error {
+	if info == nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return fail(ErrUnknown, "script")
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || uint64(st.Nlink) != 1 {
+		return fail(ErrUnknown, "script")
+	}
+	return nil
+}
+
+func lockScript(r *os.Root) (*os.File, error) {
+	info, err := r.Lstat(bootScript)
+	if err != nil || rejectPlain(info) != nil {
+		return nil, fail(ErrUnknown, "script")
+	}
+	f, err := r.OpenFile(bootScript, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, fail(ErrUnknown, "script")
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		_ = f.Close()
+		return nil, fail(ErrUnknown, "script")
+	}
+	st, err := f.Stat()
+	if err != nil || rejectPlain(st) != nil || !os.SameFile(info, st) {
+		unlockScript(f)
+		return nil, fail(ErrUnknown, "script")
+	}
+	return f, nil
+}
+
+func unlockScript(f *os.File) {
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	_ = f.Close()
+}
+
+func readFD(f *os.File) ([]byte, error) {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxScript+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxScript {
+		return nil, os.ErrInvalid
+	}
+	return b, nil
 }
 
 func bootParents(r *os.Root) error {
@@ -258,10 +360,10 @@ func bootParents(r *os.Root) error {
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+	if err != nil {
 		return fail(ErrUnknown, "script")
 	}
-	return nil
+	return rejectPlain(info)
 }
 
 func readScript(r *os.Root) ([]byte, bool, error) {
@@ -269,7 +371,7 @@ func readScript(r *os.Root) ([]byte, bool, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil || rejectPlain(info) != nil {
 		return nil, false, fail(ErrUnknown, "script")
 	}
 	b, err := readLimit(r, bootScript, maxScript)
