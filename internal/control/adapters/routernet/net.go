@@ -35,6 +35,7 @@ const (
 	lockFile        = "routepanel.lock"
 	markerFile      = "routepanel.marker"
 	markerNew       = "routepanel.marker.new"
+	liveNetDir      = "/jffs/routepanel-center/net"
 	maxProbe        = 256 << 10
 	maxMarker       = 4096
 	StateAbsent     = "absent"
@@ -179,7 +180,19 @@ type Adapter struct {
 
 // New requires an absolute-or-cleanable private directory and a Runner.
 // A nil Runner is refused so tests cannot fall through to the host network tools.
+// Paths under /jffs are refused. The center state directory uses NewLive.
 func New(dir string, run Runner) (*Adapter, error) {
+	return newAdapter(dir, run, false)
+}
+
+// NewLive allows only /jffs/routepanel-center/net, and only after each component
+// from / is a real directory. Tests keep using New, which still refuses every
+// /jffs path, so a unit test cannot open router storage.
+func NewLive(dir string, run Runner) (*Adapter, error) {
+	return newAdapter(dir, run, true)
+}
+
+func newAdapter(dir string, run Runner, live bool) (*Adapter, error) {
 	if run == nil || strings.TrimSpace(dir) == "" {
 		return nil, fail(ErrUnknown, "lock")
 	}
@@ -188,10 +201,46 @@ func New(dir string, run Runner) (*Adapter, error) {
 		return nil, fail(ErrUnknown, "lock")
 	}
 	abs = filepath.Clean(abs)
-	if abs == string(filepath.Separator) || abs == "/jffs" || strings.HasPrefix(abs, "/jffs/") {
+	if !allowStateDir(abs, live) {
 		return nil, fail(ErrUnknown, "lock")
 	}
+	if live {
+		root, err := openAdapterDir(abs)
+		if err != nil {
+			return nil, fail(ErrUnknown, "lock")
+		}
+		info, serr := root.Lstat(".")
+		cerr := root.Close()
+		if serr != nil || cerr != nil || !privateDir(info) {
+			return nil, fail(ErrUnknown, "lock")
+		}
+	}
 	return &Adapter{Dir: abs, Run: run}, nil
+}
+
+func allowStateDir(abs string, live bool) bool {
+	if abs == string(filepath.Separator) {
+		return false
+	}
+	if abs == "/jffs" || strings.HasPrefix(abs, "/jffs/") {
+		return live && abs == liveNetDir
+	}
+	return true
+}
+
+func openAdapterDir(abs string) (*os.Root, error) {
+	if abs == liveNetDir {
+		return OpenTree(string(filepath.Separator), "jffs", "routepanel-center", "net")
+	}
+	return OpenTree(abs)
+}
+
+func privateDir(info os.FileInfo) bool {
+	if info == nil || info.Mode()&os.ModeSymlink != 0 || info.Mode() != os.ModeDir|0700 {
+		return false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st.Uid == uint32(os.Geteuid())
 }
 
 // Apply installs owned rules or returns ErrBusy when the lock or marker is already held.
@@ -331,19 +380,15 @@ func (a *Adapter) withLock(fn func(*os.Root) error) error {
 	if a == nil || a.Run == nil {
 		return fail(ErrUnknown, "lock")
 	}
-	info, err := os.Lstat(a.Dir)
-	if err != nil || info.Mode()&os.ModeSymlink != 0 || info.Mode() != os.ModeDir|0700 {
-		return fail(ErrUnknown, "lock")
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || st.Uid != uint32(os.Geteuid()) {
-		return fail(ErrUnknown, "lock")
-	}
-	root, err := os.OpenRoot(a.Dir)
+	root, err := openAdapterDir(a.Dir)
 	if err != nil {
 		return fail(ErrUnknown, "lock")
 	}
 	defer root.Close()
+	info, err := root.Lstat(".")
+	if err != nil || !privateDir(info) {
+		return fail(ErrUnknown, "lock")
+	}
 	if err := rejectSymlink(root, lockFile); err != nil {
 		return err
 	}

@@ -23,10 +23,10 @@ const (
 		"# routepanel explicit hook; Apply does not install this block\n" +
 		"[ -x /jffs/scripts/routepanel.boot ] && /jffs/scripts/routepanel.boot\n" +
 		"# RP-ROUTEPANEL-END\n"
-	bootScript = "jffs/scripts/services-start"
-	bootNew    = "jffs/scripts/services-start.new"
-	bootBytes  = "jffs/scripts/services-start.routepanel-bytes"
-	bootMeta   = "jffs/scripts/services-start.routepanel-meta"
+	bootScript = "services-start"
+	bootNew    = "services-start.new"
+	bootBytes  = "services-start.routepanel-bytes"
+	bootMeta   = "services-start.routepanel-meta"
 	maxScript  = 1 << 20
 )
 
@@ -38,13 +38,9 @@ var beforeScriptCommit func(*os.Root) error
 // The original bytes are stored beside it first. live must be set to allow a real /jffs root.
 // Apply never calls this.
 func InstallBootHook(root string, live bool) error {
-	abs, err := bootRoot(root, live)
+	r, err := openScripts(root, live)
 	if err != nil {
 		return err
-	}
-	r, err := os.OpenRoot(abs)
-	if err != nil {
-		return fail(ErrUnknown, "script")
 	}
 	defer r.Close()
 	return installBoot(r)
@@ -53,16 +49,24 @@ func InstallBootHook(root string, live bool) error {
 // UninstallBootHook restores the bytes saved by InstallBootHook.
 // It refuses when the file no longer matches that saved prefix plus the marked block.
 func UninstallBootHook(root string, live bool) error {
-	abs, err := bootRoot(root, live)
+	r, err := openScripts(root, live)
 	if err != nil {
 		return err
 	}
-	r, err := os.OpenRoot(abs)
-	if err != nil {
-		return fail(ErrUnknown, "script")
-	}
 	defer r.Close()
 	return uninstallBoot(r)
+}
+
+func openScripts(root string, live bool) (*os.Root, error) {
+	abs, err := bootRoot(root, live)
+	if err != nil {
+		return nil, err
+	}
+	r, err := OpenTree(abs, "jffs", "scripts")
+	if err != nil {
+		return nil, fail(ErrUnknown, "script")
+	}
+	return r, nil
 }
 
 func bootRoot(root string, live bool) (string, error) {
@@ -77,8 +81,7 @@ func bootRoot(root string, live bool) (string, error) {
 	if !live && livePath(abs) {
 		return "", fail(ErrUnknown, "script")
 	}
-	info, err := os.Lstat(abs)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+	if live && abs != string(filepath.Separator) {
 		return "", fail(ErrUnknown, "script")
 	}
 	return abs, nil
@@ -135,7 +138,7 @@ func installBoot(r *os.Root) error {
 		_ = r.Remove(bootBytes)
 		return err
 	}
-	if err := syncDir(r, "jffs/scripts"); err != nil {
+	if err := syncDir(r, "."); err != nil {
 		return fail(ErrFailed, "script")
 	}
 	return replaceScript(r, compose(current), metaMode, current, exists)
@@ -179,7 +182,7 @@ func removeBackup(r *os.Root) error {
 	if err := r.Remove(bootMeta); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fail(ErrFailed, "script")
 	}
-	if err := syncDir(r, "jffs/scripts"); err != nil {
+	if err := syncDir(r, "."); err != nil {
 		return fail(ErrFailed, "script")
 	}
 	return nil
@@ -205,7 +208,7 @@ func removeMatched(r *os.Root, want []byte) error {
 	if err := r.Remove(bootScript); err != nil {
 		return fail(ErrFailed, "script")
 	}
-	if err := syncDir(r, "jffs/scripts"); err != nil {
+	if err := syncDir(r, "."); err != nil {
 		return fail(ErrFailed, "script")
 	}
 	return nil
@@ -258,7 +261,7 @@ func replaceScript(r *os.Root, data []byte, mode os.FileMode, prev []byte, had b
 		_ = r.Remove(bootNew)
 		return fail(ErrFailed, "script")
 	}
-	if err := syncDir(r, "jffs/scripts"); err != nil {
+	if err := syncDir(r, "."); err != nil {
 		return fail(ErrFailed, "script")
 	}
 	return nil
@@ -350,12 +353,6 @@ func readFD(f *os.File) ([]byte, error) {
 }
 
 func bootParents(r *os.Root) error {
-	for _, dir := range []string{"jffs", "jffs/scripts"} {
-		info, err := r.Lstat(dir)
-		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return fail(ErrUnknown, "script")
-		}
-	}
 	info, err := r.Lstat(bootScript)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

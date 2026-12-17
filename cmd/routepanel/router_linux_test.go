@@ -209,6 +209,9 @@ func TestRouterCompileAndView(t *testing.T) {
 	if pub.Listen == nil || pub.Listen.Redir != 17990 || pub.Listen.Tproxy != 17991 || pub.Listen.AllowLan || pub.Groups[0] != "ENTRY" || pub.Providers[0] != "ads" {
 		t.Fatal("listen, group, or rule provider summary")
 	}
+	if pub.DNSHost != "127.0.0.1" || pub.DNSPort != 23453 {
+		t.Fatal("dns listen summary")
+	}
 	raw, _ := json.Marshal(pub)
 	assertClean(t, "summary", string(raw))
 	bundle, err := coreconfig.Compile(profile, strings.Repeat("ab", 32))
@@ -328,7 +331,7 @@ func TestRouterLifecycle(t *testing.T) {
 		t.Fatal("rollback network", net.calls)
 	}
 	plan := net.plans[len(net.plans)-1]
-	if plan.Redir != 17990 || plan.Tproxy != 17991 || plan.Mixed != routerMixed || plan.Controller != routerController || plan.AllowLan || plan.Tun || !plan.DNS || plan.Bind != "127.0.0.1" {
+	if plan.Redir != 17990 || plan.Tproxy != 17991 || plan.Mixed != routerMixed || plan.Controller != routerController || plan.AllowLan || plan.Tun || !plan.DNS || plan.Bind != "127.0.0.1" || plan.DNSHost != "127.0.0.1" || plan.DNSPort != 23453 {
 		t.Fatal("network plan")
 	}
 }

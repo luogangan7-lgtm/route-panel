@@ -1,0 +1,577 @@
+//go:build routepanel_center && !routepanel_trial
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/center"
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/routernet"
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/standalone"
+)
+
+// errNetworkFailed is the only failure text a network call returns for a
+// rejected or incomplete change. Tool and state failures use errNetworkUnavailable.
+var errNetworkFailed = errors.New("network_failed")
+
+// Compiler default when version 2 enables DNS and omits dns.listen.
+const (
+	defaultDNSHost = "127.0.0.1"
+	defaultDNSPort = 23453
+)
+
+const (
+	helperRel  = "routepanel.boot"
+	helperNew  = "routepanel.boot.new"
+	helperMode = os.FileMode(0700)
+)
+
+// beforeDropHelper, when set, runs before an owned helper is removed.
+// Tests use it to fail that removal. Production leaves it nil.
+var beforeDropHelper func(*os.Root) error
+
+// bootHelperBody fails closed. The software-center manager is unpacked into
+// tmpfs only while a paired command runs, so boot cannot safely recheck and
+// reapply a saved generation. The hook may call this file; the file must not
+// touch iptables, nvram, or the core.
+var bootHelperBody = []byte("#!/bin/sh\n# Fail closed. Does not change firewall rules or start the core.\nexit 1\n")
+
+// centerNet is the production networkLifecycle. Tests pass a fake Runner,
+// Store, and boot root; live is set only for /jffs/routepanel-center/net.
+type centerNet struct {
+	dir       string
+	run       routernet.Runner
+	store     routernet.Store
+	conflicts routernet.Conflicts
+	bootRoot  string
+	live      bool
+}
+
+func newCenterNet(dir string, run routernet.Runner, store routernet.Store, conflicts routernet.Conflicts, bootRoot string, live bool) (*centerNet, error) {
+	if run == nil || strings.TrimSpace(dir) == "" || bootRoot == "" {
+		return nil, errNetworkUnavailable
+	}
+	n := &centerNet{dir: dir, run: run, store: store, conflicts: conflicts, bootRoot: bootRoot, live: live}
+	if _, err := n.adapter(); err != nil {
+		return nil, err
+	}
+	return n, nil
+}
+
+func openCenterNetwork(home string) (networkLifecycle, error) {
+	dir, err := ensureNetDir(home)
+	if err != nil {
+		return nil, err
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, errNetworkUnavailable
+	}
+	abs = filepath.Clean(abs)
+	live := abs == "/jffs/routepanel-center/net"
+	boot := home
+	if live {
+		boot = "/"
+	}
+	return newCenterNet(dir, routernet.Exec(), nil, routernet.Conflicts{}, boot, live)
+}
+
+func ensureNetDir(home string) (string, error) {
+	abs, err := filepath.Abs(home)
+	if err != nil {
+		return "", errNetworkUnavailable
+	}
+	abs = filepath.Clean(abs)
+	var parent *os.Root
+	switch {
+	case abs == "/jffs/routepanel-center":
+		parent, err = routernet.OpenTree("/", "jffs", "routepanel-center")
+	case abs == "/jffs" || strings.HasPrefix(abs, "/jffs/"):
+		return "", errNetworkUnavailable
+	default:
+		parent, err = routernet.OpenTree(abs)
+	}
+	if err != nil {
+		return "", errNetworkUnavailable
+	}
+	defer parent.Close()
+	if err := routernet.EnsureDir(parent, "net", 0700); err != nil {
+		return "", errNetworkUnavailable
+	}
+	return filepath.Join(abs, "net"), nil
+}
+
+func installedNetwork(f center.Files) (networkLifecycle, error) {
+	_, err := os.Lstat(f.Home)
+	if os.IsNotExist(err) {
+		return bootOnly{root: "/", live: true}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return openCenterNetwork(f.Home)
+}
+
+// bootOnly revokes the boot hook when the center home, and therefore the
+// marker directory, is already gone. It does not invent firewall deletions.
+type bootOnly struct {
+	root string
+	live bool
+}
+
+func (b bootOnly) Apply(context.Context, networkPlan) error { return errNetworkUnavailable }
+
+func (b bootOnly) Cleanup(context.Context) error { return nil }
+
+func (b bootOnly) SetBoot(_ context.Context, on bool) error {
+	if on {
+		return errNetworkFailed
+	}
+	if err := routernet.UninstallBootHook(b.root, b.live); err != nil {
+		return mapNet(err)
+	}
+	return removeBootHelper(b.root, b.live)
+}
+
+func (n *centerNet) adapter() (*routernet.Adapter, error) {
+	var (
+		a   *routernet.Adapter
+		err error
+	)
+	if n.live {
+		a, err = routernet.NewLive(n.dir, n.run)
+	} else {
+		a, err = routernet.New(n.dir, n.run)
+	}
+	if err != nil {
+		return nil, errNetworkUnavailable
+	}
+	a.Store = n.store
+	a.Conflicts = n.conflicts
+	return a, nil
+}
+
+func (n *centerNet) Apply(ctx context.Context, plan networkPlan) error {
+	if plan.Tun {
+		return n.reject(ctx)
+	}
+	if !wantsTakeover(plan) {
+		return n.Cleanup(ctx)
+	}
+	if !takeoverOK(plan) {
+		return n.reject(ctx)
+	}
+	iface, ip, mask, err := n.lan(ctx)
+	if err != nil {
+		_ = n.Cleanup(ctx)
+		return err
+	}
+	if !sameLAN(plan.DNSHost, ip) {
+		return n.reject(ctx)
+	}
+	a, err := n.adapter()
+	if err != nil {
+		_ = n.Cleanup(ctx)
+		return errNetworkUnavailable
+	}
+	if err := a.Apply(ctx, routernet.Spec{
+		Iface: iface, IP: ip, Mask: mask,
+		RedirPort: plan.Redir, TProxyPort: plan.Tproxy, DNSPort: plan.DNSPort,
+	}); err != nil {
+		_ = n.Cleanup(ctx)
+		return mapNet(err)
+	}
+	return nil
+}
+
+func (n *centerNet) Cleanup(ctx context.Context) error {
+	a, err := n.adapter()
+	if err != nil {
+		return errNetworkUnavailable
+	}
+	return mapNet(a.Cleanup(ctx, routernet.CleanupOption{}))
+}
+
+func (n *centerNet) SetBoot(_ context.Context, on bool) error {
+	if on {
+		if err := installBootHelper(n.bootRoot, n.live); err != nil {
+			return err
+		}
+		if err := routernet.InstallBootHook(n.bootRoot, n.live); err != nil {
+			if rerr := removeBootHelper(n.bootRoot, n.live); rerr != nil {
+				return rerr
+			}
+			return mapNet(err)
+		}
+		return nil
+	}
+	if err := routernet.UninstallBootHook(n.bootRoot, n.live); err != nil {
+		return mapNet(err)
+	}
+	return removeBootHelper(n.bootRoot, n.live)
+}
+
+func (n *centerNet) reject(ctx context.Context) error {
+	if err := n.Cleanup(ctx); err != nil {
+		return err
+	}
+	return errNetworkFailed
+}
+
+func wantsTakeover(plan networkPlan) bool {
+	return plan.AllowLan && (plan.Redir != 0 || plan.Tproxy != 0)
+}
+
+func takeoverOK(plan networkPlan) bool {
+	if plan.Bind != "*" && plan.Bind != "0.0.0.0" {
+		return false
+	}
+	if plan.Redir == 0 || plan.Tproxy == 0 || !plan.DNS || plan.DNSPort == 0 || plan.DNSHost == "" {
+		return false
+	}
+	host, err := netip.ParseAddr(plan.DNSHost)
+	if err != nil {
+		return false
+	}
+	host = host.Unmap()
+	if !host.Is4() || !host.IsPrivate() || host.IsLoopback() {
+		return false
+	}
+	return portsOK(plan.Redir, plan.Tproxy, plan.DNSPort, plan.Mixed, plan.Controller)
+}
+
+func portsOK(ports ...int) bool {
+	seen := make(map[int]bool, len(ports))
+	for _, port := range ports {
+		if port < 1 || port > 65535 || seen[port] {
+			return false
+		}
+		seen[port] = true
+	}
+	return true
+}
+
+func sameLAN(host, lan string) bool {
+	ip, err := netip.ParseAddr(host)
+	lanIP, err2 := netip.ParseAddr(lan)
+	if err != nil || err2 != nil {
+		return false
+	}
+	ip, lanIP = ip.Unmap(), lanIP.Unmap()
+	return ip.Is4() && ip.IsPrivate() && !ip.IsLoopback() && ip == lanIP
+}
+
+func (n *centerNet) lan(ctx context.Context) (string, string, string, error) {
+	st := n.store
+	if st == nil {
+		st = nvramReader{run: n.run}
+	}
+	iface, err1 := st.Get(ctx, "lan_ifname")
+	ip, err2 := st.Get(ctx, "lan_ipaddr")
+	mask, err3 := st.Get(ctx, "lan_netmask")
+	if err1 != nil || err2 != nil || err3 != nil {
+		return "", "", "", errNetworkUnavailable
+	}
+	iface, ip, mask = oneLine(iface), oneLine(ip), oneLine(mask)
+	if iface == "" || ip == "" || mask == "" {
+		return "", "", "", errNetworkFailed
+	}
+	return iface, ip, mask, nil
+}
+
+func oneLine(v string) string {
+	s := strings.TrimSpace(v)
+	if s == "" || strings.ContainsAny(s, "\r\n \t") {
+		return ""
+	}
+	return s
+}
+
+type nvramReader struct{ run routernet.Runner }
+
+func (n nvramReader) Get(ctx context.Context, key string) (string, error) {
+	switch key {
+	case "lan_ifname", "lan_ipaddr", "lan_netmask":
+	default:
+		return "", errNetworkUnavailable
+	}
+	out, err := n.run.Run(ctx, []string{"nvram", "get", key})
+	if err != nil || len(out) > 256 {
+		return "", errNetworkUnavailable
+	}
+	return string(out), nil
+}
+
+func mapNet(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, routernet.ErrTool) || errors.Is(err, routernet.ErrUnknown) {
+		return errNetworkUnavailable
+	}
+	return errNetworkFailed
+}
+
+func dnsEndpoint(raw json.RawMessage) (string, int, bool) {
+	if len(bytes.TrimSpace(raw)) == 0 || string(raw) == "null" {
+		return defaultDNSHost, defaultDNSPort, true
+	}
+	var text string
+	if json.Unmarshal(raw, &text) != nil || text == "" {
+		return "", 0, false
+	}
+	return parseDNSListen(text)
+}
+
+func parseDNSListen(raw string) (string, int, bool) {
+	if raw == "" || len(raw) > 128 || strings.ContainsAny(raw, " \t\r\n") {
+		return "", 0, false
+	}
+	host, portText, err := net.SplitHostPort(raw)
+	if err != nil {
+		return "", 0, false
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || ip.Zone() != "" {
+		return "", 0, false
+	}
+	ip = ip.Unmap()
+	if !ip.IsValid() || ip.IsUnspecified() || ip.IsMulticast() || !(ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()) {
+		return "", 0, false
+	}
+	if len(portText) > 1 && portText[0] == '0' {
+		return "", 0, false
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return "", 0, false
+	}
+	return ip.String(), port, true
+}
+
+func installBootHelper(root string, live bool) error {
+	r, err := openBoot(root, live)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	return putHelper(r)
+}
+
+func removeBootHelper(root string, live bool) error {
+	r, err := openBoot(root, live)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	return dropHelper(r)
+}
+
+func openBoot(root string, live bool) (*os.Root, error) {
+	if root == "" {
+		return nil, errNetworkFailed
+	}
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return nil, errNetworkUnavailable
+	}
+	abs = filepath.Clean(abs)
+	if live && abs != "/" {
+		return nil, errNetworkFailed
+	}
+	if !live && (abs == "/" || abs == "/jffs" || strings.HasPrefix(abs, "/jffs/")) {
+		return nil, errNetworkFailed
+	}
+	r, err := routernet.OpenTree(abs, "jffs", "scripts")
+	if err != nil {
+		return nil, errNetworkUnavailable
+	}
+	return r, nil
+}
+
+func putHelper(r *os.Root) error {
+	if err := helperParents(r); err != nil {
+		return err
+	}
+	body, exists, err := readHelper(r)
+	if err != nil {
+		return err
+	}
+	if exists {
+		if !bytes.Equal(body, bootHelperBody) {
+			return errNetworkFailed
+		}
+		return chmodHelper(r)
+	}
+	if err := writeHelperFile(r); err != nil {
+		return err
+	}
+	if err := r.Chmod(helperNew, helperMode); err != nil {
+		_ = r.Remove(helperNew)
+		return errNetworkFailed
+	}
+	if err := r.Rename(helperNew, helperRel); err != nil {
+		_ = r.Remove(helperNew)
+		return errNetworkFailed
+	}
+	if err := syncScripts(r); err != nil {
+		return errNetworkFailed
+	}
+	return nil
+}
+
+func dropHelper(r *os.Root) error {
+	if beforeDropHelper != nil {
+		if err := beforeDropHelper(r); err != nil {
+			return err
+		}
+	}
+	body, exists, err := readHelper(r)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	if !bytes.Equal(body, bootHelperBody) {
+		return errNetworkFailed
+	}
+	if err := r.Remove(helperRel); err != nil {
+		return errNetworkFailed
+	}
+	if err := syncScripts(r); err != nil {
+		return errNetworkFailed
+	}
+	return nil
+}
+
+func helperParents(r *os.Root) error {
+	info, err := r.Lstat(".")
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errNetworkUnavailable
+	}
+	return nil
+}
+
+func readHelper(r *os.Root) ([]byte, bool, error) {
+	info, err := r.Lstat(helperRel)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, errNetworkUnavailable
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, false, errNetworkFailed
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || uint64(st.Nlink) != 1 || info.Size() > 4096 {
+		return nil, false, errNetworkFailed
+	}
+	f, err := r.Open(helperRel)
+	if err != nil {
+		return nil, false, errNetworkUnavailable
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 4097))
+	if err != nil || len(b) > 4096 {
+		return nil, false, errNetworkUnavailable
+	}
+	return b, true, nil
+}
+
+func writeHelperFile(r *os.Root) error {
+	info, err := r.Lstat(helperNew)
+	switch {
+	case err == nil:
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return errNetworkFailed
+		}
+		if err := r.Remove(helperNew); err != nil {
+			return errNetworkFailed
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return errNetworkUnavailable
+	}
+	f, err := r.OpenFile(helperNew, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return errNetworkFailed
+	}
+	_, werr := f.Write(bootHelperBody)
+	serr := f.Sync()
+	cerr := f.Close()
+	if werr != nil || serr != nil || cerr != nil {
+		_ = r.Remove(helperNew)
+		return errNetworkFailed
+	}
+	return nil
+}
+
+func chmodHelper(r *os.Root) error {
+	info, err := r.Lstat(helperRel)
+	if err != nil || info.Mode().Perm() == helperMode {
+		if err != nil {
+			return errNetworkFailed
+		}
+		return nil
+	}
+	if err := r.Chmod(helperRel, helperMode); err != nil {
+		return errNetworkFailed
+	}
+	return nil
+}
+
+func syncScripts(r *os.Root) error {
+	d, err := r.Open(".")
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+// removeCenter stops a confirmed center, then drops owned rules and the boot
+// hook. A failed cleanup or boot revoke returns false before temporary files
+// are removed, so a retry still has the marker.
+func removeCenter(f center.Files, net networkLifecycle, stopped func() bool) bool {
+	_, err := os.Lstat(f.Home)
+	missing := os.IsNotExist(err)
+	if err != nil && !missing {
+		return false
+	}
+	if !missing && (f.Prepare() != nil || stopped == nil || !stopped()) {
+		return false
+	}
+	if !releaseNet(net) {
+		return false
+	}
+	if f.ClearTemporary() != nil {
+		return false
+	}
+	if missing {
+		return true
+	}
+	return standalone.ForgetCache(filepath.Join(f.Run, "engine")) == nil
+}
+
+func releaseNet(net networkLifecycle) bool {
+	if net == nil {
+		return false
+	}
+	ctx := context.Background()
+	if net.Cleanup(ctx) != nil {
+		return false
+	}
+	return net.SetBoot(ctx, false) == nil
+}

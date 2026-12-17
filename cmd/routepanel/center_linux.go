@@ -93,13 +93,7 @@ func command(args []string) bool {
 		}
 		return f.Enroll() == nil
 	case "remove-center":
-		if _, err := os.Lstat(f.Home); os.IsNotExist(err) {
-			return f.ClearTemporary() == nil
-		}
-		if f.Prepare() != nil || string(sendPanel(f, []byte("shutdown"))) != "stopped" {
-			return false
-		}
-		return f.ClearTemporary() == nil && standalone.ForgetCache(filepath.Join(f.Run, "engine")) == nil
+		return commandRemove(f)
 	case "panel":
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
@@ -276,7 +270,21 @@ func (s *service) request(raw []byte) ([]byte, bool) {
 	return viewBytes(panelView{Code: "working", Operation: s.op}), false
 }
 
+func commandRemove(f center.Files) bool {
+	net, err := installedNetwork(f)
+	if err != nil {
+		return false
+	}
+	return removeCenter(f, net, func() bool {
+		return string(sendPanel(f, []byte("shutdown"))) == "stopped"
+	})
+}
+
 func listenPanel(ctx context.Context, f center.Files) error {
+	net, err := openCenterNetwork(f.Home)
+	if err != nil {
+		return err
+	}
 	l, cleanup, err := standalone.ListenLocal(broker(f))
 	if err != nil {
 		return err
@@ -284,7 +292,7 @@ func listenPanel(ctx context.Context, f center.Files) error {
 	release := sync.OnceFunc(cleanup)
 	defer release()
 	ctx, cancel := context.WithCancel(ctx)
-	s := service{p: newPanel(ctx, f, nil), code: "idle"}
+	s := service{p: newPanel(ctx, f, net), code: "idle"}
 	defer func() {
 		cancel()
 		if s.job != nil {
