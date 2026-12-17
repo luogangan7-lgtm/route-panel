@@ -127,3 +127,19 @@ DNS 地址只接受三类：裸 IPv4（写成 `udp://<ip>:53`）、`udp://` 或 
 - `allowLan: true` 时，`bindAddress` 只能是 `*` 或 `0.0.0.0`。这会监听全部 IPv4 接口，包括 WAN；编译器不生成防火墙。不要把控制器地址写进这里。
 
 `redirPort` 和 `tproxyPort` 可省略或为 0，表示关闭。非 0 时为 1–65535，并与 mixed、controller 彼此不同。`tun` 是可选布尔，默认 `false`，输出只有 `{"enable": true|false}`。Mihomo v1.19.35 在 `enable: true` 且省略其他字段时，仍会套用自己的默认，其中包括 `auto-route: true` 和 DNS 劫持。本编译器不清除这些默认，因此 `tun: true` 的配置还不能拿到设备上运行；那一步要另作授权，并先写明路由和劫持字段。
+
+## 流量接管适配器（未接入）
+
+当前软件中心配对版不会调用流量接管，也不会修改 iptables、ipset、策略路由、dnsmasq 或 `/jffs/scripts/services-start`。手机和电脑的默认上网路径保持原状。下面是适配器 `internal/control/adapters/routernet` 的边界，供以后单独授权的步骤核对。
+
+适配器只使用调用方传入的 0700 状态目录。`Apply` 对 `routepanel.lock` 做非阻塞独占 flock；锁被占用，或已经有本适配器留下的 marker 时，再次 `Apply` 返回 busy，不追加规则。marker 只记录接口、LAN 地址、前缀和三个端口，不含凭据。任一步失败会按相反顺序撤销本次已经完成的步骤并去掉 marker；撤销本身失败时保留 marker，以便 `Cleanup` 重试。`Cleanup` 可重复调用。没有 marker 时，只有显式 `AllowWithoutMarker` 才会删除带 `routepanel` 注释的自有规则。同名链、集合或策略路由若缺少该注释、类型不符，或优先级/表里还有别的规则，则整次拒绝，不 flush、不删除。
+
+DNS 不改 dnsmasq 配置。原因是版本 2 已经把 DNS 限制在回环、RFC 1918、ULA 或链路本地地址上，接管只需要把局域网发往 53 的查询送到这个已经绑定的监听器。nat 自有链 `routepanel_nat` 对 LAN 接口进入的 UDP/TCP 53 做 DNAT，目标是 `<lan_ip>:<dnsPort>`。其余 LAN TCP 先跳过旁路集合，再 REDIRECT 到 `redirPort`。内核在 PREROUTING 上先走 mangle、后走 nat，所以 mangle 自有链 `routepanel_mangle` 必须先对旁路目的地址和 UDP 53 RETURN，再把其余 LAN UDP TPROXY 到 `tproxyPort` 并标记 `0x1/0x1`。nat 跳转先于 mangle 跳转安装，避免出现只劫持了 UDP、还没有把 53 交回 DNS 的窗口。
+
+直连白名单是 ipset `routepanel_bypass`（`hash:net`，条目注释 `routepanel`）：`0.0.0.0/8`、`10.0.0.0/8`、`100.64.0.0/10`、`127.0.0.0/8`、`169.254.0.0/16`、`172.16.0.0/12`、`192.0.0.0/24`、`192.0.2.0/24`、`192.168.0.0/16`、`198.51.100.0/24`、`203.0.113.0/24`、`224.0.0.0/4`、`240.0.0.0/4`、`255.255.255.255/32`，以及当前 LAN 前缀。不放入 `198.18.0.0/15`，因为版本 2 的 fake-ip 固定为 `198.18.0.1/16`，绕过该段会让这些地址无法进入代理。
+
+策略路由固定为表 `159`、优先级 `15900`：`ip route add local 0.0.0.0/0 dev lo table 159`，以及 `ip rule add fwmark 0x1/0x1 lookup 159 priority 15900`。`Apply` 前若表 159 已有路由、优先级 15900 已有规则，或自有名字已被占用，拒绝且不删除。`Cleanup` 只删除与上述完全一致的规则；`fwmark 0x1`（全掩码）或其他附加匹配不算自有。`Cleanup` 的删除顺序是 mangle 跳转、nat 跳转、ip rule、ip route、mangle 链、nat 链、ipset，最后删除 marker。不卸载 `xt_TPROXY`，避免影响别人已经加载的模块。
+
+已知冲突位可由调用方注入，否则用 `nvram get` 读取：`wrs_protect_enable`、`qos_enable`、`bwdpi_enable` 必须为 `0`；`fc_disable` 与 `ctf_disable` 至少一项为 `1`（对应加速已关），任一项为 `0` 则拒绝。缺项、不是 `0`/`1`，或两条加速项都不存在时返回 unknown，不当作可以接管。LAN 接口、地址和掩码同样可由调用方注入；地址必须是 IPv4 私网，掩码为连续的 `/8`–`/30`。redir、tproxy、DNS 三个端口都要在 1–65535 且互不相同。命令失败只返回上述分类和步骤名，不回传命令输出。
+
+开机脚本只有 `InstallBootHook` / `UninstallBootHook` 会改 `<根>/jffs/scripts/services-start`。`Apply` 不调用它们。写入前把原文件字节和权限存到同目录的 `services-start.routepanel-bytes`；卸载仅在当前内容仍等于原字节加上标记块时按备份恢复。标记块是 `RP-ROUTEPANEL-BEGIN` 到 `RP-ROUTEPANEL-END`，里面只在 `/jffs/scripts/routepanel.boot` 存在且可执行时调用它。未显式允许时拒绝根 `/` 和真实 `/jffs`。测试只使用临时根。
