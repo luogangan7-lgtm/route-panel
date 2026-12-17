@@ -493,10 +493,11 @@ func TestRouterFailureReclaim(t *testing.T) {
 	assertClean(t, "launch failure", code)
 
 	net.calls, eng.calls = nil, nil
-	net.fail = "apply"
+	net.fail = ""
 	eng.bump = 99
 	code = p.execute(panelCommand{Action: "router_start", Revision: 1})
-	if code != "network_failed" || code == "unknown" || eng.running || !saw(eng.calls, "stop") || !saw(net.calls, "cleanup") {
+	if code != "engine_failed" || eng.running || !saw(eng.calls, "stop") || !saw(net.calls, "cleanup") ||
+		saw(eng.calls, "rollback") || saw(net.calls, "apply") {
 		t.Fatal("bumped revision", code, eng.rev, eng.running, eng.calls, net.calls)
 	}
 	assertClean(t, "bumped start", code)

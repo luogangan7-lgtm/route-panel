@@ -413,6 +413,13 @@ func (p *panel) execute(c panelCommand) string {
 		if !p.holdCore(false) {
 			return p.failAttach(prev, prev.LastChange, "engine_failed")
 		}
+		current, err := p.inspect()
+		if err != nil || !current.Running || current.Revision != prev.Revision || current.LastChange != prev.LastChange {
+			if err != nil {
+				return p.failAttach(prev, prev.LastChange, "engine_failed")
+			}
+			return p.failAttach(current, current.LastChange, "engine_failed")
+		}
 		if code := p.attachRouter(prev.LastChange); code != "" {
 			return p.failAttach(prev, prev.LastChange, code)
 		}
