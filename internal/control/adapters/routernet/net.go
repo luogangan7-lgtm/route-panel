@@ -961,11 +961,29 @@ func rulesKnown(got, want [][]string) bool {
 		return false
 	}
 	for i := range got {
-		if !slices.Equal(got[i], want[i]) {
+		if !slices.Equal(canonicalRule(got[i]), canonicalRule(want[i])) {
 			return false
 		}
 	}
 	return true
+}
+
+// iptables -S prints an implicit "-m tcp"/"-m udp" match immediately after
+// "-p tcp"/"-p udp" when the rule uses a protocol option such as --dport.
+// The kernel expression is the same as omitting that redundant match; keep
+// every other token, including extra matches and ordering, exact.
+func canonicalRule(fields []string) []string {
+	out := make([]string, 0, len(fields))
+	for i := 0; i < len(fields); i++ {
+		if i >= 2 && i+1 < len(fields) && fields[i] == "-m" &&
+			fields[i-2] == "-p" && fields[i-1] == fields[i+1] &&
+			(fields[i+1] == "tcp" || fields[i+1] == "udp") {
+			i++
+			continue
+		}
+		out = append(out, fields[i])
+	}
+	return out
 }
 
 func rulesEqual(got, want [][]string) bool {

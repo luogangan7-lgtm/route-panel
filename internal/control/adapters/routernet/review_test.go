@@ -453,6 +453,41 @@ func TestReviewCleanupRecoversExactPrefix(t *testing.T) {
 	}
 }
 
+func TestReviewIPTablesSProtocolModules(t *testing.T) {
+	f := &fake{}
+	a := ready(t, f)
+	if err := a.Apply(context.Background(), specOK()); err != nil {
+		t.Fatal(err)
+	}
+	s := installedFrom(wantMutations())
+	addModules := func(rules [][]string) {
+		for i, fields := range rules {
+			for j := 0; j+1 < len(fields); j++ {
+				if fields[j] == "-p" && (fields[j+1] == "tcp" || fields[j+1] == "udp") {
+					next := append([]string(nil), fields[:j+2]...)
+					next = append(next, "-m", fields[j+1])
+					next = append(next, fields[j+2:]...)
+					rules[i] = next
+					break
+				}
+			}
+		}
+	}
+	addModules(s.natRules)
+	addModules(s.mangleRules)
+	f.out = s.reply()
+	st, err := a.Status(context.Background())
+	if err != nil || st.State != StateApplied {
+		t.Fatalf("real iptables -S form rejected: %+v %v", st, err)
+	}
+	f.mu.Lock()
+	f.calls = nil
+	f.mu.Unlock()
+	if err := a.Cleanup(context.Background(), CleanupOption{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type installed struct {
 	natChain, mangleChain bool
 	natRules, mangleRules [][]string
