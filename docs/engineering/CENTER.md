@@ -143,3 +143,26 @@ DNS 不改 dnsmasq 配置。原因是版本 2 已经把 DNS 限制在回环、RF
 已知冲突位可由调用方注入，否则用 `nvram get` 读取：`wrs_protect_enable`、`qos_enable`、`bwdpi_enable` 必须为 `0`；`fc_disable` 与 `ctf_disable` 至少一项为 `1`（对应加速已关），任一项为 `0` 则拒绝。缺项、不是 `0`/`1`，或两条加速项都不存在时返回 unknown，不当作可以接管。LAN 接口、地址和掩码同样可由调用方注入；地址必须是 IPv4 私网，掩码为连续的 `/8`–`/30`。redir、tproxy、DNS 三个端口都要在 1–65535 且互不相同。命令失败只返回上述分类和步骤名，不回传命令输出。
 
 开机脚本只有 `InstallBootHook` / `UninstallBootHook` 会改 `<根>/jffs/scripts/services-start`。`Apply` 不调用它们。写入前把原文件字节和权限存到同目录的 `services-start.routepanel-bytes`。替换使用新建的临时文件再改名，不用 `O_TRUNC`。脚本、临时文件或备份若是硬链接、符号链接或非普通文件，直接拒绝，不改原字节。改名前对原文件加锁并再读一遍；字节已经变了就停下，保留现场。卸载仅在当前内容仍等于原字节加上标记块时按备份恢复。标记块是 `RP-ROUTEPANEL-BEGIN` 到 `RP-ROUTEPANEL-END`，里面只在 `/jffs/scripts/routepanel.boot` 存在且可执行时调用它。未显式允许时拒绝根 `/` 和真实 `/jffs`。测试只使用临时根。
+## 路由器模式后端
+
+配对进程在版本 1 回环订阅之外，接受一份路由器模式文档。页面仍由 [#167](https://github.com/luogangan7-lgtm/route-panel/issues/167) 修改；当前页面不会发送这些动作。系统路由、防火墙和开机项只通过注入的 `networkLifecycle` 生效。软件中心构建把该接口留空，因此确认路由器模式时返回 `network_unavailable`，并停止刚拉起的内核，不会改成直连，也不会写 `/jffs`。真实 `routernet` 接线留给 [#159](https://github.com/luogangan7-lgtm/route-panel/issues/159) 之后的小卡。
+
+文档是 JSON 对象，字段与上面的版本 2 编译器相同，但调用方不写 `version`、`mode`、`mixedPort` 或 `controllerPort`。后端固定写成版本 2、`mode: router`、混合端口 28741、控制器 `127.0.0.1:28742`。可选 `boot` 默认 false，只有显式 `true` 才会在网络接口上请求开机项。`sources`、`pools`、`groups`、`ruleProviders`、`rules`、`fallback`、`listen`、`dns` 和 `allowInsecureHTTP` 原样进入编译器。来源 ID 就是稳定标签。
+
+明文 `http://` 订阅或规则地址必须同时满足文档里的 `allowInsecureHTTP: true` 和本次命令的 `AllowHTTP: true`。少一个都返回 `http_denied`，不保存、不访问该地址。视图、错误和日志只带固定分类，不回显 URL、请求头、节点名、密码或原始系统输出。私有文件 `router` 与版本 1 的 `sources` 分开，权限 0600，带校验和。`Rename` 之前的失败保留旧文件并返回 `save_failed`；`Rename` 成功即提交，之后的目录同步失败不再把这份新文件报成失败。回读与新内容不一致时写回旧字节再报错。旧的一代仍留在文件里，可以回退。版本 1 来源记录仍可读取。路由器一代在 `sources` 里只追加一条本地标记（协议名 `router`），用来维持原有的版本链。
+
+动作沿用现有操作号、版本号和单任务队列。预览确认号、两分钟过期、重复确认和冲突语义与回环订阅相同。确认时命令的版本号还必须等于预览创建时的版本号和当前状态，否则返回 `expired` 或 `conflict`。进程重启后内存里的确认草稿消失，旧确认号不能再生效。`status` 在当前一代是路由器配置，或有未过期的路由器预览时，增加 `Router`。预览期间同时填原来的 `Preview.Confirm` 和 `Preview.Expires`，方便沿用确认按钮。`Router` 只含来源 ID 与类型、节点个数、池 ID/类型/成员/url-test 的 interval、tolerance、timeout、策略组 ID、规则条数、规则集 ID、fallback、是否允许明文、listen 摘要、DNS 是否启用、boot、applied 和已保存的 `Change`。
+
+| 动作 | 作用 |
+| --- | --- |
+| `router_preview` | 分段上传文档，编译版本 2，再向内核要确认号。分段规则与 `import` 相同，上限 256 KiB |
+| `router_apply` / `apply` | 用预览确认号保存并切换。内核已运行后先 `Cleanup` 再 `Apply` |
+| `router_cancel` / `cancel` | 放弃未过期的路由器预览 |
+| `router_rollback` / `rollback` | 预览上一份已确认配置。回到路由器文档时重新 `Apply`；回到版本 1 时只 `Cleanup` |
+| `router_start` / `start` | 拉起已保存的一代。若该代是路由器文档，启动后再套网络规则 |
+| `router_stop` / `stop` | 停止内核。该代曾经 `Apply` 成功时再 `Cleanup` |
+| `status` | 原视图；符合条件时带 `Router` |
+
+确认顺序是：编译通过，内核预览，用户确认，私有保存，内核切换成功，然后 `Cleanup` + `Apply`。网络、开机、拉起或 `Cleanup` 失败时直接停止本次内核并再 `Cleanup`，不经过 `stop` 的版本号和运行中检查，也不把流量改成直连。若这次切换已经离开上一份已确认的路由器配置或版本 1 来源，会先尝试恢复那一份并重新套上它的网络；恢复成功也不把本次操作报成 `applied` 或 `started`。没有网络适配器时不恢复，只停内核。固定分类还有 `router_rejected`、`router_source`、`router_node`、`router_pool`、`router_group`、`router_provider`、`router_rule`、`router_fallback`、`router_dns`、`router_listen`、`http_denied`、`network_unavailable` 和 `network_failed`。过期、冲突、未改变、保存失败和内核失败仍用原来的 `expired`、`conflict`、`unchanged`、`save_failed` 和 `engine_failed`。
+
+`networkLifecycle` 只有 `Apply`、`Cleanup` 和 `SetBoot`。`Apply` 收到的计划只有版本号、确认号、固定混合/控制器端口、`allowLan`、绑定地址、redir、tproxy、tun 和 DNS 开关。空接口的三个方法都返回 `network_unavailable`。`boot` 省略或为 false 时不调用 `SetBoot`。

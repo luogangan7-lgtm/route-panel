@@ -203,8 +203,14 @@ func (s *service) request(raw []byte) ([]byte, bool) {
 	if string(raw) == "shutdown" {
 		if s.job == nil {
 			v := s.p.view("idle")
-			if v.Known && !v.Running && (!v.Ready || s.p.execute(panelCommand{Action: "stop", Revision: v.Revision}) == "stopped") {
-				return []byte("stopped"), true
+			if v.Known && !v.Running {
+				if v.Ready {
+					if s.p.execute(panelCommand{Action: "stop", Revision: v.Revision}) == "stopped" {
+						return []byte("stopped"), true
+					}
+				} else if s.p.releaseIfApplied() == "" {
+					return []byte("stopped"), true
+				}
 			}
 		}
 		return nil, false
@@ -215,8 +221,8 @@ func (s *service) request(raw []byte) ([]byte, bool) {
 	if d.Decode(&cmd) != nil || d.Decode(new(any)) != io.EOF {
 		return nil, false
 	}
-	part := cmd.Action == "import" || cmd.Action == "preview" && cmd.Data != nil
-	if cmd.Gzip && cmd.Action != "import" || cmd.AllowHTTP && cmd.Action != "preview" && cmd.Action != "refresh" {
+	part := cmd.Action == "import" || cmd.Action == "router_preview" || cmd.Action == "preview" && cmd.Data != nil
+	if cmd.Gzip && cmd.Action != "import" && cmd.Action != "router_preview" || cmd.AllowHTTP && cmd.Action != "preview" && cmd.Action != "refresh" && cmd.Action != "router_preview" {
 		return nil, false
 	}
 	if part && cmd.Link != "" || !part && (cmd.Data != nil || cmd.Offset != 0 || cmd.Size != 0 || cmd.Digest != "") {
@@ -237,7 +243,8 @@ func (s *service) request(raw []byte) ([]byte, bool) {
 			}
 			return viewBytes(v), false
 		}
-	case "import", "preview", "select", "refresh", "apply", "start", "stop", "cancel", "rollback", "recover":
+	case "import", "preview", "select", "refresh", "apply", "start", "stop", "cancel", "rollback", "recover",
+		"router_preview", "router_apply", "router_cancel", "router_rollback", "router_start", "router_stop":
 		if !operationID.MatchString(cmd.Operation) || cmd.Action != "preview" && cmd.Link != "" {
 			return nil, false
 		}
@@ -277,7 +284,7 @@ func listenPanel(ctx context.Context, f center.Files) error {
 	release := sync.OnceFunc(cleanup)
 	defer release()
 	ctx, cancel := context.WithCancel(ctx)
-	s := service{p: &panel{ctx: ctx, files: f}, code: "idle"}
+	s := service{p: newPanel(ctx, f, nil), code: "idle"}
 	defer func() {
 		cancel()
 		if s.job != nil {

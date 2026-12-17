@@ -17,7 +17,9 @@ go test -count=1 ./...
 go test -count=1 -tags=routepanel_router ./internal/control/adapters/coreconfig
 if [ "$(uname -s)" = Linux ]; then
   go vet -tags=routepanel_center ./cmd/routepanel
+  go vet -tags=routepanel_center,routepanel_router ./cmd/routepanel
   go test -count=1 -tags=routepanel_center -run '^TestPanel' ./cmd/routepanel
+  go test -count=1 -tags=routepanel_center,routepanel_router -run '^(TestPanel|TestRouter)' ./cmd/routepanel
 fi
 node --check scripts/merlin/center.js
 node --check internal/telemetry/adapters/dashboard/dashboard.js
