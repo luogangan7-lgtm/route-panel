@@ -35,7 +35,8 @@ type networkLifecycle interface {
 }
 
 // networkPlan is the only data passed across the seam. It has no URL,
-// header, or node secret.
+// header, node secret, or nameserver. DNSHost and DNSPort are the safe
+// listen endpoint from the saved profile, not an upstream resolver.
 type networkPlan struct {
 	Revision           uint64
 	Confirm            string
@@ -43,6 +44,8 @@ type networkPlan struct {
 	Bind               string
 	Redir, Tproxy      int
 	AllowLan, Tun, DNS bool
+	DNSHost            string
+	DNSPort            int
 }
 
 var errNetworkUnavailable = errors.New("network_unavailable")
@@ -83,6 +86,8 @@ type routerPublic struct {
 	Expires                   int64 `json:",omitempty"`
 	Checked, Rollback, HTTP   bool
 	Boot, Applied, DNS        bool
+	DNSHost                   string `json:",omitempty"`
+	DNSPort                   int    `json:",omitempty"`
 	Rules                     int
 	Sources                   []routerSourceView
 	Pools                     []routerPoolView
@@ -654,7 +659,8 @@ func summarize(profile []byte) (routerPublic, string) {
 			Tun         bool   `json:"tun"`
 		} `json:"listen"`
 		DNS *struct {
-			Enable bool `json:"enable"`
+			Enable bool            `json:"enable"`
+			Listen json.RawMessage `json:"listen"`
 		} `json:"dns"`
 	}
 	if json.Unmarshal(profile, &doc) != nil || doc.Fallback == "" || len(doc.Sources) == 0 {
@@ -700,13 +706,22 @@ func summarize(profile []byte) (routerPublic, string) {
 		}
 	}
 	if doc.DNS != nil {
-		pub.DNS = doc.DNS.Enable
+		if doc.DNS.Enable {
+			host, port, ok := dnsEndpoint(doc.DNS.Listen)
+			if !ok {
+				return routerPublic{}, "router_rejected"
+			}
+			pub.DNS, pub.DNSHost, pub.DNSPort = true, host, port
+		} else if len(bytes.TrimSpace(doc.DNS.Listen)) != 0 && string(doc.DNS.Listen) != "null" {
+			return routerPublic{}, "router_rejected"
+		}
 	}
 	return pub, ""
 }
 
 func planFrom(pub routerPublic, rev uint64, confirm string) networkPlan {
 	plan := networkPlan{Revision: rev, Confirm: confirm, Mixed: routerMixed, Controller: routerController, DNS: pub.DNS, Bind: "127.0.0.1"}
+	plan.DNSHost, plan.DNSPort = pub.DNSHost, pub.DNSPort
 	if pub.Listen != nil {
 		plan.AllowLan, plan.Bind = pub.Listen.AllowLan, pub.Listen.Bind
 		plan.Redir, plan.Tproxy, plan.Tun = pub.Listen.Redir, pub.Listen.Tproxy, pub.Listen.Tun

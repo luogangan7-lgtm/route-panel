@@ -179,7 +179,18 @@ type Adapter struct {
 
 // New requires an absolute-or-cleanable private directory and a Runner.
 // A nil Runner is refused so tests cannot fall through to the host network tools.
+// Paths under /jffs are refused. The center state directory uses NewLive.
 func New(dir string, run Runner) (*Adapter, error) {
+	return newAdapter(dir, run, false)
+}
+
+// NewLive allows only /jffs/routepanel-center/net. Tests keep using New, which
+// still refuses every /jffs path, so a unit test cannot open router storage.
+func NewLive(dir string, run Runner) (*Adapter, error) {
+	return newAdapter(dir, run, true)
+}
+
+func newAdapter(dir string, run Runner, live bool) (*Adapter, error) {
 	if run == nil || strings.TrimSpace(dir) == "" {
 		return nil, fail(ErrUnknown, "lock")
 	}
@@ -188,10 +199,20 @@ func New(dir string, run Runner) (*Adapter, error) {
 		return nil, fail(ErrUnknown, "lock")
 	}
 	abs = filepath.Clean(abs)
-	if abs == string(filepath.Separator) || abs == "/jffs" || strings.HasPrefix(abs, "/jffs/") {
+	if !allowStateDir(abs, live) {
 		return nil, fail(ErrUnknown, "lock")
 	}
 	return &Adapter{Dir: abs, Run: run}, nil
+}
+
+func allowStateDir(abs string, live bool) bool {
+	if abs == string(filepath.Separator) {
+		return false
+	}
+	if abs == "/jffs" || strings.HasPrefix(abs, "/jffs/") {
+		return live && abs == "/jffs/routepanel-center/net"
+	}
+	return true
 }
 
 // Apply installs owned rules or returns ErrBusy when the lock or marker is already held.

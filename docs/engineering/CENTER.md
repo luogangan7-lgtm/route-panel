@@ -130,7 +130,7 @@ DNS 地址只接受三类：裸 IPv4（写成 `udp://<ip>:53`）、`udp://` 或 
 
 ## 流量接管适配器（未接入）
 
-当前软件中心配对版不会调用流量接管，也不会修改 iptables、ipset、策略路由、dnsmasq 或 `/jffs/scripts/services-start`。手机和电脑的默认上网路径保持原状。下面是适配器 `internal/control/adapters/routernet` 的边界，供以后单独授权的步骤核对。
+软件中心配对进程只通过 `networkLifecycle` 调用 `internal/control/adapters/routernet`。页面不直接改防火墙。回环模式和未请求透明接管时不安装规则。满足下面接线规则时，确认后的路由器计划会安装本适配器自己的 iptables、ipset 和策略路由；开机标记可以登记，但 helper 不在开机时改规则。dnsmasq 配置仍然不改。下面先是适配器边界，随后是软件中心的接受和拒绝规则。
 
 适配器只使用调用方传入的 0700 状态目录。`Apply` 对 `routepanel.lock` 做非阻塞独占 flock；锁被占用，或已经有本适配器留下的 marker 时，再次 `Apply` 返回 busy，不追加规则。marker 只记录接口、LAN 地址、前缀和三个端口，不含凭据。它在第一条规则之前写入，所以单凭 marker 不能算已经接管。`Status` 要看到 marker 和整套链、跳转、集合、ip rule、路由都与 marker 里的规格一致，才返回 applied；缺任何一项是 incomplete。任一步失败会按相反顺序撤销本次已经完成的步骤并去掉 marker；撤销本身失败时保留 marker，以便 `Cleanup` 重试。`Cleanup` 可重复调用。没有 marker 时，只有显式 `AllowWithoutMarker` 才会删除与规格逐项一致的自有规则。链规则、集合成员和路由必须整行匹配，多一个匹配、少一个字段或目标不同都不算自有。只要有一条对不上，整次拒绝，不 flush、不删除。
 
@@ -143,15 +143,39 @@ DNS 不改 dnsmasq 配置。原因是版本 2 已经把 DNS 限制在回环、RF
 已知冲突位可由调用方注入，否则用 `nvram get` 读取：`wrs_protect_enable`、`qos_enable`、`bwdpi_enable` 必须为 `0`；`fc_disable` 与 `ctf_disable` 至少一项为 `1`（对应加速已关），任一项为 `0` 则拒绝。缺项、不是 `0`/`1`，或两条加速项都不存在时返回 unknown，不当作可以接管。LAN 接口、地址和掩码同样可由调用方注入；地址必须是 IPv4 私网，掩码为连续的 `/8`–`/30`。redir、tproxy、DNS 三个端口都要在 1–65535 且互不相同。命令失败只返回上述分类和步骤名，不回传命令输出。
 
 开机脚本只有 `InstallBootHook` / `UninstallBootHook` 会改 `<根>/jffs/scripts/services-start`。`Apply` 不调用它们。写入前把原文件字节和权限存到同目录的 `services-start.routepanel-bytes`。替换使用新建的临时文件再改名，不用 `O_TRUNC`。脚本、临时文件或备份若是硬链接、符号链接或非普通文件，直接拒绝，不改原字节。改名前对原文件加锁并再读一遍；字节已经变了就停下，保留现场。卸载仅在当前内容仍等于原字节加上标记块时按备份恢复。标记块是 `RP-ROUTEPANEL-BEGIN` 到 `RP-ROUTEPANEL-END`，里面只在 `/jffs/scripts/routepanel.boot` 存在且可执行时调用它。未显式允许时拒绝根 `/` 和真实 `/jffs`。测试只使用临时根。
+
+### 软件中心接线
+
+状态目录是中心私有目录下的 `net`，在路由器上即 `/jffs/routepanel-center/net`，权限 0700。`routernet.New` 仍拒绝一切 `/jffs` 路径；只有 `NewLive` 接受这一个状态目录。`listenPanel` 注入真实适配器：命令用 `routernet.Exec`，LAN 和冲突位在未注入时用 `nvram get`。测试传入临时目录、假命令和假 NVRAM，不执行本机 iptables、ipset、ip、nvram，也不写真实 `/jffs`。
+
+`networkPlan` 和 `Router` 摘要增加 DNS 监听主机与端口。它们只从已保存版本 2 文档的 `dns.listen` 解析；启用 DNS 但省略该字段时，与编译器一样视为 `127.0.0.1:23453`。摘要不包含名称服务器、URL、节点名或凭据。监听字符串若不是回环、私网或链路本地地址，摘要直接拒绝。
+
+`Apply` 的决定是：
+
+| 计划 | 结果 |
+| --- | --- |
+| `tun: true` | `network_failed`，清理已有自有规则，不安装 |
+| `allowLan` 为 false，或 redir 与 tproxy 都是 0 | 只清理，不安装；清理成功则这一步成功 |
+| 允许 LAN，且 redir 或 tproxy 至少一个非 0，但没有同时满足下一行 | `network_failed`，不安装，并清理旧规则 |
+| 允许 LAN，绑定是 `*` 或 `0.0.0.0`，redir 与 tproxy 都非 0，DNS 启用，且 `dns.listen` 主机等于路由器 LAN IPv4 | 安装。三个端口以及固定混合端口 28741、控制器 28742 必须在 1–65535 且互不相同 |
+
+LAN 接口、地址和掩码来自 NVRAM，测试可以注入。地址必须是 IPv4 私网。DNS 绑在回环、绑在另一段私网、只开 redir 或 tproxy 其中一个、端口冲突，都算部分接管，返回 `network_failed`。NVRAM 或 iptables 等工具不可用返回 `network_unavailable`。两类错误都是固定词，不附带命令输出。安装失败会再清理本次和旧规则。
+
+`Cleanup` 只走适配器自己的 marker 清理，不用无 marker 的宽删除。失败时留下 marker，返回固定错误，调用方可以重试。
+
+`SetBoot(true)` 只在文档显式 `boot: true` 时由确认流程调用。它先写 helper，再 `InstallBootHook`。`SetBoot(false)` 先撤销标记块，再删除字节与本次写入完全一致的 helper。helper 固定为 `exit 1`，不调用 iptables、nvram 或管理程序。软件中心的管理程序只在处理配对命令时解到内存盘，没有可以在开机时复核并重新套用已确认规则的常驻入口，所以开机项只做安全登记和撤销，不会在开机时改防火墙或拉起内核。helper 若已是别的内容，关闭时不删除该文件并返回 `network_failed`，避免误删；此时标记块已经撤销，重试仍会因这份外来文件失败，需要人工拿走后再关。
+
+`remove-center` 先沿用原来的停止确认。确认已经停止之后才 `Cleanup` 和 `SetBoot(false)`。任一步失败就返回失败，不清理临时文件，也不把卸载报成成功。家目录不存在时没有 marker，不能猜删防火墙规则；这时仍撤销开机标记，撤销失败同样不报成功。版本 1 的 `sources` 不在这条路径上删除。
+
 ## 路由器模式后端
 
-配对进程在版本 1 回环订阅之外，接受一份路由器模式文档。页面仍由 [#167](https://github.com/luogangan7-lgtm/route-panel/issues/167) 修改；当前页面不会发送这些动作。系统路由、防火墙和开机项只通过注入的 `networkLifecycle` 生效。软件中心构建把该接口留空，因此确认路由器模式时返回 `network_unavailable`，并停止刚拉起的内核，不会改成直连，也不会写 `/jffs`。真实 `routernet` 接线留给 [#159](https://github.com/luogangan7-lgtm/route-panel/issues/159) 之后的小卡。
+配对进程在版本 1 回环订阅之外，接受一份路由器模式文档。页面仍由 [#167](https://github.com/luogangan7-lgtm/route-panel/issues/167) 修改；当前页面不会发送这些动作。系统路由、防火墙和开机项只通过注入的 `networkLifecycle` 生效。软件中心构建注入真实 `routernet` 适配器。工具、状态目录或 NVRAM 不可用时返回 `network_unavailable`，并停止刚拉起的内核，不会改成直连。不满足接管规则时返回 `network_failed`，同样停止本次内核并清理自有规则。
 
 文档是 JSON 对象，字段与上面的版本 2 编译器相同，但调用方不写 `version`、`mode`、`mixedPort` 或 `controllerPort`。后端固定写成版本 2、`mode: router`、混合端口 28741、控制器 `127.0.0.1:28742`。可选 `boot` 默认 false，只有显式 `true` 才会在网络接口上请求开机项。`sources`、`pools`、`groups`、`ruleProviders`、`rules`、`fallback`、`listen`、`dns` 和 `allowInsecureHTTP` 原样进入编译器。来源 ID 就是稳定标签。
 
 明文 `http://` 订阅或规则地址必须同时满足文档里的 `allowInsecureHTTP: true` 和本次命令的 `AllowHTTP: true`。少一个都返回 `http_denied`，不保存、不访问该地址。视图、错误和日志只带固定分类，不回显 URL、请求头、节点名、密码或原始系统输出。私有文件 `router` 与版本 1 的 `sources` 分开，权限 0600，带校验和。`Rename` 之前的失败保留旧文件并返回 `save_failed`；`Rename` 成功即提交，之后的目录同步失败不再把这份新文件报成失败。回读与新内容不一致时写回旧字节再报错。旧的一代仍留在文件里，可以回退。版本 1 来源记录仍可读取。路由器一代在 `sources` 里只追加一条本地标记（协议名 `router`），用来维持原有的版本链。
 
-动作沿用现有操作号、版本号和单任务队列。预览确认号、两分钟过期、重复确认和冲突语义与回环订阅相同。确认时命令的版本号还必须等于预览创建时的版本号和当前状态，否则返回 `expired` 或 `conflict`。进程重启后内存里的确认草稿消失，旧确认号不能再生效。`status` 在当前一代是路由器配置，或有未过期的路由器预览时，增加 `Router`。预览期间同时填原来的 `Preview.Confirm` 和 `Preview.Expires`，方便沿用确认按钮。`Router` 只含来源 ID 与类型、节点个数、池 ID/类型/成员/url-test 的 interval、tolerance、timeout、策略组 ID、规则条数、规则集 ID、fallback、是否允许明文、listen 摘要、DNS 是否启用、boot、applied 和已保存的 `Change`。
+动作沿用现有操作号、版本号和单任务队列。预览确认号、两分钟过期、重复确认和冲突语义与回环订阅相同。确认时命令的版本号还必须等于预览创建时的版本号和当前状态，否则返回 `expired` 或 `conflict`。进程重启后内存里的确认草稿消失，旧确认号不能再生效。`status` 在当前一代是路由器配置，或有未过期的路由器预览时，增加 `Router`。预览期间同时填原来的 `Preview.Confirm` 和 `Preview.Expires`，方便沿用确认按钮。`Router` 只含来源 ID 与类型、节点个数、池 ID/类型/成员/url-test 的 interval、tolerance、timeout、策略组 ID、规则条数、规则集 ID、fallback、是否允许明文、listen 摘要、DNS 是否启用、DNS 监听主机和端口、boot、applied 和已保存的 `Change`。
 
 | 动作 | 作用 |
 | --- | --- |
@@ -165,4 +189,4 @@ DNS 不改 dnsmasq 配置。原因是版本 2 已经把 DNS 限制在回环、RF
 
 确认顺序是：编译通过，内核预览，用户确认，私有保存，内核切换成功，然后 `Cleanup` + `Apply`。网络、开机、拉起或 `Cleanup` 失败时直接停止本次内核并再 `Cleanup`，不经过 `stop` 的版本号和运行中检查，也不把流量改成直连。若这次切换已经离开上一份已确认的路由器配置或版本 1 来源，会先尝试恢复那一份并重新套上它的网络；恢复成功也不把本次操作报成 `applied` 或 `started`。没有网络适配器时不恢复，只停内核。固定分类还有 `router_rejected`、`router_source`、`router_node`、`router_pool`、`router_group`、`router_provider`、`router_rule`、`router_fallback`、`router_dns`、`router_listen`、`http_denied`、`network_unavailable` 和 `network_failed`。过期、冲突、未改变、保存失败和内核失败仍用原来的 `expired`、`conflict`、`unchanged`、`save_failed` 和 `engine_failed`。
 
-`networkLifecycle` 只有 `Apply`、`Cleanup` 和 `SetBoot`。`Apply` 收到的计划只有版本号、确认号、固定混合/控制器端口、`allowLan`、绑定地址、redir、tproxy、tun 和 DNS 开关。空接口的三个方法都返回 `network_unavailable`。`boot` 省略或为 false 时不调用 `SetBoot`。
+`networkLifecycle` 只有 `Apply`、`Cleanup` 和 `SetBoot`。`Apply` 收到的计划有版本号、确认号、固定混合/控制器端口、`allowLan`、绑定地址、redir、tproxy、tun、DNS 开关，以及 DNS 监听主机和端口。空接口的三个方法都返回 `network_unavailable`。`boot` 省略或为 false 时不调用 `SetBoot`。

@@ -834,8 +834,24 @@ func TestNewRefusesLiveAndNil(t *testing.T) {
 	if _, err := New("/jffs", &fake{}); err == nil {
 		t.Fatal("jffs dir")
 	}
+	if _, err := New("/jffs/routepanel-center/net", &fake{}); err == nil {
+		t.Fatal("center dir without live")
+	}
 	if _, err := New(t.TempDir(), nil); err == nil {
 		t.Fatal("nil runner")
+	}
+	run := &fake{}
+	got, err := NewLive("/jffs/routepanel-center/net", run)
+	if err != nil || got == nil || got.Dir != "/jffs/routepanel-center/net" {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/", "/jffs", "/jffs/scripts", "/jffs/routepanel-center", "/jffs/routepanel-center/net/extra"} {
+		if _, err := NewLive(path, run); err == nil {
+			t.Fatalf("live accepted %s", path)
+		}
+	}
+	if len(run.snapshot()) != 0 {
+		t.Fatal("constructor ran a command")
 	}
 }
 
