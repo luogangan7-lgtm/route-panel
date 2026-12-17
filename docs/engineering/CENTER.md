@@ -9,6 +9,7 @@
 3. 在 **订阅管理** 粘贴链接、分享内容或整段配置，也可以点 **选择文件**。点 **预览节点** 后，路由器才会读取内容。支持的格式见下表。
 4. 预览只检查所选节点，列表用编号和协议代替原名。首次准备内核可能需要几分钟。可切换候选，或放弃预览。**确认并启动** 后再看网络总览。运行状态表示本机代理已启动，上游是否可用还要核对真实收发。
 5. 在线订阅用 **检查更新**。本地导入请重新粘贴或选择文件。确认前不切换。已保存多个版本时，可在运行期间 **预览上一版** 并 **确认回退**。回退会生成新版本。**停止服务** 后保留订阅。启动服务复用保存的版本，不重新拉取链接。
+6. **路由模式** 用来编辑多来源、节点池、策略组、规则、DNS 和监听。摘要只显示标识、类型、数量和监听，不回显网址、节点名或凭据。明文地址要同时勾选允许明文并点 **同意本次读取**。**本机回环订阅** 仍可从状态页进入。确认号过期、冲突或重复确认时，保留表单和已确认摘要。当前构建若返回未接线，家庭终端不会被接管，也不会改成直连。
 
 ## 可以导入什么
 
@@ -169,7 +170,7 @@ LAN 接口、地址和掩码来自 NVRAM，测试可以注入。地址必须是 
 
 ## 路由器模式后端
 
-配对进程在版本 1 回环订阅之外，接受一份路由器模式文档。页面仍由 [#167](https://github.com/luogangan7-lgtm/route-panel/issues/167) 修改；当前页面不会发送这些动作。系统路由、防火墙和开机项只通过注入的 `networkLifecycle` 生效。软件中心构建注入真实 `routernet` 适配器。工具、状态目录或 NVRAM 不可用时返回 `network_unavailable`，并停止刚拉起的内核，不会改成直连。不满足接管规则时返回 `network_failed`，同样停止本次内核并清理自有规则。
+配对进程在版本 1 回环订阅之外，接受一份路由器模式文档。页面在 **路由模式** 中编辑该文档。网址和节点原文不回显；明文地址要同时勾选允许明文并同意本次读取。确认、放弃、回退、启动和停止用下表的动作走原来的加密通道。系统路由、防火墙和开机项只通过注入的 `networkLifecycle` 生效。软件中心构建注入真实 `routernet` 适配器。工具、状态目录或 NVRAM 不可用时返回 `network_unavailable`，并停止刚拉起的内核，不会改成直连。不满足接管规则时返回 `network_failed`，同样停止本次内核并清理自有规则。页面显示固定提示，不能把未接管显示成已经接管。
 
 文档是 JSON 对象，字段与上面的版本 2 编译器相同，但调用方不写 `version`、`mode`、`mixedPort` 或 `controllerPort`。后端固定写成版本 2、`mode: router`、混合端口 28741、控制器 `127.0.0.1:28742`。可选 `boot` 默认 false，只有显式 `true` 才会在网络接口上请求开机项。`sources`、`pools`、`groups`、`ruleProviders`、`rules`、`fallback`、`listen`、`dns` 和 `allowInsecureHTTP` 原样进入编译器。来源 ID 就是稳定标签。
 
@@ -185,7 +186,7 @@ LAN 接口、地址和掩码来自 NVRAM，测试可以注入。地址必须是 
 | `router_rollback` / `rollback` | 预览上一份已确认配置。回到路由器文档时重新 `Apply`；回到版本 1 时只 `Cleanup` |
 | `router_start` / `start` | 拉起已保存的一代。若该代是路由器文档，启动后再套网络规则 |
 | `router_stop` / `stop` | 停止内核。该代曾经 `Apply` 成功时再 `Cleanup` |
-| `status` | 原视图；符合条件时带 `Router` |
+| `status` | 原视图；符合条件时带 `Router`。页面据此显示模式、来源、池、规则、DNS、监听、版本、boot 和 applied，并保留本机回环与回退入口 |
 
 确认顺序是：编译通过，内核预览，用户确认，私有保存，内核切换成功，然后 `Cleanup` + `Apply`。网络、开机、拉起或 `Cleanup` 失败时直接停止本次内核并再 `Cleanup`，不经过 `stop` 的版本号和运行中检查，也不把流量改成直连。若这次切换已经离开上一份已确认的路由器配置或版本 1 来源，会先尝试恢复那一份并重新套上它的网络；恢复成功也不把本次操作报成 `applied` 或 `started`。没有网络适配器时不恢复，只停内核。固定分类还有 `router_rejected`、`router_source`、`router_node`、`router_pool`、`router_group`、`router_provider`、`router_rule`、`router_fallback`、`router_dns`、`router_listen`、`http_denied`、`network_unavailable` 和 `network_failed`。过期、冲突、未改变、保存失败和内核失败仍用原来的 `expired`、`conflict`、`unchanged`、`save_failed` 和 `engine_failed`。
 

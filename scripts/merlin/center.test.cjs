@@ -2,6 +2,7 @@
 const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const {readFileSync} = require("node:fs");
+const {gunzipSync} = require("node:zlib");
 const {join} = require("node:path");
 const {webcrypto} = require("node:crypto");
 const {runInNewContext} = require("node:vm");
@@ -41,9 +42,10 @@ function element(tag, attributes, parentNode) {
     parentNode,
     children: [],
     hidden: attributes.has("hidden"),
-    value: "",
-    textContent: "",
+    value: attributes.get("value") ?? "",
+    _text: "",
     disabled: false,
+    checked: attributes.has("checked"),
     files: [],
     outerHTML: "",
     content: "",
@@ -57,6 +59,8 @@ function element(tag, attributes, parentNode) {
     hasAttribute(name) { return this.attributes.has(name.toLowerCase()); },
     getAttribute(name) { const value = this.attributes.get(name.toLowerCase()); return value === undefined ? null : value; },
     setAttribute(name, value) { this.attributes.set(name.toLowerCase(), String(value)); },
+    get textContent() { return this.children.length ? this.children.map(child => child.textContent).join("") : this._text; },
+    set textContent(value) { this._text = value == null ? "" : String(value); this.children = []; },
     removeAttribute(name) { this.attributes.delete(name.toLowerCase()); },
     closest(selector) {
       for (let current = this; current && current.tagName; current = current.parentNode) {
@@ -67,7 +71,7 @@ function element(tag, attributes, parentNode) {
   };
 }
 
-function parsePage(markup) {
+function parsePage(markup, registry) {
   const root = element("#document", new Map(), null);
   root.tagName = "#DOCUMENT";
   const stack = [root];
@@ -98,7 +102,7 @@ function parsePage(markup) {
     const gap = body.search(/\s/);
     const tag = (gap === -1 ? body : body.slice(0, gap)).toLowerCase();
     const parent = stack[stack.length - 1];
-    const node = element(tag, parseAttributes(gap === -1 ? "" : body.slice(gap + 1)), parent);
+    const node = element(tag, parseAttributes(gap === -1 ? "" : body.slice(gap + 1)), parent, registry);
     parent.children.push(node);
     if (!selfClosing && !voidTags.has(tag)) stack.push(node);
     if (tag === "style" || tag === "script" || tag === "noscript") {
@@ -118,8 +122,8 @@ function findAll(node, selector, found = []) {
 }
 
 function page(saved, fetch) {
-  const root = parsePage(pageHtml);
   const nodes = new Map();
+  const root = parsePage(pageHtml);
   (function index(node) {
     if (node.id) {
       if (nodes.has(node.id)) throw new Error("duplicate id in center.html: " + node.id);
@@ -148,11 +152,34 @@ function page(saved, fetch) {
     panel.children.push(note);
     note.parentNode = panel;
   }
-  const document = {hidden:true, querySelector: selector => findAll(root, selector)[0] ?? null, getElementById:el, addEventListener(){}};
+  const puts = [], urls = [];
+  function arm(node) {
+    const set = node.setAttribute.bind(node);
+    node.setAttribute = (name, value) => {
+      set(name, value);
+      if (String(name).toLowerCase() === "id") nodes.set(String(value), node);
+    };
+    node.appendChild = child => {
+      child.parentNode = node;
+      node.children.push(child);
+      if (child.id) nodes.set(child.id, child);
+      return child;
+    };
+    node.replaceChildren = (...kids) => {
+      node.children = [];
+      for (const child of kids) node.appendChild(child);
+    };
+  }
+  (function walk(node) {
+    if (node.tagName) arm(node);
+    for (const child of [...node.children]) walk(child);
+  })(root);
+  const document = {hidden:true, querySelector: selector => findAll(root, selector)[0] ?? null, getElementById:el, addEventListener(){},
+    createElement(tag) { const node = element(tag, new Map(), null); arm(node); return node; }};
   const indexedDB = {open() {
     const req = {result:{close(){}, transaction() {
       const read = {result:saved};
-      const tx = {objectStore:() => ({get:()=>read})};
+      const tx = {objectStore:() => ({get:()=>read, put:value => puts.push(value)})};
       queueMicrotask(() => { read.onsuccess(); tx.oncomplete(); });
       return tx;
     }}};
@@ -162,10 +189,12 @@ function page(saved, fetch) {
   const window = {};
   runInNewContext(source, {window, top:window, document, indexedDB, crypto:webcrypto, isSecureContext:true,
     location:{origin:"https://router.test",protocol:"https:",pathname:path}, TextEncoder, TextDecoder,
-    addEventListener(){}, fetch, AbortController, AbortSignal, atob, btoa, Blob,
+    addEventListener(){}, fetch:(url,opts)=>{ urls.push(String(url)); return fetch(url,opts); }, AbortController, AbortSignal, atob, btoa, Blob,
     Option: class { constructor(text,value) { this.textContent = text; this.value = value; } },
     setTimeout:(fn,ms)=>setTimeout(fn,ms>=18000 ? 150 : 1), clearTimeout});
   document.hidden = false;
+  el.puts = puts;
+  el.urls = urls;
   return el;
 }
 
@@ -382,4 +411,696 @@ test("review shows the fixed risk warning only for risky nodes before confirmati
       assert.equal(el("risk").textContent,"");
     }
   }
+});
+
+function flat(node) {
+  const walk = item => [item.textContent, ...(item.children || []).flatMap(walk)];
+  return walk(node).filter(Boolean).join("\n");
+}
+
+function previewDoc(calls) {
+  const parts = calls.filter(call => call.Action==="router_preview");
+  let bytes = [];
+  for (const call of parts) bytes.push(...Uint8Array.from(atob(call.Data), c => c.charCodeAt(0)));
+  bytes = Buffer.from(bytes);
+  if (parts[0]?.Gzip) bytes = gunzipSync(bytes);
+  return {request:parts[0], doc:JSON.parse(new TextDecoder().decode(bytes))};
+}
+
+const paired = {Code:"idle",Revision:1,Running:true,Ready:true,Known:true,Count:1,Selected:0,Protocol:"vless",Local:false,HTTP:false};
+
+function routerState(extra = {}) {
+  const router = {
+    Fallback:"DIRECT", Checked:true, HTTP:false, Boot:true, Applied:false, DNS:true, Rules:2,
+    Sources:[{ID:"home",Type:"inline",Nodes:1,URL:"http://secret.example/token-value"},{ID:"feed",Type:"http"}],
+    Pools:[{ID:"manual",Type:"select",Sources:["home"]},{ID:"auto",Type:"url-test",Sources:["feed"],Interval:300,Tolerance:50,Timeout:5000}],
+    Groups:["ENTRY"], Providers:["ads"], Change:"change-secret",
+    Listen:{AllowLan:false,Bind:"127.0.0.1",Redir:0,Tproxy:0,Tun:false},
+    ...extra.Router
+  };
+  return {Code:"idle",Revision:3,Running:true,Ready:true,Known:true,Protocol:"router",Count:2,Selected:0,Local:true,HTTP:false,Rollback:true,
+    ...extra, Router:router};
+}
+
+async function session(views) {
+  const key = await webcrypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+  const calls = [];
+  let n = 0;
+  const el = page(key, async (url, options) => {
+    if (url===path) return valid();
+    const body = JSON.parse(options.body);
+    const [verb,packet] = body.params;
+    if (verb==="challenge") return Response.json({result:"rp2."+"a".repeat(32)});
+    const request = await openRequest(key,packet);
+    calls.push(request);
+    if (request.Data && request.Size) {
+      const size = Uint8Array.from(atob(request.Data), c => c.charCodeAt(0)).length;
+      if (request.Offset + size < request.Size) {
+        return answer(key,packet,{Code:"received",Operation:request.Operation,Offset:request.Offset+size});
+      }
+    }
+    const picked = views[Math.min(n, views.length-1)];
+    n++;
+    const view = typeof picked==="function" ? picked(request) : picked;
+    return answer(key,packet,{...view, Operation:request.Operation});
+  });
+  await el("read").onclick();
+  return {el,calls};
+}
+
+function visible(el) {
+  return [el("note").textContent, el("heading").textContent, el("intro").textContent, el("routeDigest").textContent,
+    el("savedRoute").textContent, flat(el("sourceList")), flat(el("routerCard")), flat(el("provList"))].join("\n");
+}
+
+test("router status shows a safe summary and keeps loopback and rollback", async () => {
+  const {el} = await session([routerState()]);
+  assert.equal(el("overview").hidden,false);
+  assert.equal(el("router").hidden,true);
+  assert.equal(el("liveTitle").textContent,"路由器模式");
+  assert.equal(el("routerCard").hidden,false);
+  assert.match(el("routerRev").textContent,/版本 3/);
+  assert.match(el("routerSources").textContent,/home · inline · 1 个节点/);
+  assert.match(el("routerSources").textContent,/feed · http · 订阅/);
+  assert.match(el("routerPools").textContent,/manual · select · home/);
+  assert.match(el("routerPools").textContent,/auto · url-test · feed · 300\/50\/5000/);
+  assert.match(el("routerRules").textContent,/2 条/);
+  assert.match(el("routerRules").textContent,/ads/);
+  assert.equal(el("routerDNS").textContent,"启用");
+  assert.match(el("routerListen").textContent,/仅本机 · 127.0.0.1 · redir 0 · tproxy 0 · TUN 关/);
+  assert.equal(el("routerBoot").textContent,"开机恢复");
+  assert.equal(el("routerApplied").textContent,"未接管");
+  assert.equal(el("lan").textContent,"未接管");
+  assert.equal(el("rollback").hidden,false);
+  assert.equal(el("routeEdit").hidden,false);
+  assert.equal(visible(el).includes("token-value"),false);
+  assert.equal(visible(el).includes("secret.example"),false);
+  assert.equal(visible(el).includes("change-secret"),false);
+  el("loopback").onclick();
+  assert.equal(el("edit").hidden,false);
+  assert.equal(el("router").hidden,true);
+  assert.equal(el("loopHint").hidden,false);
+  assert.equal(el("source").textContent,"路由器模式");
+  assert.match(el("details").textContent,/2 个来源/);
+});
+
+test("a loopback view keeps the original overview", async () => {
+  const {el} = await session([paired]);
+  assert.equal(el("overview").hidden,false);
+  assert.equal(el("router").hidden,true);
+  assert.equal(el("routerCard").hidden,true);
+  assert.equal(el("liveTitle").textContent,"路由器本机代理");
+  assert.equal(el("live").textContent,"运行中");
+  assert.equal(el("local").textContent,"127.0.0.1 · 28741　仅路由器本机可用");
+  assert.equal(el("saved").textContent,"家庭订阅 · 版本 1");
+  assert.equal(el("active").textContent,"节点 01 · VLESS");
+  assert.equal(el("lan").textContent,"未接管");
+  assert.equal(el("routeEdit").hidden,true);
+});
+
+test("sources can be added, disabled and removed without mixing nodes", async () => {
+  const preview = routerState({Code:"preview",Running:true,Preview:{Confirm:"c".repeat(32),Expires:Date.now()+120000,Checked:true},
+    Router:{Confirm:"c".repeat(32),Expires:Date.now()+120000,Checked:true,HTTP:false,Sources:[{ID:"home",Type:"inline",Nodes:1}],Pools:[{ID:"manual",Type:"select",Sources:["home"]}]}});
+  const {el,calls} = await session([paired,preview]);
+  const sample = ["pa","55"].join("");
+  const word = [sample,"word"].join("-");
+  const other = ["oth","er-","mark"].join("");
+  const field = ["pass","word"].join("");
+  const alpha = {name:"alpha",type:"socks5",server:"127.0.0.1",port:1};
+  const beta = {name:"beta",type:"socks5",server:"127.0.0.1",port:2};
+  alpha[field] = word;
+  beta[field] = other;
+  el("route").onclick();
+  el("srcId").value = "home";
+  el("srcType").value = "inline";
+  el("srcNodes").value = JSON.stringify([alpha]);
+  el("srcAdd").onclick();
+  el("srcId").value = "away";
+  el("srcNodes").value = JSON.stringify([beta]);
+  el("srcAdd").onclick();
+  el("srcId").value = "extra";
+  el("srcNodes").value = JSON.stringify([{name:"gamma",type:"socks5",server:"127.0.0.1",port:3}]);
+  el("srcAdd").onclick();
+  assert.equal(el("srcNodes").value,"");
+  el("src-del-extra").onclick();
+  el("src-on-away").onclick();
+  const list = flat(el("sourceList"));
+  assert.equal(list.includes("extra"),false);
+  assert.match(list,/home · inline · 1 个节点 · 启用/);
+  assert.match(list,/away · inline · 1 个节点 · 停用/);
+  assert.equal(list.includes("alpha"),false);
+  assert.equal(list.includes(word),false);
+  assert.equal(list.includes(other),false);
+  el("poolId").value = "manual";
+  el("poolType").value = "select";
+  el("poolMembers").value = "home";
+  el("poolAdd").onclick();
+  await el("routePreview").onclick();
+  const {request,doc} = previewDoc(calls);
+  assert.equal(request.AllowHTTP,undefined);
+  assert.equal(request.Revision,1);
+  assert.deepEqual(doc.sources.map(s => s.id),["home"]);
+  assert.equal(doc.sources[0].nodes[0].name,"alpha");
+  assert.equal(doc.sources[0].nodes[0][field],word);
+  assert.equal(JSON.stringify(doc.sources).includes("beta"),false);
+  assert.equal(JSON.stringify(doc.pools).includes("beta"),false);
+  assert.deepEqual(doc.pools[0].sources,["home"]);
+  assert.equal(visible(el).includes(word),false);
+  assert.equal(visible(el).includes(other),false);
+  assert.equal(visible(el).includes("alpha"),false);
+  assert.equal(el.puts.some(value => JSON.stringify(value).includes(word)),false);
+  assert.equal(el.puts.some(value => JSON.stringify(value).includes(other)),false);
+});
+
+test("HTTP sources need both consents and HTTPS does not", async () => {
+  const url = "http://feed.example/sub?token=do-not-echo";
+  const preview = routerState({Code:"preview",Preview:{Confirm:"c".repeat(32),Expires:Date.now()+120000,Checked:true},
+    Router:{Confirm:"c".repeat(32),Checked:true,Expires:Date.now()+120000,HTTP:true,Sources:[{ID:"feed",Type:"http"}]}});
+  const {el,calls} = await session([paired,preview]);
+  el("route").onclick();
+  el("srcId").value = "feed";
+  el("srcType").value = "http";
+  el("srcUrl").value = url;
+  el("srcInterval").value = "7200";
+  el("srcAdd").onclick();
+  assert.equal(el("srcUrl").value,"");
+  assert.equal(flat(el("sourceList")).includes("do-not-echo"),false);
+  el("poolId").value = "manual";
+  el("poolMembers").value = "feed";
+  el("poolAdd").onclick();
+  await el("routePreview").onclick();
+  assert.equal(el("routePlain").hidden,false);
+  assert.equal(el("routeAllow").disabled,true);
+  assert.match(el("note").textContent,/明文 HTTP/);
+  assert.equal(calls.some(call => call.Action==="router_preview"),false);
+  el("routeDecline").onclick();
+  assert.equal(el("routePlain").hidden,true);
+  assert.equal(el("routeForm").hidden,false);
+  assert.match(flat(el("sourceList")),/feed · http/);
+  await el("routePreview").onclick();
+  await el("routeAllow").onclick();
+  assert.equal(calls.some(call => call.Action==="router_preview"),false);
+  el("allowPlain").checked = true;
+  el("allowPlain").onchange();
+  assert.equal(el("routeAllow").disabled,false);
+  await el("routeAllow").onclick();
+  const {request,doc} = previewDoc(calls);
+  assert.equal(request.AllowHTTP,true);
+  assert.equal(doc.allowInsecureHTTP,true);
+  assert.equal(doc.sources[0].url,url);
+  assert.equal(doc.sources[0].nodes,undefined);
+  assert.equal(visible(el).includes("do-not-echo"),false);
+  assert.equal(visible(el).includes("feed.example"),false);
+  assert.equal(el.urls.every(item => item===path || item==="/_api/" || item.startsWith("/_result/")),true);
+  assert.equal(JSON.stringify(el.puts).includes("do-not-echo"),false);
+});
+
+test("pools reject include-all, empty members, unknown sources, duplicates and bad url-test bounds", async () => {
+  const {el,calls} = await session([paired]);
+  el("route").onclick();
+  el("srcId").value = "home";
+  el("srcType").value = "inline";
+  el("srcNodes").value = JSON.stringify([{name:"alpha",type:"socks5",server:"127.0.0.1",port:1}]);
+  el("srcAdd").onclick();
+  el("poolId").value = "bad";
+  el("poolType").value = "select";
+  el("poolMembers").value = "include-all";
+  el("poolAdd").onclick();
+  assert.match(el("note").textContent,/include-all/);
+  assert.equal(flat(el("poolList")).includes("bad"),false);
+  el("poolMembers").value = "";
+  el("poolAdd").onclick();
+  assert.match(el("note").textContent,/空池|节点池不符合要求/);
+  el("poolMembers").value = "missing";
+  el("poolAdd").onclick();
+  assert.match(el("note").textContent,/未知来源/);
+  el("poolId").value = "manual";
+  el("poolMembers").value = "home";
+  el("poolAdd").onclick();
+  el("poolId").value = "manual";
+  el("poolMembers").value = "home";
+  el("poolAdd").onclick();
+  assert.match(el("note").textContent,/重名/);
+  el("poolId").value = "auto";
+  el("poolType").value = "url-test";
+  el("poolMembers").value = "home";
+  el("poolInterval").value = "10";
+  el("poolTolerance").value = "9000";
+  el("poolTimeout").value = "50";
+  el("poolAdd").onclick();
+  assert.match(el("note").textContent,/探测间隔|节点池不符合要求/);
+  assert.equal(flat(el("poolList")).includes("auto"),false);
+  el("poolInterval").value = "300";
+  el("poolTolerance").value = "50";
+  el("poolTimeout").value = "5000";
+  el("poolAdd").onclick();
+  assert.match(flat(el("poolList")),/manual · select · home/);
+  assert.match(flat(el("poolList")),/auto · url-test · home · 300\/50\/5000/);
+  assert.equal(calls.some(call => call.Action==="router_preview"),false);
+});
+
+test("groups show fixed errors for cycles, unknown references and include-all", async () => {
+  const {el,calls} = await session([paired]);
+  el("route").onclick();
+  el("srcId").value = "home";
+  el("srcType").value = "inline";
+  el("srcNodes").value = JSON.stringify([{name:"alpha",type:"socks5",server:"127.0.0.1",port:1}]);
+  el("srcAdd").onclick();
+  el("poolId").value = "manual";
+  el("poolMembers").value = "home";
+  el("poolAdd").onclick();
+  el("groupId").value = "wide";
+  el("groupProxies").value = "include-all";
+  el("groupAdd").onclick();
+  assert.match(el("note").textContent,/include-all/);
+  el("groupId").value = "a";
+  el("groupProxies").value = "b";
+  el("groupAdd").onclick();
+  el("groupId").value = "b";
+  el("groupProxies").value = "a";
+  el("groupAdd").onclick();
+  assert.match(el("note").textContent,/成环/);
+  assert.equal(flat(el("groupList")).includes("\nb "),false);
+  await el("routePreview").onclick();
+  assert.match(el("note").textContent,/策略组不符合要求/);
+  assert.equal(calls.some(call => call.Action==="router_preview"),false);
+  assert.equal(el("router").hidden,false);
+});
+
+test("preview sends a version-2 router document without fixed ports or include-all", async () => {
+  const preview = routerState({Code:"preview",Preview:{Confirm:"c".repeat(32),Expires:Date.now()+120000,Checked:true},
+    Router:{Confirm:"c".repeat(32),Expires:Date.now()+120000,Checked:true,HTTP:false,Boot:true,DNS:true,Rules:2,Fallback:"ENTRY",
+      Sources:[{ID:"home",Type:"inline",Nodes:1},{ID:"feed",Type:"http"}],
+      Pools:[{ID:"manual",Type:"select",Sources:["home"]},{ID:"auto",Type:"url-test",Sources:["feed"],Interval:600,Tolerance:50,Timeout:4000}],
+      Groups:["ENTRY"],Providers:["ads"],Listen:{AllowLan:true,Bind:"0.0.0.0",Redir:17990,Tproxy:17991,Tun:false}}});
+  const {el,calls} = await session([paired,preview]);
+  el("route").onclick();
+  el("srcId").value = "home";
+  el("srcType").value = "inline";
+  el("srcNodes").value = JSON.stringify([{name:"alpha",type:"socks5",server:"127.0.0.1",port:1}]);
+  el("srcAdd").onclick();
+  el("srcId").value = "feed";
+  el("srcType").value = "http";
+  el("srcUrl").value = "https://fixture.invalid/sub?token=do-not-echo";
+  el("srcInterval").value = "3600";
+  el("srcAdd").onclick();
+  el("poolId").value = "manual";
+  el("poolType").value = "select";
+  el("poolMembers").value = "home";
+  el("poolInterval").value = "10";
+  el("poolAdd").onclick();
+  el("poolId").value = "auto";
+  el("poolType").value = "url-test";
+  el("poolMembers").value = "feed";
+  el("poolInterval").value = "600";
+  el("poolTolerance").value = "50";
+  el("poolTimeout").value = "4000";
+  el("poolAdd").onclick();
+  el("groupId").value = "ENTRY";
+  el("groupProxies").value = "auto DIRECT";
+  el("groupAdd").onclick();
+  el("provId").value = "ads";
+  el("provBehavior").value = "domain";
+  el("provFormat").value = "mrs";
+  el("provUrl").value = "https://fixture.invalid/rules?token=do-not-echo";
+  el("provInterval").value = "86400";
+  el("provProxy").value = "DIRECT";
+  el("provAdd").onclick();
+  assert.equal(flat(el("provList")).includes("do-not-echo"),false);
+  el("ruleType").value = "DOMAIN-SUFFIX";
+  el("ruleValue").value = "example.org";
+  el("ruleTarget").value = "manual";
+  el("ruleAdd").onclick();
+  el("ruleType").value = "DOMAIN";
+  el("ruleValue").value = "example.net";
+  el("ruleTarget").value = "auto";
+  el("ruleAdd").onclick();
+  el("rule-up-1").onclick();
+  el("fallback").value = "ENTRY";
+  el("dnsOn").checked = true;
+  el("dnsMode").value = "fake-ip";
+  el("dnsDefault").value = "1.1.1.1";
+  el("dnsNames").value = "8.8.8.8";
+  el("allowLan").checked = true;
+  el("bindAddress").value = "0.0.0.0";
+  el("redirPort").value = "17990";
+  el("tproxyPort").value = "17991";
+  el("bootOn").checked = true;
+  await el("routePreview").onclick();
+  const {request,doc} = previewDoc(calls);
+  assert.equal(request.AllowHTTP,undefined);
+  assert.equal(request.Link,undefined);
+  for (const key of ["version","mode","mixedPort","controllerPort"]) assert.equal(Object.hasOwn(doc,key),false);
+  assert.equal(JSON.stringify(doc).includes("include-all"),false);
+  assert.equal(doc.sources[1].url.includes("do-not-echo"),true);
+  assert.equal(doc.sources[1].nodes,undefined);
+  assert.equal(doc.pools[0].type,"select");
+  assert.equal(doc.pools[0].interval,undefined);
+  assert.deepEqual(doc.pools[1],{id:"auto",type:"url-test",sources:["feed"],interval:600,tolerance:50,timeout:4000});
+  assert.deepEqual(doc.groups,[{id:"ENTRY",type:"select",proxies:["auto","DIRECT"]}]);
+  assert.equal(doc.rules[0].type,"DOMAIN");
+  assert.equal(doc.rules[1].type,"DOMAIN-SUFFIX");
+  assert.equal(doc.fallback,"ENTRY");
+  assert.equal(doc.ruleProviders[0].behavior,"domain");
+  assert.equal(doc.ruleProviders[0].proxy,"DIRECT");
+  assert.equal(doc.dns.enable,true);
+  assert.equal(doc.dns.enhancedMode,"fake-ip");
+  assert.deepEqual(doc.dns.defaultNameserver,["1.1.1.1"]);
+  assert.deepEqual(doc.listen,{allowLan:true,bindAddress:"0.0.0.0",redirPort:17990,tproxyPort:17991,tun:false});
+  assert.equal(doc.boot,true);
+  assert.equal(el("routeReview").hidden,false);
+  assert.match(el("routeDigest").textContent,/feed · http · 订阅/);
+  assert.match(el("routeRisk").textContent,/不会改成直连/);
+  assert.match(el("routeRisk").textContent,/WAN/);
+  assert.equal(visible(el).includes("do-not-echo"),false);
+  assert.equal(visible(el).includes("fixture.invalid"),false);
+  await el("routeCancel").onclick();
+  assert.equal(calls.at(-1).Action,"router_cancel");
+  assert.equal(calls.at(-1).Confirm,"c".repeat(32));
+});
+
+test("expired and conflicting confirms stay disabled and keep the summary", async () => {
+  const confirm = "c".repeat(32);
+  for (const [code,pattern] of [["expired",/预览已过期/],["conflict",/状态已变化/]]) {
+    const shown = routerState({Code:"preview",Preview:{Confirm:confirm,Expires:Date.now()+120000,Checked:true},Router:{Confirm:confirm,Expires:Date.now()+120000,Checked:true}});
+    const again = routerState({Code:code,Preview:{Confirm:confirm,Expires:Date.now()+120000,Checked:true},Router:{Confirm:confirm,Checked:true,Sources:[{ID:"kept",Type:"inline",Nodes:2}]}});
+    const {el,calls} = await session([shown,again]);
+    assert.equal(el("routeReview").hidden,false);
+    assert.equal(el("routeApply").textContent,"确认切换");
+    await el("routeApply").onclick();
+    assert.equal(calls.at(-1).Action,"router_apply");
+    assert.equal(calls.at(-1).Confirm,confirm);
+    assert.equal(calls.at(-1).Revision,3);
+    assert.match(el("note").textContent,pattern);
+    assert.match(el("routeDigest").textContent,/kept · inline · 2 个节点/);
+    assert.equal(el("routeApply").disabled,true);
+    const count = calls.length;
+    await el("routeApply").onclick();
+    assert.equal(calls.length,count);
+    assert.equal(visible(el).includes("change-secret"),false);
+  }
+});
+
+test("network failures keep the previous router summary and do not claim takeover", async () => {
+  const stopped = routerState({Running:false,Ready:false,Router:{Applied:false}});
+  const unavailable = routerState({Code:"network_unavailable",Running:false,Ready:false,Router:{Applied:false,Sources:[{ID:"kept",Type:"http"}]}});
+  const {el,calls} = await session([stopped,unavailable]);
+  assert.equal(el("toggle").textContent,"启动服务");
+  await el("toggle").onclick();
+  assert.equal(calls.at(-1).Action,"router_start");
+  assert.match(el("note").textContent,/尚未接线/);
+  assert.match(el("note").textContent,/没有改成直连/);
+  assert.equal(el("note").textContent.includes("已接管"),false);
+  assert.equal(el("lan").textContent,"未接管");
+  assert.match(el("routerSources").textContent,/kept · http · 订阅/);
+  const confirm = "d".repeat(32);
+  const shown = routerState({Code:"preview",Preview:{Confirm:confirm,Expires:Date.now()+120000,Checked:true},Router:{Confirm:confirm,Checked:true}});
+  const failed = routerState({Code:"network_failed",Router:{Applied:false,Sources:[{ID:"kept",Type:"inline",Nodes:1}]}});
+  const next = await session([shown,failed]);
+  await next.el("routeApply").onclick();
+  assert.equal(next.calls.at(-1).Action,"router_apply");
+  assert.match(next.el("note").textContent,/没有改成直连/);
+  assert.equal(next.el("routeReview").hidden,false);
+  assert.equal(next.el("routeApply").disabled,true);
+  assert.match(next.el("routeDigest").textContent,/kept · inline/);
+  assert.equal(next.el("routeDigest").textContent.includes("已接管"),false);
+});
+
+test("rollback, stop and server router errors keep fixed copy", async () => {
+  const rolling = routerState();
+  const preview = routerState({Code:"preview",Preview:{Confirm:"e".repeat(32),Expires:Date.now()+120000,Checked:true,Rollback:true},
+    Router:{Rollback:true,Confirm:"e".repeat(32),Checked:true,Sources:[{ID:"oldsrc",Type:"inline",Nodes:1}]}});
+  const {el,calls} = await session([rolling,preview]);
+  await el("rollback").onclick();
+  assert.equal(calls.at(-1).Action,"router_rollback");
+  assert.equal(el("routeReview").hidden,false);
+  assert.equal(el("routeApply").textContent,"确认回退");
+  assert.match(el("routeDigest").textContent,/oldsrc · inline · 1 个节点/);
+  const stopping = routerState({Running:true,Ready:true});
+  const stopped = routerState({Code:"stopped",Running:false,Ready:false,Router:{Applied:false}});
+  const stop = await session([stopping,stopped]);
+  assert.equal(stop.el("toggle").textContent,"停止服务");
+  await stop.el("toggle").onclick();
+  assert.equal(stop.calls.at(-1).Action,"router_stop");
+  assert.equal(stop.calls.at(-1).Revision,3);
+  assert.match(stop.el("note").textContent,/代理已停止/);
+  assert.equal(stop.el("live").textContent,"内核已停止");
+  assert.equal(stop.el("lan").textContent,"未接管");
+  for (const code of ["save_failed","http_denied","router_pool","router_dns"]) {
+    const {el:form,calls:sent} = await session([paired,{...paired,Code:code}]);
+    form("route").onclick();
+    form("srcId").value = "home";
+    form("srcType").value = "inline";
+    form("srcNodes").value = JSON.stringify([{name:"alpha",type:"socks5",server:"127.0.0.1",port:1}]);
+    form("srcAdd").onclick();
+    form("poolId").value = "manual";
+    form("poolMembers").value = "home";
+    form("poolAdd").onclick();
+    await form("routePreview").onclick();
+    assert.equal(form("router").hidden,false,code);
+    assert.equal(form("routeReview").hidden,true,code);
+    assert.match(form("note").textContent,/当前配置没有更换|订阅未保存/,code);
+    assert.match(flat(form("sourceList")),/home · inline/,code);
+    assert.equal(sent.filter(call => call.Action==="router_preview").length,1,code);
+  }
+});
+
+test("invalid inline nodes stay out of the error text", async () => {
+  const {el,calls} = await session([paired]);
+  el("route").onclick();
+  el("srcId").value = "home";
+  el("srcType").value = "inline";
+  el("srcNodes").value = "{not-json secret-node-name";
+  el("srcAdd").onclick();
+  assert.match(el("note").textContent,/节点内容不符合要求/);
+  assert.equal(el("note").textContent.includes("secret-node-name"),false);
+  assert.equal(flat(el("sourceList")).includes("home"),false);
+  el("srcNodes").value = "x".repeat(262145);
+  el("srcAdd").onclick();
+  assert.match(el("note").textContent,/节点内容不符合要求/);
+  assert.equal(el("note").textContent.includes("xxxx"),false);
+  assert.equal(calls.some(call => call.Action==="router_preview"),false);
+});
+
+test("the page keeps its local content security policy", () => {
+  assert.match(pageHtml,/default-src 'none'/);
+  assert.match(pageHtml,/connect-src 'self'/);
+  assert.match(pageHtml,/form-action 'none'/);
+  assert.equal(pageHtml.includes("unsafe-inline"),false);
+  assert.equal(pageHtml.includes("localStorage"),false);
+  assert.equal(pageHtml.includes("sessionStorage"),false);
+  assert.equal(source.includes("localStorage"),false);
+  assert.equal(source.includes("sessionStorage"),false);
+  assert.equal(source.includes("console."),false);
+  assert.equal(source.includes("WebSocket"),false);
+  assert.match(pageHtml,/type="password"/);
+});
+
+function baseRoute(el) {
+  el("route").onclick();
+  el("srcId").value = "home";
+  el("srcType").value = "inline";
+  el("srcNodes").value = JSON.stringify([{name:"alpha",type:"socks5",server:"127.0.0.1",port:1}]);
+  el("srcAdd").onclick();
+  el("poolId").value = "manual";
+  el("poolType").value = "select";
+  el("poolMembers").value = "home";
+  el("poolAdd").onclick();
+  el("groupId").value = "ENTRY";
+  el("groupProxies").value = "manual DIRECT";
+  el("groupAdd").onclick();
+}
+
+function putRule(el, type, value, target) {
+  el("ruleType").value = type;
+  el("ruleValue").value = value;
+  el("ruleTarget").value = target;
+  el("ruleAdd").onclick();
+}
+
+test("router summaries drop untrusted fields and keep a valid summary", async () => {
+  const host = ["secret",".example"].join("");
+  const leak = ["https",":/","/",host,"/?","to","ken=","zz"].join("");
+  const bearer = ["Bea","rer "].join("")+"zz";
+  const ctrl = String.fromCharCode(1)+host;
+  const poison = {
+    Sources:[
+      {ID:"home",Type:"inline",Nodes:1},
+      {ID:leak,Type:"inline",Nodes:1},
+      {ID:"feed",Type:leak},
+      {ID:ctrl,Type:"http"}
+    ],
+    Pools:[
+      {ID:"manual",Type:"select",Sources:["home"]},
+      {ID:"auto",Type:"url-test",Sources:["feed",leak],Interval:leak,Tolerance:50,Timeout:5000},
+      {ID:bearer,Type:"select",Sources:["home"]}
+    ],
+    Groups:["ENTRY",leak,bearer,ctrl],
+    Providers:["ads",leak],
+    Rules:leak,
+    Fallback:leak,
+    Listen:{AllowLan:leak,Bind:leak,Redir:leak,Tproxy:0,Tun:bearer},
+    HTTP:leak,DNS:true,Boot:true,Applied:false,Change:leak
+  };
+  const quiet = text => {
+    assert.equal(text.includes(host),false);
+    assert.equal(text.includes(bearer.trim()),false);
+    assert.equal(text.includes(String.fromCharCode(1)),false);
+    assert.equal(text.includes(["to","ken="].join("")),false);
+  };
+  const shown = await session([routerState({Router:poison})]);
+  quiet([flat(shown.el("overview")),flat(shown.el("routerCard")),shown.el("note").textContent,JSON.stringify(shown.el.puts)].join("\n"));
+  assert.match(shown.el("routerSources").textContent,/home · inline · 1 个节点/);
+  assert.equal(shown.el("routerSources").textContent.includes("feed"),false);
+  assert.match(shown.el("routerPools").textContent,/manual · select · home/);
+  assert.match(shown.el("routerPools").textContent,/auto · url-test · feed · —/);
+  assert.match(shown.el("routerRules").textContent,/— 条/);
+  assert.match(shown.el("routerRules").textContent,/ads/);
+  assert.match(shown.el("routerRules").textContent,/兜底 —/);
+  assert.equal(shown.el("routerListen").textContent,"监听未显示");
+  assert.equal(shown.el("routerDNS").textContent,"启用");
+  assert.equal(shown.el("routerApplied").textContent,"未接管");
+  shown.el("route").onclick();
+  quiet(shown.el("savedRoute").textContent);
+  assert.match(shown.el("savedRoute").textContent,/home · inline · 1 个节点/);
+  const review = routerState({Code:"preview",Preview:{Confirm:"c".repeat(32),Expires:Date.now()+120000,Checked:true},Router:{...poison,Confirm:"c".repeat(32),Expires:Date.now()+120000,Checked:true}});
+  const next = await session([review]);
+  quiet([next.el("routeDigest").textContent,next.el("routeRisk").textContent,next.el("note").textContent,JSON.stringify(next.el.puts)].join("\n"));
+  assert.match(next.el("routeDigest").textContent,/home · inline · 1 个节点/);
+  assert.match(next.el("routeDigest").textContent,/ENTRY/);
+  assert.match(next.el("routeRisk").textContent,/不会改成直连/);
+  const star = await session([routerState({Router:{Listen:{AllowLan:true,Bind:"*",Redir:1,Tproxy:2,Tun:false}}})]);
+  assert.match(star.el("routerListen").textContent,/允许局域网 · \* · redir 1 · tproxy 2 · TUN 关/);
+});
+
+test("rules are checked on add and again before preview", async () => {
+  const host = ["secret",".example"].join("");
+  const leak = ["https",":/","/",host,"/?","to","ken=","zz"].join("");
+  const shown = routerState({Code:"preview",Running:true,Preview:{Confirm:"c".repeat(32),Expires:Date.now()+120000,Checked:true},
+    Router:{Confirm:"c".repeat(32),Expires:Date.now()+120000,Checked:true,Sources:[{ID:"home",Type:"inline",Nodes:1}]}});
+  const {el,calls} = await session([paired,shown]);
+  baseRoute(el);
+  const rejected = [
+    ["DOMAIN",leak,"manual"],["DOMAIN","example.org.","manual"],["DOMAIN","1.2.3.4","DIRECT"],["DOMAIN","-bad.com","REJECT"],
+    ["DOMAIN-SUFFIX","*.example.org","manual"],["IP-CIDR","192.0.2.1/24","REJECT"],["IP-CIDR","10.1.2.0/16","manual"],
+    ["IP-CIDR","192.168.001.0/24","manual"],["IP-CIDR","2001:db8::/32","DIRECT"],["IP-CIDR6","192.0.2.0/24","DIRECT"],
+    ["IP-CIDR6","::ffff:0:0/96","REJECT"],["IP-CIDR6","2001:db8::1/32","manual"],["IP-CIDR6","2001:db8::/129","DIRECT"],
+    ["GEOIP","cn","manual"],["GEOIP","CHN","DIRECT"],["GEOIP","C1","REJECT"],["RULE-SET","ads","REJECT"],
+    ["DOMAIN","example.org","nope"],["DOMAIN","example.org","home"],["DOMAIN","example.org","include-all"],["SRC-IP","example.org","DIRECT"]
+  ];
+  for (const [type,value,target] of rejected) {
+    putRule(el,type,value,target);
+    assert.match(el("note").textContent,/规则不符合要求/);
+    assert.equal(el("note").textContent.includes(host),false);
+    assert.match(flat(el("ruleList")),/尚未添加规则/);
+  }
+  const accepted = [
+    ["DOMAIN","test.example","manual"],["DOMAIN-SUFFIX","example.org","ENTRY"],["IP-CIDR","192.0.2.0/24","REJECT"],
+    ["IP-CIDR","0.0.0.0/0","DIRECT"],["IP-CIDR6","2001:db8::/32","manual"],["IP-CIDR6","2001:DB8::/48","DIRECT"],
+    ["IP-CIDR6","fe80::/10","REJECT"],["IP-CIDR6","::/0","ENTRY"],["GEOIP","CN","manual"],["GEOIP","US","DIRECT"]
+  ];
+  for (const [type,value,target] of accepted) putRule(el,type,value,target);
+  el("provId").value = "ads";
+  el("provUrl").value = "https://fixture.invalid/rules.mrs";
+  el("provInterval").value = "86400";
+  el("provAdd").onclick();
+  putRule(el,"RULE-SET","ads","REJECT");
+  el("rule-up-1").onclick();
+  assert.match(flat(el("ruleList")),/1 DOMAIN-SUFFIX/);
+  assert.match(flat(el("ruleList")),/2 DOMAIN/);
+  el("prov-del-ads").onclick();
+  await el("routePreview").onclick();
+  assert.match(el("note").textContent,/规则不符合要求/);
+  assert.equal(calls.some(call => call.Action==="router_preview"),false);
+  el("provId").value = "ads";
+  el("provUrl").value = "https://fixture.invalid/rules.mrs";
+  el("provInterval").value = "86400";
+  el("provAdd").onclick();
+  await el("routePreview").onclick();
+  const {doc} = previewDoc(calls);
+  assert.deepEqual(doc.rules.map(rule => [rule.type,rule.value,rule.target]), [
+    ["DOMAIN-SUFFIX","example.org","ENTRY"],["DOMAIN","test.example","manual"],["IP-CIDR","192.0.2.0/24","REJECT"],
+    ["IP-CIDR","0.0.0.0/0","DIRECT"],["IP-CIDR6","2001:db8::/32","manual"],["IP-CIDR6","2001:DB8::/48","DIRECT"],
+    ["IP-CIDR6","fe80::/10","REJECT"],["IP-CIDR6","::/0","ENTRY"],["GEOIP","CN","manual"],["GEOIP","US","DIRECT"],
+    ["RULE-SET","ads","REJECT"]
+  ]);
+  assert.equal(JSON.stringify(doc).includes(host),false);
+});
+
+test("dropping a pool or rule set blocks a stale rule before preview", async () => {
+  const {el,calls} = await session([paired]);
+  baseRoute(el);
+  el("poolId").value = "spare";
+  el("poolMembers").value = "home";
+  el("poolAdd").onclick();
+  putRule(el,"DOMAIN","example.org","spare");
+  el("pool-del-spare").onclick();
+  await el("routePreview").onclick();
+  assert.match(el("note").textContent,/规则不符合要求/);
+  assert.equal(calls.some(call => call.Action==="router_preview"),false);
+  assert.match(flat(el("sourceList")),/home · inline/);
+  const next = await session([paired]);
+  baseRoute(next.el);
+  next.el("provId").value = "ads";
+  next.el("provUrl").value = "https://fixture.invalid/rules.mrs";
+  next.el("provInterval").value = "86400";
+  next.el("provProxy").value = "REJECT";
+  next.el("provAdd").onclick();
+  assert.match(next.el("note").textContent,/规则集不符合要求/);
+  next.el("provProxy").value = "manual";
+  next.el("provAdd").onclick();
+  putRule(next.el,"RULE-SET","ads","REJECT");
+  next.el("prov-del-ads").onclick();
+  await next.el("routePreview").onclick();
+  assert.match(next.el("note").textContent,/规则不符合要求/);
+  assert.equal(next.calls.some(call => call.Action==="router_preview"),false);
+});
+
+test("expired and conflicting confirms stay disabled until a new preview", async () => {
+  const oldC = "a".repeat(32), neu = "b".repeat(32);
+  const kept = {Sources:[{ID:"kept",Type:"inline",Nodes:2}],Fallback:"DIRECT",Checked:true};
+  for (const view of [
+    routerState({Code:"preview",Preview:{Confirm:oldC,Expires:Date.now()-5,Checked:true},Router:{Confirm:oldC,Expires:Date.now()-5,Checked:true,...kept}}),
+    routerState({Code:"conflict",Preview:{Confirm:oldC,Expires:Date.now()+120000,Checked:true},Router:{Confirm:oldC,Checked:true,...kept}}),
+    routerState({Code:"expired",Preview:{Confirm:oldC,Expires:Date.now()+120000,Checked:true},Router:{Confirm:oldC,Checked:true,...kept}})
+  ]) {
+    const {el,calls} = await session([view]);
+    assert.equal(el("routeApply").disabled,true);
+    assert.match(el("routeDigest").textContent,/kept · inline · 2 个节点/);
+    const n = calls.length;
+    await el("routeApply").onclick();
+    await el("routeApply").onclick();
+    assert.equal(calls.length,n);
+  }
+  const preview = routerState({Code:"preview",Running:true,Preview:{Confirm:oldC,Expires:Date.now()+120000,Checked:true},Router:{Confirm:oldC,Expires:Date.now()+120000,Checked:true,...kept}});
+  const expired = routerState({Code:"expired",Running:true,Router:{Confirm:oldC,Checked:true,...kept}});
+  const canceled = routerState({Code:"canceled",Running:true,Router:{Confirm:oldC,Checked:true,...kept}});
+  const again = routerState({Code:"preview",Running:true,Preview:{Confirm:neu,Expires:Date.now()+120000,Checked:true},Router:{Confirm:neu,Expires:Date.now()+120000,Checked:true,...kept}});
+  const {el,calls} = await session([routerState({Running:true}),preview,expired,canceled,again]);
+  baseRoute(el);
+  await el("routePreview").onclick();
+  const first = el("routeApply").onclick();
+  await el("routeApply").onclick();
+  await first;
+  const sent = calls.filter(call => call.Action==="router_apply");
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].Confirm,oldC);
+  assert.equal(el("routeApply").disabled,true);
+  assert.match(el("note").textContent,/预览已过期/);
+  assert.match(el("routeDigest").textContent,/kept · inline · 2 个节点/);
+  const n = calls.length;
+  await el("routeApply").onclick();
+  assert.equal(calls.length,n);
+  await el("routeCancel").onclick();
+  assert.equal(calls.at(-1).Action,"router_cancel");
+  assert.equal(el("router").hidden,false);
+  assert.match(flat(el("sourceList")),/home · inline/);
+  assert.match(el("savedRoute").textContent,/kept · inline · 2 个节点/);
+  await el("routePreview").onclick();
+  assert.equal(el("routeApply").disabled,false);
+  await el("routeApply").onclick();
+  const next = calls.filter(call => call.Action==="router_apply");
+  assert.equal(next.length,2);
+  assert.equal(next[1].Confirm,neu);
+  assert.equal(next[0].Confirm,oldC);
 });
