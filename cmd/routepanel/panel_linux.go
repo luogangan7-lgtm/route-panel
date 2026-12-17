@@ -58,6 +58,7 @@ type panelView struct {
 	Local, HTTP           bool
 	Recovery              string
 	Preview               *pendingView
+	Router                *routerPublic `json:",omitempty"`
 }
 
 type pendingFeed struct {
@@ -72,6 +73,9 @@ type panel struct {
 	ctx     context.Context
 	files   center.Files
 	draft   *pendingFeed
+	router  *routerDraft
+	network networkLifecycle
+	engine  func(standalone.Request) (standalone.Reply, error)
 	problem provider.FeedProblem
 	done    chan error
 	cancel  context.CancelFunc
@@ -81,12 +85,18 @@ func (p *panel) state() string { return filepath.Join(p.files.Home, "state") }
 func (p *panel) work() string  { return filepath.Join(p.files.Run, "engine") }
 
 func (p *panel) manager(r standalone.Request) (standalone.Reply, error) {
+	if p.engine != nil {
+		return p.engine(r)
+	}
 	ctx, cancel := context.WithTimeout(p.ctx, 90*time.Second)
 	defer cancel()
 	return standalone.Call(ctx, p.state(), r, "", io.Discard)
 }
 
 func (p *panel) inspect() (standalone.Reply, error) {
+	if p.engine != nil {
+		return p.manager(standalone.Request{Action: "status"})
+	}
 	if p.done != nil {
 		select {
 		case <-p.done:
@@ -118,13 +128,16 @@ func (p *panel) view(code string) panelView {
 		v.Code = "exited"
 	}
 	if r.Revision > 0 {
+		v.Rollback = r.Running && r.Rollback
 		s, err := p.files.Source(r.LastChange)
 		if err != nil {
-			return panelView{Code: "unknown", Running: r.Running, Ready: p.done != nil}
+			if _, rerr := p.files.Router(r.LastChange); rerr != nil {
+				return panelView{Code: "unknown", Running: r.Running, Ready: p.done != nil}
+			}
+		} else {
+			v.Protocol, v.Count, v.Selected = s.Protocol, s.Count, s.Selected
+			v.Local, v.HTTP = s.Local, strings.HasPrefix(s.Link, "http://")
 		}
-		v.Protocol, v.Count, v.Selected = s.Protocol, s.Count, s.Selected
-		v.Local, v.HTTP = s.Local, strings.HasPrefix(s.Link, "http://")
-		v.Rollback = r.Running && r.Rollback
 	}
 	if p.draft != nil {
 		if p.done == nil && p.draft.preview.Checked || time.Now().UnixMilli() >= p.draft.preview.Expires {
@@ -136,6 +149,7 @@ func (p *panel) view(code string) panelView {
 			v.Preview = &p.draft.preview
 		}
 	}
+	p.decorate(&v, r.LastChange)
 	return v
 }
 
@@ -273,6 +287,7 @@ func makeProfile(node []byte) ([]byte, error) {
 
 func (p *panel) choose(d *pendingFeed, index int) string {
 	p.draft = nil
+	p.router = nil
 	if index < 0 || index >= len(d.preview.Protocols) || d.expiry != 0 && d.expiry <= time.Now().UnixMilli() {
 		return "expired"
 	}
@@ -322,26 +337,46 @@ func (p *panel) choose(d *pendingFeed, index int) string {
 }
 
 func (p *panel) execute(c panelCommand) string {
-	if c.Action == "stop" && p.done != nil {
-		if current, err := p.inspect(); err != nil || p.done == nil || current.Revision != c.Revision {
-			return "unknown"
-		}
-		p.draft = nil
-		r, e := p.manager(standalone.Request{Action: "stop"})
-		if e != nil || r.Status != "stopped" {
-			return "unknown"
-		}
-		select {
-		case err := <-p.done:
-			p.cancel()
-			p.done = nil
-			if err != nil {
+	if c.Action == "stop" || c.Action == "router_stop" {
+		if p.done != nil {
+			current, err := p.inspect()
+			if err != nil || p.done == nil || current.Revision != c.Revision {
 				return "unknown"
 			}
-		case <-time.After(10 * time.Second):
-			return "unknown"
+			p.draft = nil
+			p.router = nil
+			r, e := p.manager(standalone.Request{Action: "stop"})
+			if e != nil || r.Status != "stopped" {
+				return "unknown"
+			}
+			if p.engine != nil {
+				if p.cancel != nil {
+					p.cancel()
+				}
+				p.done = nil
+			} else {
+				select {
+				case err := <-p.done:
+					p.cancel()
+					p.done = nil
+					if err != nil {
+						return "unknown"
+					}
+				case <-time.After(10 * time.Second):
+					return "unknown"
+				}
+			}
+			if code := p.releaseNetwork(current.LastChange); code != "" {
+				return code
+			}
+			return "stopped"
 		}
-		return "stopped"
+		if c.Action == "router_stop" {
+			if code := p.releaseIfApplied(); code != "" {
+				return code
+			}
+			return "stopped"
+		}
 	}
 	prev, e := p.inspect()
 	if e != nil || prev.Revision != c.Revision {
@@ -349,7 +384,9 @@ func (p *panel) execute(c panelCommand) string {
 	}
 	if prev.Revision > 0 {
 		if _, err := p.files.Source(prev.LastChange); err != nil {
-			return "unknown"
+			if _, rerr := p.files.Router(prev.LastChange); rerr != nil {
+				return "unknown"
+			}
 		}
 	}
 	if prev.Status == "readback_required" {
@@ -359,12 +396,23 @@ func (p *panel) execute(c panelCommand) string {
 		return "recovered"
 	}
 	switch c.Action {
-	case "start":
+	case "start", "router_start":
 		if prev.Revision == 0 || p.done != nil {
 			return "conflict"
 		}
-		if !p.launch(false, "") {
+		if c.Action == "router_start" {
+			if _, err := p.files.Router(prev.LastChange); err != nil {
+				return "conflict"
+			}
+		}
+		if !p.holdCore(false) {
 			return "engine_failed"
+		}
+		if code := p.attachRouter(prev.LastChange); code != "" {
+			if p.execute(panelCommand{Action: "stop", Revision: prev.Revision}) != "stopped" {
+				return "unknown"
+			}
+			return code
 		}
 		return "started"
 	case "import", "preview", "refresh":
@@ -379,6 +427,7 @@ func (p *panel) execute(c panelCommand) string {
 			c.Link = saved.Link
 		}
 		p.draft = nil
+		p.router = nil
 		d, err := p.load(c)
 		if err != nil {
 			if p.problem != "" {
@@ -388,10 +437,14 @@ func (p *panel) execute(c panelCommand) string {
 		}
 		return p.choose(d, 0)
 	case "rollback":
+		if _, err := p.files.Router(prev.LastChange); err == nil {
+			return p.routerRollback(prev)
+		}
 		if !prev.Running || !prev.Rollback {
 			return "conflict"
 		}
 		p.draft = nil
+		p.router = nil
 		source, err := p.files.Previous(prev.LastChange)
 		if err != nil {
 			return "unknown"
@@ -407,7 +460,19 @@ func (p *panel) execute(c panelCommand) string {
 			Expires: r.Preview.Expires, Checked: true, Rollback: true,
 		}}
 		return "preview"
+	case "router_preview", "router_apply", "router_cancel", "router_rollback":
+		return p.routerCommand(c, prev)
 	case "select", "apply", "cancel":
+		if p.draft == nil && p.router != nil {
+			if c.Action == "select" {
+				return "conflict"
+			}
+			action := "router_cancel"
+			if c.Action == "apply" {
+				action = "router_apply"
+			}
+			return p.routerCommand(panelCommand{Action: action, Confirm: c.Confirm, Revision: c.Revision}, prev)
+		}
 		d := p.draft
 		if d == nil || c.Confirm != d.preview.Confirm || time.Now().UnixMilli() >= d.preview.Expires {
 			return "expired"
