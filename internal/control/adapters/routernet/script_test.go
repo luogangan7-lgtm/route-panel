@@ -1,0 +1,154 @@
+//go:build linux || darwin
+
+package routernet
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func bootTree(t *testing.T) (string, string) {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "jffs", "scripts")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	return root, filepath.Join(dir, "services-start")
+}
+
+func TestBootPreservesBytes(t *testing.T) {
+	root, path := bootTree(t)
+	original := []byte("echo keep")
+	if err := os.WriteFile(path, original, 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallBootHook(root, false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(got, original) || bytes.Count(got, []byte(bootBegin)) != 1 || !bytes.Contains(got, []byte(bootBlock)) {
+		t.Fatalf("%q", got)
+	}
+	backup, err := os.ReadFile(path + ".routepanel-bytes")
+	if err != nil || !bytes.Equal(backup, original) {
+		t.Fatalf("backup %q %v", backup, err)
+	}
+	again, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallBootHook(root, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = os.ReadFile(path); err != nil || !bytes.Equal(got, again) {
+		t.Fatal("install was not idempotent")
+	}
+	if err := os.WriteFile(path, append(append([]byte{}, again...), []byte("# extra\n")...), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := UninstallBootHook(root, false); !errors.Is(err, ErrConflict) {
+		t.Fatal(err)
+	}
+	if got, err = os.ReadFile(path); err != nil || !bytes.HasSuffix(got, []byte("# extra\n")) {
+		t.Fatal("diverged file was rewritten")
+	}
+	if err := os.WriteFile(path, again, 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := UninstallBootHook(root, false); err != nil {
+		t.Fatal(err)
+	}
+	got, err = os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("restored %q %v", got, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0640 {
+		t.Fatalf("mode %v %v", info, err)
+	}
+	if _, err := os.Stat(path + ".routepanel-bytes"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("backup remained")
+	}
+}
+
+func TestBootCreateAndRemove(t *testing.T) {
+	root, path := bootTree(t)
+	if err := InstallBootHook(root, false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != bootBlock {
+		t.Fatalf("%q %v", got, err)
+	}
+	if err := UninstallBootHook(root, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("created file was not removed")
+	}
+	if err := UninstallBootHook(root, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBootRejectsLiveRoot(t *testing.T) {
+	if err := InstallBootHook("/", false); !errors.Is(err, ErrUnknown) {
+		t.Fatal(err)
+	}
+	if err := InstallBootHook("/jffs", false); !errors.Is(err, ErrUnknown) {
+		t.Fatal(err)
+	}
+	if err := UninstallBootHook("/jffs/scripts", false); !errors.Is(err, ErrUnknown) {
+		t.Fatal(err)
+	}
+}
+
+func TestBootReadOnlyAndSymlink(t *testing.T) {
+	root, path := bootTree(t)
+	original := []byte("#!/bin/sh\necho keep\n")
+	if err := os.WriteFile(path, original, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// A directory where the backup file must be created fails for root and for a normal user.
+	if err := os.Mkdir(path+".routepanel-bytes", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallBootHook(root, false); err == nil {
+		t.Fatal("replaced the script without a byte backup")
+	}
+	got, readErr := os.ReadFile(path)
+	if readErr != nil || !bytes.Equal(got, original) {
+		t.Fatalf("original changed %q %v", got, readErr)
+	}
+	info, statErr := os.Stat(path + ".routepanel-bytes")
+	if statErr != nil || !info.IsDir() {
+		t.Fatal("backup path was replaced")
+	}
+	other := filepath.Join(filepath.Dir(path), "other")
+	if err := os.WriteFile(other, []byte("other"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallBootHook(root, false); err == nil {
+		t.Fatal("followed symlink")
+	}
+	got, err := os.ReadFile(other)
+	if err != nil || string(got) != "other" {
+		t.Fatal(got, err)
+	}
+}
