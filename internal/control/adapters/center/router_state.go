@@ -1,6 +1,7 @@
 package center
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -144,23 +145,89 @@ func sealRouter(items []RouterRecord) ([]byte, error) {
 	return append(sum[:], raw...), nil
 }
 
+// Rename is the commit. Anything before it leaves the previous file in place
+// and returns an error. A directory sync failure after Rename does not report
+// that committed file as unsaved. A mismatched read-back restores the previous
+// bytes so the error and the disk describe the same generation.
+var (
+	routerCreate   = os.CreateTemp
+	routerWrite    = func(f *os.File, b []byte) (int, error) { return f.Write(b) }
+	routerSyncFile = func(f *os.File) error { return f.Sync() }
+	routerRename   = os.Rename
+	routerSyncDir  = func(f *os.File) error { return f.Sync() }
+	routerRead     = read
+)
+
 func (f Files) publishRouter(name string, payload []byte) error {
 	dir, err := os.Open(f.Home)
 	if err != nil {
 		return denied
 	}
 	defer dir.Close()
-	temp, err := os.CreateTemp(f.Home, ".pending-router-")
+	previous, had, err := snapshotRouter(name)
+	if err != nil {
+		return denied
+	}
+	temp, err := routerCreate(f.Home, ".pending-router-")
 	if err != nil {
 		return denied
 	}
 	defer os.Remove(temp.Name())
-	_, err = temp.Write(payload)
-	if errors.Join(err, temp.Chmod(0600), temp.Sync(), temp.Close()) != nil || os.Rename(temp.Name(), name) != nil || dir.Sync() != nil {
+	if _, err = routerWrite(temp, payload); err != nil {
 		return denied
 	}
-	got, err := read(name, routerFileLimit, 0)
-	if err != nil || string(got) != string(payload) {
+	if temp.Chmod(0600) != nil || routerSyncFile(temp) != nil || temp.Close() != nil {
+		return denied
+	}
+	if routerRename(temp.Name(), name) != nil {
+		return denied
+	}
+	_ = routerSyncDir(dir)
+	got, err := routerRead(name, routerFileLimit, 0)
+	if err == nil && bytes.Equal(got, payload) {
+		return nil
+	}
+	if !had {
+		if raw, rerr := os.ReadFile(name); rerr == nil && bytes.Equal(raw, payload) {
+			return nil
+		}
+		_ = os.Remove(name)
+		return denied
+	}
+	if writeRouterFile(name, previous) == nil {
+		return denied
+	}
+	if raw, rerr := os.ReadFile(name); rerr == nil && bytes.Equal(raw, payload) {
+		return nil
+	}
+	return denied
+}
+
+func snapshotRouter(name string) ([]byte, bool, error) {
+	info, err := os.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, false, denied
+	}
+	raw, err := os.ReadFile(name)
+	if err != nil {
+		return nil, false, denied
+	}
+	return raw, true, nil
+}
+
+func writeRouterFile(name string, payload []byte) error {
+	temp, err := os.CreateTemp(filepath.Dir(name), ".restore-router-")
+	if err != nil {
+		return denied
+	}
+	defer os.Remove(temp.Name())
+	if _, err = temp.Write(payload); err != nil {
+		return denied
+	}
+	if temp.Chmod(0600) != nil || temp.Sync() != nil || temp.Close() != nil || os.Rename(temp.Name(), name) != nil {
 		return denied
 	}
 	return nil

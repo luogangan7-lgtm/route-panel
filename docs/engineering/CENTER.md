@@ -134,9 +134,9 @@ DNS 地址只接受三类：裸 IPv4（写成 `udp://<ip>:53`）、`udp://` 或 
 
 文档是 JSON 对象，字段与上面的版本 2 编译器相同，但调用方不写 `version`、`mode`、`mixedPort` 或 `controllerPort`。后端固定写成版本 2、`mode: router`、混合端口 28741、控制器 `127.0.0.1:28742`。可选 `boot` 默认 false，只有显式 `true` 才会在网络接口上请求开机项。`sources`、`pools`、`groups`、`ruleProviders`、`rules`、`fallback`、`listen`、`dns` 和 `allowInsecureHTTP` 原样进入编译器。来源 ID 就是稳定标签。
 
-明文 `http://` 订阅或规则地址必须同时满足文档里的 `allowInsecureHTTP: true` 和本次命令的 `AllowHTTP: true`。少一个都返回 `http_denied`，不保存、不访问该地址。视图、错误和日志只带固定分类，不回显 URL、请求头、节点名、密码或原始系统输出。私有文件 `router` 与版本 1 的 `sources` 分开，权限 0600，带校验和，原子替换；写入失败保留上一份。版本 1 来源记录仍可读取。路由器一代在 `sources` 里只追加一条本地标记（协议名 `router`），用来维持原有的版本链。
+明文 `http://` 订阅或规则地址必须同时满足文档里的 `allowInsecureHTTP: true` 和本次命令的 `AllowHTTP: true`。少一个都返回 `http_denied`，不保存、不访问该地址。视图、错误和日志只带固定分类，不回显 URL、请求头、节点名、密码或原始系统输出。私有文件 `router` 与版本 1 的 `sources` 分开，权限 0600，带校验和。`Rename` 之前的失败保留旧文件并返回 `save_failed`；`Rename` 成功即提交，之后的目录同步失败不再把这份新文件报成失败。回读与新内容不一致时写回旧字节再报错。旧的一代仍留在文件里，可以回退。版本 1 来源记录仍可读取。路由器一代在 `sources` 里只追加一条本地标记（协议名 `router`），用来维持原有的版本链。
 
-动作沿用现有操作号、版本号和单任务队列。预览确认号、两分钟过期、重复确认和冲突语义与回环订阅相同。`status` 在当前一代是路由器配置，或有未过期的路由器预览时，增加 `Router`。预览期间同时填原来的 `Preview.Confirm` 和 `Preview.Expires`，方便沿用确认按钮。`Router` 只含来源 ID 与类型、节点个数、池 ID/类型/成员/url-test 的 interval、tolerance、timeout、策略组 ID、规则条数、规则集 ID、fallback、是否允许明文、listen 摘要、DNS 是否启用、boot、applied 和已保存的 `Change`。
+动作沿用现有操作号、版本号和单任务队列。预览确认号、两分钟过期、重复确认和冲突语义与回环订阅相同。确认时命令的版本号还必须等于预览创建时的版本号和当前状态，否则返回 `expired` 或 `conflict`。进程重启后内存里的确认草稿消失，旧确认号不能再生效。`status` 在当前一代是路由器配置，或有未过期的路由器预览时，增加 `Router`。预览期间同时填原来的 `Preview.Confirm` 和 `Preview.Expires`，方便沿用确认按钮。`Router` 只含来源 ID 与类型、节点个数、池 ID/类型/成员/url-test 的 interval、tolerance、timeout、策略组 ID、规则条数、规则集 ID、fallback、是否允许明文、listen 摘要、DNS 是否启用、boot、applied 和已保存的 `Change`。
 
 | 动作 | 作用 |
 | --- | --- |
@@ -148,6 +148,6 @@ DNS 地址只接受三类：裸 IPv4（写成 `udp://<ip>:53`）、`udp://` 或 
 | `router_stop` / `stop` | 停止内核。该代曾经 `Apply` 成功时再 `Cleanup` |
 | `status` | 原视图；符合条件时带 `Router` |
 
-确认顺序是：编译通过，内核预览，用户确认，私有保存，内核切换成功，然后 `Cleanup` + `Apply`。网络或开机项失败时停止内核并再 `Cleanup`，不把流量改成直连。固定分类还有 `router_rejected`、`router_source`、`router_node`、`router_pool`、`router_group`、`router_provider`、`router_rule`、`router_fallback`、`router_dns`、`router_listen`、`http_denied`、`network_unavailable` 和 `network_failed`。过期、冲突、未改变、保存失败和内核失败仍用原来的 `expired`、`conflict`、`unchanged`、`save_failed` 和 `engine_failed`。
+确认顺序是：编译通过，内核预览，用户确认，私有保存，内核切换成功，然后 `Cleanup` + `Apply`。网络、开机、拉起或 `Cleanup` 失败时直接停止本次内核并再 `Cleanup`，不经过 `stop` 的版本号和运行中检查，也不把流量改成直连。若这次切换已经离开上一份已确认的路由器配置或版本 1 来源，会先尝试恢复那一份并重新套上它的网络；恢复成功也不把本次操作报成 `applied` 或 `started`。没有网络适配器时不恢复，只停内核。固定分类还有 `router_rejected`、`router_source`、`router_node`、`router_pool`、`router_group`、`router_provider`、`router_rule`、`router_fallback`、`router_dns`、`router_listen`、`http_denied`、`network_unavailable` 和 `network_failed`。过期、冲突、未改变、保存失败和内核失败仍用原来的 `expired`、`conflict`、`unchanged`、`save_failed` 和 `engine_failed`。
 
 `networkLifecycle` 只有 `Apply`、`Cleanup` 和 `SetBoot`。`Apply` 收到的计划只有版本号、确认号、固定混合/控制器端口、`allowLan`、绑定地址、redir、tproxy、tun 和 DNS 开关。空接口的三个方法都返回 `network_unavailable`。`boot` 省略或为 false 时不调用 `SetBoot`。

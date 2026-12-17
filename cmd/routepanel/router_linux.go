@@ -53,6 +53,7 @@ type routerDraft struct {
 	source   center.Source
 	confirm  string
 	expires  int64
+	revision uint64
 	boot     bool
 	checked  bool
 	rollback bool
@@ -123,6 +124,9 @@ func newPanel(ctx context.Context, files center.Files, net networkLifecycle) *pa
 }
 
 func (p *panel) holdCore(initial bool) bool {
+	if p.launchFn != nil {
+		return p.launchFn(initial, "")
+	}
 	if p.engine != nil {
 		if !initial {
 			r, err := p.engine(standalone.Request{Action: "resume"})
@@ -221,6 +225,117 @@ func (p *panel) attachRouter(change string) string {
 	return ""
 }
 
+func routerRevision(action string, routerDraft bool) bool {
+	switch action {
+	case "router_preview", "router_apply", "router_cancel", "router_rollback", "router_start", "router_stop":
+		return true
+	case "apply", "rollback", "cancel", "start", "stop":
+		return routerDraft
+	default:
+		return false
+	}
+}
+
+// failAttach stops this attempt without the revision and running checks in
+// execute(stop). A switch that already left a confirmed generation is put
+// back when that rollback and its network apply both succeed. The returned
+// category is the original failure, never applied or started.
+func (p *panel) failAttach(prev standalone.Reply, change, code string) string {
+	if code != "network_unavailable" && p.restorePrevious(prev, change) {
+		return code
+	}
+	p.reclaim(change)
+	return code
+}
+
+func (p *panel) stopCore() {
+	if p.engine != nil || p.done != nil {
+		_, _ = p.manager(standalone.Request{Action: "stop"})
+	}
+	if p.cancel != nil {
+		p.cancel()
+	}
+	if p.engine == nil && p.done != nil {
+		select {
+		case <-p.done:
+		case <-time.After(10 * time.Second):
+		}
+	}
+	p.done = nil
+}
+
+func (p *panel) reclaim(change string) {
+	p.stopCore()
+	_ = p.cleanupNetwork()
+	if change != "" {
+		_ = p.files.SetRouterApplied(change, false)
+	}
+}
+
+func (p *panel) restorePrevious(prev standalone.Reply, failed string) bool {
+	if p.restoring || prev.Revision == 0 || prev.LastChange == "" || prev.LastChange == failed {
+		return false
+	}
+	p.restoring = true
+	defer func() { p.restoring = false }()
+	_ = p.cleanupNetwork()
+	if rec, err := p.files.Router(prev.LastChange); err == nil && rec.Change != "" {
+		return p.restoreRouter(failed, rec)
+	}
+	return p.restoreSource(prev, failed)
+}
+
+func (p *panel) rollbackEngine() (standalone.Reply, bool) {
+	preview, err := p.manager(standalone.Request{Action: "rollback"})
+	if err != nil || preview.Status != "preview" || preview.Preview == nil || preview.Preview.Confirm == "" || preview.Preview.Expires <= time.Now().UnixMilli() {
+		return standalone.Reply{}, false
+	}
+	applied, err := p.manager(standalone.Request{Action: "rollback", Confirm: preview.Preview.Confirm})
+	if err != nil || applied.Status != "applied" || !applied.Running || applied.LastChange != preview.Preview.Confirm {
+		return standalone.Reply{}, false
+	}
+	return applied, true
+}
+
+func (p *panel) restoreRouter(failed string, prior center.RouterRecord) bool {
+	applied, ok := p.rollbackEngine()
+	if !ok {
+		return false
+	}
+	next := center.RouterRecord{Change: applied.LastChange, Boot: prior.Boot, Profile: append(json.RawMessage(nil), prior.Profile...)}
+	if p.files.StageRouter(failed, next) != nil {
+		return false
+	}
+	marker := center.Source{Change: applied.LastChange, Local: true, Protocol: "router"}
+	if src, err := p.files.Source(prior.Change); err == nil {
+		marker.Count = src.Count
+	}
+	if p.files.StageSource(failed, marker) != nil {
+		return false
+	}
+	return p.attachRouter(applied.LastChange) == ""
+}
+
+func (p *panel) restoreSource(prev standalone.Reply, failed string) bool {
+	src, err := p.files.Source(prev.LastChange)
+	if err != nil || src.Change == "" || src.Protocol == "router" {
+		return false
+	}
+	applied, ok := p.rollbackEngine()
+	if !ok {
+		return false
+	}
+	src.Change = applied.LastChange
+	if p.files.StageSource(failed, src) != nil {
+		return false
+	}
+	if p.cleanupNetwork() != "" {
+		return false
+	}
+	_ = p.files.SetRouterApplied(failed, false)
+	return true
+}
+
 func (p *panel) decorate(v *panelView, change string) {
 	if p.router != nil {
 		if time.Now().UnixMilli() >= p.router.expires {
@@ -306,7 +421,7 @@ func (p *panel) routerPreview(c panelCommand, prev standalone.Reply) string {
 	}
 	p.router = &routerDraft{
 		profile: profile, summary: summary, confirm: r.Preview.Confirm, expires: r.Preview.Expires,
-		boot: boot, checked: true,
+		revision: prev.Revision, boot: boot, checked: true,
 	}
 	return "preview"
 }
@@ -324,7 +439,7 @@ func (p *panel) routerRollback(prev standalone.Reply) string {
 	if err != nil || r.Status != "preview" || r.Preview == nil || r.Preview.Confirm == "" || r.Preview.Expires <= time.Now().UnixMilli() {
 		return "check_failed"
 	}
-	d := &routerDraft{confirm: r.Preview.Confirm, expires: r.Preview.Expires, checked: true, rollback: true}
+	d := &routerDraft{confirm: r.Preview.Confirm, expires: r.Preview.Expires, revision: prev.Revision, checked: true, rollback: true}
 	if prior, err := p.files.RouterPrevious(prev.LastChange); err == nil {
 		pub, code := summarize(prior.Profile)
 		if code != "" {
@@ -344,8 +459,11 @@ func (p *panel) routerRollback(prev standalone.Reply) string {
 
 func (p *panel) routerApply(c panelCommand, prev standalone.Reply) string {
 	d := p.router
-	if d == nil || !d.checked || c.Confirm != d.confirm || time.Now().UnixMilli() >= d.expires {
+	if d == nil || !d.checked || c.Confirm != d.confirm || c.Revision != d.revision || time.Now().UnixMilli() >= d.expires {
 		return "expired"
+	}
+	if prev.Revision != d.revision {
+		return "conflict"
 	}
 	p.router = nil
 	if d.toV1 {
@@ -386,9 +504,7 @@ func (p *panel) finishV1(c panelCommand, prev standalone.Reply, d *routerDraft) 
 		return code
 	}
 	if clean := p.cleanupNetwork(); clean != "" {
-		if p.execute(panelCommand{Action: "stop", Revision: prev.Revision + 1}) != "stopped" {
-			return "unknown"
-		}
+		p.reclaim(prev.LastChange)
 		return clean
 	}
 	_ = p.files.SetRouterApplied(prev.LastChange, false)
@@ -410,10 +526,7 @@ func (p *panel) finishEngine(req standalone.Request, prev standalone.Reply, conf
 		return "unknown"
 	}
 	if code := p.attachRouter(r.LastChange); code != "" {
-		if p.execute(panelCommand{Action: "stop", Revision: r.Revision}) != "stopped" {
-			return "unknown"
-		}
-		return code
+		return p.failAttach(prev, r.LastChange, code)
 	}
 	return "applied"
 }

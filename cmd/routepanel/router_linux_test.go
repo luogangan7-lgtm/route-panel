@@ -52,6 +52,9 @@ type memEngine struct {
 	conflict          bool
 	current, previous []byte
 	calls             []string
+	resumeErr         error
+	bump              uint64
+	gate              chan struct{}
 }
 
 func (m *memEngine) reply(status string) standalone.Reply {
@@ -64,8 +67,15 @@ func (m *memEngine) Do(r standalone.Request) (standalone.Reply, error) {
 	case "status":
 		return m.reply("ok"), nil
 	case "resume":
+		if m.resumeErr != nil {
+			m.running = true
+			return standalone.Reply{}, m.resumeErr
+		}
 		if m.rev == 0 {
 			return m.reply("conflict"), nil
+		}
+		if m.bump != 0 {
+			m.rev = m.bump
 		}
 		m.running = true
 		return m.reply("ok"), nil
@@ -79,6 +89,10 @@ func (m *memEngine) Do(r standalone.Request) (standalone.Reply, error) {
 		return standalone.Reply{Status: "preview", Revision: m.rev, LastChange: m.change, Running: m.running, Rollback: len(m.previous) > 0,
 			Preview: &standalone.Review{Confirm: m.pending, Expires: time.Now().Add(time.Minute).UnixMilli()}}, nil
 	case "apply":
+		if m.gate != nil {
+			m.gate <- struct{}{}
+			<-m.gate
+		}
 		if m.conflict || r.Confirm != m.pending || m.rollback {
 			return m.reply("conflict"), nil
 		}
@@ -118,15 +132,28 @@ func (m *memEngine) Do(r standalone.Request) (standalone.Reply, error) {
 }
 
 type memNet struct {
-	calls []string
-	plans []networkPlan
-	fail  string
+	calls   []string
+	plans   []networkPlan
+	fail    string
+	budget  int
+	metered bool
+}
+
+func (n *memNet) reject(op string) bool {
+	if n.fail != op {
+		return false
+	}
+	if n.budget > 0 {
+		n.budget--
+		return true
+	}
+	return !n.metered
 }
 
 func (n *memNet) Apply(_ context.Context, plan networkPlan) error {
 	n.calls = append(n.calls, "apply")
 	n.plans = append(n.plans, plan)
-	if n.fail == "apply" {
+	if n.reject("apply") {
 		return fmt.Errorf("iptables: TOPSECRET")
 	}
 	return nil
@@ -134,16 +161,16 @@ func (n *memNet) Apply(_ context.Context, plan networkPlan) error {
 
 func (n *memNet) Cleanup(context.Context) error {
 	n.calls = append(n.calls, "cleanup")
-	if n.fail == "cleanup" {
-		return errNetworkUnavailable
+	if n.reject("cleanup") {
+		return fmt.Errorf("iptables: TOPSECRET: %w", errNetworkUnavailable)
 	}
 	return nil
 }
 
 func (n *memNet) SetBoot(context.Context, bool) error {
 	n.calls = append(n.calls, "boot")
-	if n.fail == "boot" {
-		return fmt.Errorf("jffs write")
+	if n.reject("boot") {
+		return fmt.Errorf("jffs write TOPSECRET")
 	}
 	return nil
 }
@@ -317,7 +344,7 @@ func TestRouterNetworkFailure(t *testing.T) {
 		t.Fatal(code, eng.running, eng.calls)
 	}
 	assertClean(t, "network failure", code)
-	if strings.Join(net.calls, ",") != "cleanup,apply,cleanup" {
+	if strings.Join(net.calls, ",") != "cleanup,apply,cleanup,cleanup" {
 		t.Fatal(net.calls)
 	}
 	rec, err := p.files.Router(eng.change)
@@ -348,8 +375,8 @@ func TestRouterBoot(t *testing.T) {
 	p = testPanel(t, eng, net)
 	confirm = previewRouter(t, p, doc, false, 0)
 	code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0})
-	if code != "network_failed" || eng.running || !strings.Contains(strings.Join(net.calls, ","), "boot") {
-		t.Fatal(code, net.calls, eng.running)
+	if code != "network_failed" || eng.running || eng.calls[len(eng.calls)-1] != "stop" || !strings.Contains(strings.Join(net.calls, ","), "boot") || !strings.Contains(strings.Join(net.calls, ","), "cleanup") {
+		t.Fatal(code, net.calls, eng.running, eng.calls)
 	}
 	assertClean(t, "boot failure", code)
 }
@@ -409,6 +436,198 @@ func TestRouterConflictAndWire(t *testing.T) {
 	}
 	if out, _ = s.request([]byte(`{"Action":"router_start"}`)); len(out) != 0 {
 		t.Fatal("router command without an operation id")
+	}
+}
+
+func saw(calls []string, action string) bool {
+	for _, call := range calls {
+		if call == action {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRouterFailureReclaim(t *testing.T) {
+	doc := richRouter("https://127.0.0.1/sub?token=TOPSECRET-URL", false, false)
+	eng := &memEngine{}
+	net := &memNet{}
+	p := testPanel(t, eng, net)
+	if p.execute(panelCommand{Action: "router_apply", Confirm: previewRouter(t, p, doc, false, 0), Revision: 0}) != "applied" {
+		t.Fatal("seed")
+	}
+	if p.execute(panelCommand{Action: "router_stop", Revision: eng.rev}) != "stopped" {
+		t.Fatal("seed stop")
+	}
+	first := append([]byte(nil), eng.current...)
+
+	net.calls, eng.calls = nil, nil
+	net.fail = "cleanup"
+	code := p.execute(panelCommand{Action: "router_start", Revision: eng.rev})
+	if code != "network_unavailable" || eng.running || !saw(net.calls, "cleanup") || !saw(eng.calls, "stop") {
+		t.Fatal("cleanup", code, eng.running, net.calls, eng.calls)
+	}
+	assertClean(t, "cleanup failure", code)
+
+	net.fail, net.calls, eng.calls = "", nil, nil
+	eng.resumeErr = fmt.Errorf("resume TOPSECRET token=hidden.example")
+	code = p.execute(panelCommand{Action: "router_start", Revision: eng.rev})
+	if code != "engine_failed" || eng.running || !saw(eng.calls, "stop") || !saw(net.calls, "cleanup") {
+		t.Fatal("resume", code, eng.running, eng.calls, net.calls)
+	}
+	assertClean(t, "resume failure", code)
+	eng.resumeErr = nil
+
+	net.calls, eng.calls = nil, nil
+	p.launchFn = func(bool, string) bool {
+		eng.running = true
+		p.done = make(chan error, 1)
+		p.cancel = func() {}
+		return false
+	}
+	code = p.execute(panelCommand{Action: "router_start", Revision: eng.rev})
+	p.launchFn = nil
+	if code != "engine_failed" || eng.running || !saw(eng.calls, "stop") || !saw(net.calls, "cleanup") {
+		t.Fatal("launch", code, eng.running, eng.calls, net.calls)
+	}
+	assertClean(t, "launch failure", code)
+
+	net.calls, eng.calls = nil, nil
+	net.fail = "apply"
+	eng.bump = 99
+	code = p.execute(panelCommand{Action: "router_start", Revision: 1})
+	if code != "network_failed" || code == "unknown" || eng.running || !saw(eng.calls, "stop") || !saw(net.calls, "cleanup") {
+		t.Fatal("bumped revision", code, eng.rev, eng.running, eng.calls, net.calls)
+	}
+	assertClean(t, "bumped start", code)
+	eng.bump = 0
+	net.fail = ""
+	if string(eng.current) != string(first) {
+		t.Fatal("start failure replaced the saved profile")
+	}
+
+	second := bytes.Replace(doc, []byte(`"tolerance":50`), []byte(`"tolerance":80`), 1)
+	if p.execute(panelCommand{Action: "router_start", Revision: eng.rev}) != "started" {
+		t.Fatal("restart saved generation", eng.rev, eng.running)
+	}
+	net.fail, net.metered, net.budget = "apply", true, 1
+	confirm := previewRouter(t, p, second, false, eng.rev)
+	code = p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: eng.rev})
+	if code != "network_failed" || !eng.running || !bytes.Equal(eng.current, first) {
+		t.Fatal("restore", code, eng.running, eng.calls, net.calls)
+	}
+	rec, err := p.files.Router(eng.change)
+	if err != nil || string(rec.Profile) != string(first) || !rec.Applied || eng.change == confirm {
+		t.Fatal("restored generation", err, rec.Applied, eng.change == confirm)
+	}
+	if _, err = p.files.RouterPrevious(eng.change); err != nil {
+		t.Fatal("rollback copy", err)
+	}
+	assertClean(t, "restored switch", code)
+
+	net.fail, net.metered, net.budget = "apply", false, 0
+	third := bytes.Replace(doc, []byte(`"tolerance":50`), []byte(`"tolerance":90`), 1)
+	failed := previewRouter(t, p, third, false, eng.rev)
+	code = p.execute(panelCommand{Action: "router_apply", Confirm: failed, Revision: eng.rev})
+	if code != "network_failed" || eng.running {
+		t.Fatal("unrecoverable switch", code, eng.running)
+	}
+	rec, err = p.files.Router(eng.change)
+	if err != nil || string(rec.Profile) != string(first) || rec.Applied {
+		t.Fatal("previous profile not on disk", err, rec.Applied)
+	}
+	assertClean(t, "stopped switch", code)
+}
+
+func TestRouterRestoresV1(t *testing.T) {
+	eng := &memEngine{rev: 1, change: "v1change", running: true, current: []byte(`{"version":1}`)}
+	net := &memNet{fail: "apply"}
+	p := testPanel(t, eng, net)
+	saved := center.Source{Change: "v1change", Link: "https://hidden.example/keep?token=TOPSECRET"}
+	if p.files.StageSource("", saved) != nil {
+		t.Fatal("stage v1")
+	}
+	doc := []byte(`{"sources":[{"id":"home","type":"inline","nodes":[{"name":"n","type":"socks5","server":"127.0.0.1","port":19191}]}],"pools":[{"id":"manual","type":"select","sources":["home"]}],"fallback":"manual"}`)
+	confirm := previewRouter(t, p, doc, false, 1)
+	code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 1})
+	if code != "network_failed" || !eng.running || !bytes.Equal(eng.current, []byte(`{"version":1}`)) {
+		t.Fatal(code, eng.running, eng.current)
+	}
+	got, err := p.files.Source(eng.change)
+	if err != nil || got.Link != saved.Link {
+		t.Fatal("version-1 source", err)
+	}
+	if !saw(net.calls, "cleanup") || code == "applied" {
+		t.Fatal(net.calls, code)
+	}
+	assertClean(t, "v1 restore", code)
+}
+
+func TestRouterConfirmBound(t *testing.T) {
+	eng := &memEngine{}
+	p := testPanel(t, eng, &memNet{})
+	doc := richRouter("https://127.0.0.1/sub?token=TOPSECRET-URL", false, false)
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 3}); code != "conflict" || eng.rev != 0 || saw(eng.calls, "apply") {
+		t.Fatal("command revision", code, eng.rev, eng.calls)
+	}
+	eng.rev = 4
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 4}); code != "expired" || saw(eng.calls, "apply") {
+		t.Fatal("preview revision", code, eng.calls)
+	}
+	eng.rev = 0
+	if code := p.routerApply(panelCommand{Confirm: confirm, Revision: 0}, standalone.Reply{Revision: 9}); code != "conflict" || p.router == nil {
+		t.Fatal("state revision", code)
+	}
+	p.router.expires = time.Now().Add(-time.Second).UnixMilli()
+	if p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}) != "expired" {
+		t.Fatal("expired")
+	}
+	confirm = previewRouter(t, p, doc, false, 0)
+	if p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}) != "applied" {
+		t.Fatal("apply")
+	}
+	if p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: eng.rev}) != "expired" || eng.rev != 1 {
+		t.Fatal("duplicate")
+	}
+	restarted := newPanel(t.Context(), p.files, p.network)
+	restarted.engine = eng.Do
+	if restarted.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: eng.rev}) != "expired" || eng.rev != 1 {
+		t.Fatal("restart kept the confirm")
+	}
+	if _, err := restarted.files.Router(confirm); err != nil {
+		t.Fatal("saved generation missing after restart", err)
+	}
+}
+
+func TestRouterBusyDoesNotApply(t *testing.T) {
+	eng := &memEngine{}
+	p := testPanel(t, eng, &memNet{})
+	doc := richRouter("https://127.0.0.1/sub?token=TOPSECRET-URL", false, false)
+	confirm := previewRouter(t, p, doc, false, 0)
+	eng.gate = make(chan struct{})
+	s := &service{p: p}
+	body, _ := json.Marshal(map[string]any{
+		"Action": "router_apply", "Operation": strings.Repeat("a", 32), "Confirm": confirm, "Revision": 0,
+	})
+	go s.request(body)
+	<-eng.gate
+	other, _ := json.Marshal(map[string]any{
+		"Action": "router_apply", "Operation": strings.Repeat("b", 32), "Confirm": confirm, "Revision": 0,
+	})
+	out, _ := s.request(other)
+	if !bytes.Contains(out, []byte("busy")) || eng.rev != 0 {
+		t.Fatal("overlap", string(out), eng.rev)
+	}
+	assertClean(t, "busy", string(out))
+	eng.gate <- struct{}{}
+	select {
+	case code := <-s.job:
+		if code != "applied" || eng.rev != 1 {
+			t.Fatal("queued apply", code, eng.rev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("apply did not finish")
 	}
 }
 

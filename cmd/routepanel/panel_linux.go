@@ -70,15 +70,17 @@ type pendingFeed struct {
 }
 
 type panel struct {
-	ctx     context.Context
-	files   center.Files
-	draft   *pendingFeed
-	router  *routerDraft
-	network networkLifecycle
-	engine  func(standalone.Request) (standalone.Reply, error)
-	problem provider.FeedProblem
-	done    chan error
-	cancel  context.CancelFunc
+	ctx       context.Context
+	files     center.Files
+	draft     *pendingFeed
+	router    *routerDraft
+	network   networkLifecycle
+	launchFn  func(bool, string) bool
+	restoring bool
+	engine    func(standalone.Request) (standalone.Reply, error)
+	problem   provider.FeedProblem
+	done      chan error
+	cancel    context.CancelFunc
 }
 
 func (p *panel) state() string { return filepath.Join(p.files.Home, "state") }
@@ -380,6 +382,9 @@ func (p *panel) execute(c panelCommand) string {
 	}
 	prev, e := p.inspect()
 	if e != nil || prev.Revision != c.Revision {
+		if e == nil && prev.Revision != c.Revision && routerRevision(c.Action, p.router != nil) {
+			return "conflict"
+		}
 		return "unknown"
 	}
 	if prev.Revision > 0 {
@@ -406,13 +411,10 @@ func (p *panel) execute(c panelCommand) string {
 			}
 		}
 		if !p.holdCore(false) {
-			return "engine_failed"
+			return p.failAttach(prev, prev.LastChange, "engine_failed")
 		}
 		if code := p.attachRouter(prev.LastChange); code != "" {
-			if p.execute(panelCommand{Action: "stop", Revision: prev.Revision}) != "stopped" {
-				return "unknown"
-			}
-			return code
+			return p.failAttach(prev, prev.LastChange, code)
 		}
 		return "started"
 	case "import", "preview", "refresh":
