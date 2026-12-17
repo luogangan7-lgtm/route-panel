@@ -12,7 +12,7 @@ import (
 
 func bootTree(t *testing.T) (string, string) {
 	t.Helper()
-	root := t.TempDir()
+	root := realTempDir(t)
 	dir := filepath.Join(root, "jffs", "scripts")
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
@@ -102,7 +102,7 @@ func TestBootCreateAndRemove(t *testing.T) {
 }
 
 func TestBootRejectsAncestorSymlink(t *testing.T) {
-	base := t.TempDir()
+	base := realTempDir(t)
 	real := filepath.Join(base, "real", "scripts")
 	if err := os.MkdirAll(real, 0755); err != nil {
 		t.Fatal(err)
@@ -122,7 +122,7 @@ func TestBootRejectsAncestorSymlink(t *testing.T) {
 	if err != nil || !bytes.Equal(got, original) {
 		t.Fatalf("script %q %v", got, err)
 	}
-	leaf := t.TempDir()
+	leaf := realTempDir(t)
 	jffs := filepath.Join(leaf, "jffs")
 	if err := os.Mkdir(jffs, 0755); err != nil {
 		t.Fatal(err)
@@ -141,6 +141,30 @@ func TestBootRejectsAncestorSymlink(t *testing.T) {
 	}
 	if err := InstallBootHook(leaf, false); err == nil {
 		t.Fatal("opened a file as scripts")
+	}
+}
+
+func TestBootRejectsRootSymlink(t *testing.T) {
+	base := realTempDir(t)
+	real := filepath.Join(base, "real")
+	dir := filepath.Join(real, "jffs", "scripts")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "services-start")
+	original := []byte("echo keep\n")
+	if err := os.WriteFile(script, original, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(base, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallBootHook(filepath.Join(base, "alias"), false); err == nil {
+		t.Fatal("followed a symlink in the boot root")
+	}
+	got, err := os.ReadFile(script)
+	if err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("script %q %v", got, err)
 	}
 }
 

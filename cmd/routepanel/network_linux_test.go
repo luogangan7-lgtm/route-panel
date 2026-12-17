@@ -253,18 +253,18 @@ func TestRouterNetworkRemove(t *testing.T) {
 	if removeCenter(f, nil, func() bool { return true }) {
 		t.Fatal("nil network reported success")
 	}
-	home := t.TempDir()
+	home := realTempDir(t)
 	if err := os.Chmod(home, 0700); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(home, "net")
-	if err := os.Symlink(t.TempDir(), link); err != nil {
+	if err := os.Symlink(realTempDir(t), link); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ensureNetDir(home); err == nil {
 		t.Fatal("followed a net symlink")
 	}
-	dir, err := ensureNetDir(t.TempDir())
+	dir, err := ensureNetDir(realTempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +345,7 @@ func TestRouterBootAndNetBoundaries(t *testing.T) {
 	if _, afterErr := os.Lstat("/jffs"); os.IsNotExist(beforeErr) && afterErr == nil {
 		t.Fatal("created /jffs")
 	}
-	base := t.TempDir()
+	base := realTempDir(t)
 	realScripts := filepath.Join(base, "real", "scripts")
 	if err := os.MkdirAll(realScripts, 0755); err != nil {
 		t.Fatal(err)
@@ -358,7 +358,7 @@ func TestRouterBootAndNetBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := newScript()
-	dir := t.TempDir()
+	dir := realTempDir(t)
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -374,13 +374,72 @@ func TestRouterBootAndNetBoundaries(t *testing.T) {
 	if _, stat := os.Lstat(filepath.Join(realScripts, "routepanel.boot")); !os.IsNotExist(stat) {
 		t.Fatal("helper written through ancestor symlink", stat)
 	}
-	home := t.TempDir()
-	link := filepath.Join(t.TempDir(), "home")
+	home := realTempDir(t)
+	link := filepath.Join(realTempDir(t), "home")
 	if err := os.Symlink(home, link); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ensureNetDir(link); err == nil {
 		t.Fatal("followed home symlink")
+	}
+}
+
+func TestEnsureNetDirAndBootRejectSymlinks(t *testing.T) {
+	base := realTempDir(t)
+	real := filepath.Join(base, "real")
+	nested := filepath.Join(base, "mid", "deeper")
+	if err := os.MkdirAll(filepath.Join(real, "jffs", "scripts"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(nested, 0755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(real, "jffs", "scripts", "services-start")
+	if err := os.WriteFile(script, []byte("echo keep\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(base, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(nested, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "file"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "mid", "file"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, home := range []string{
+		filepath.Join(base, "alias"),
+		filepath.Join(nested, "alias"),
+		filepath.Join(base, "file"),
+		filepath.Join(base, "mid", "file"),
+	} {
+		if _, err := ensureNetDir(home); err == nil {
+			t.Fatalf("opened %s", home)
+		}
+	}
+	for _, root := range []string{filepath.Join(base, "alias"), filepath.Join(nested, "alias")} {
+		if _, err := openBoot(root, false); err == nil {
+			t.Fatalf("boot %s", root)
+		}
+	}
+	helper := filepath.Join(real, "jffs", "scripts", "routepanel.boot")
+	if _, stat := os.Lstat(helper); !os.IsNotExist(stat) {
+		t.Fatal("helper written through a symlink", stat)
+	}
+	if err := os.Remove(script); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Dir(script)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Dir(script), []byte("nope"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openBoot(real, false); err == nil {
+		t.Fatal("opened a file as scripts")
 	}
 }
 
@@ -419,13 +478,22 @@ func (s fixedStore) Get(_ context.Context, key string) (string, error) {
 	return v, nil
 }
 
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func testNet(t *testing.T, run routernet.Runner, store routernet.Store) *centerNet {
 	t.Helper()
-	dir := t.TempDir()
+	dir := realTempDir(t)
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	root := t.TempDir()
+	root := realTempDir(t)
 	scripts := filepath.Join(root, "jffs", "scripts")
 	if err := os.MkdirAll(scripts, 0755); err != nil {
 		t.Fatal(err)

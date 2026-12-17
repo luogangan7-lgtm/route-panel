@@ -13,13 +13,12 @@ import (
 // It carries no path, so a caller can map it without echoing filesystem layout.
 var errTree = errors.New("untrusted directory")
 
-// OpenTree opens root and then each part underneath it.
-// root itself may sit behind an ancestor symlink (macOS temp dirs under /var).
-// Every part is opened from the parent directory handle. A symlink, file, or
-// a component that changes between the check and the open is refused.
-// Live storage passes root "/" so jffs and its parents cannot be links.
+// OpenTree walks an absolute directory from the filesystem root, then each
+// part under it. os.OpenRoot is used only for "/". Every later component is
+// opened from its parent directory handle and refused when it is a symlink,
+// not a directory, or replaced between the check and the open.
 func OpenTree(root string, parts ...string) (*os.Root, error) {
-	current, err := openOne(root)
+	current, err := openFromRoot(root)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +67,18 @@ func EnsureDir(parent *os.Root, name string, perm os.FileMode) error {
 	return nil
 }
 
-func openOne(path string) (*os.Root, error) {
+// openSlash opens "/" itself. That path has no ancestor that can be replaced.
+func openSlash() (*os.Root, error) {
+	r, err := os.OpenRoot("/")
+	if err != nil {
+		return nil, errTree
+	}
+	return r, nil
+}
+
+// openFromRoot cleans path and descends each component from "/".
+// ".", "..", and empty components are refused. The filesystem root is openSlash.
+func openFromRoot(path string) (*os.Root, error) {
 	if path == "" {
 		return nil, errTree
 	}
@@ -77,20 +87,30 @@ func openOne(path string) (*os.Root, error) {
 		return nil, errTree
 	}
 	abs = filepath.Clean(abs)
-	info, err := os.Lstat(abs)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return nil, errTree
-	}
-	r, err := os.OpenRoot(abs)
+	current, err := openSlash()
 	if err != nil {
+		return nil, err
+	}
+	if abs == "/" {
+		return current, nil
+	}
+	if len(abs) < 2 || abs[0] != '/' {
+		current.Close()
 		return nil, errTree
 	}
-	opened, err := r.Lstat(".")
-	if err != nil || !sameRealDir(info, opened) {
-		r.Close()
-		return nil, errTree
+	for _, name := range strings.Split(abs[1:], "/") {
+		if !singleElem(name) {
+			current.Close()
+			return nil, errTree
+		}
+		next, err := descend(current, name)
+		current.Close()
+		if err != nil {
+			return nil, err
+		}
+		current = next
 	}
-	return r, nil
+	return current, nil
 }
 
 func descend(parent *os.Root, name string) (*os.Root, error) {

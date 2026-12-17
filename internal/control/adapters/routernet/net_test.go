@@ -22,9 +22,18 @@ func quietConflicts() Conflicts {
 	return Conflicts{Set: true, AiProtection: "0", QoS: "0", Traffic: "0", FlowCache: "1", CTF: "1"}
 }
 
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func ready(t *testing.T, run Runner) *Adapter {
 	t.Helper()
-	dir := t.TempDir()
+	dir := realTempDir(t)
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -865,7 +874,7 @@ func TestNewRefusesLiveAndNil(t *testing.T) {
 }
 
 func TestLooseAndLinkedStateDir(t *testing.T) {
-	dir := t.TempDir()
+	dir := realTempDir(t)
 	if err := os.Chmod(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -879,7 +888,7 @@ func TestLooseAndLinkedStateDir(t *testing.T) {
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(t.TempDir(), "link")
+	link := filepath.Join(realTempDir(t), "link")
 	if err := os.Symlink(dir, link); err != nil {
 		t.Fatal(err)
 	}
@@ -896,7 +905,7 @@ func TestLooseAndLinkedStateDir(t *testing.T) {
 }
 
 func TestOpenTree(t *testing.T) {
-	base := t.TempDir()
+	base := realTempDir(t)
 	netDir := filepath.Join(base, "jffs", "routepanel-center", "net")
 	if err := os.MkdirAll(netDir, 0755); err != nil {
 		t.Fatal(err)
@@ -926,7 +935,7 @@ func TestOpenTree(t *testing.T) {
 	if err != nil || info.Mode() != os.ModeDir|0700 {
 		t.Fatalf("mode %v %v", info, err)
 	}
-	linkBase := t.TempDir()
+	linkBase := realTempDir(t)
 	real := filepath.Join(linkBase, "real")
 	if err := os.MkdirAll(filepath.Join(real, "routepanel-center", "net"), 0700); err != nil {
 		t.Fatal(err)
@@ -937,7 +946,7 @@ func TestOpenTree(t *testing.T) {
 	if _, err := OpenTree(linkBase, "jffs", "routepanel-center", "net"); err == nil {
 		t.Fatal("ancestor symlink")
 	}
-	leaf := t.TempDir()
+	leaf := realTempDir(t)
 	if err := os.MkdirAll(filepath.Join(leaf, "jffs", "routepanel-center"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -947,7 +956,7 @@ func TestOpenTree(t *testing.T) {
 	if _, err := OpenTree(leaf, "jffs", "routepanel-center", "net"); err == nil {
 		t.Fatal("leaf symlink")
 	}
-	fileBase := t.TempDir()
+	fileBase := realTempDir(t)
 	if err := os.WriteFile(filepath.Join(fileBase, "jffs"), []byte("nope"), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -967,6 +976,119 @@ func TestOpenTree(t *testing.T) {
 	}
 	if beforeErr == nil && (afterErr != nil || !os.SameFile(before, after)) {
 		t.Fatal("live walk changed /jffs", afterErr)
+	}
+}
+
+func TestOpenTreeFromFilesystemRoot(t *testing.T) {
+	base := realTempDir(t)
+	leaf := filepath.Join(base, "a", "b", "c")
+	if err := os.MkdirAll(leaf, 0755); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := OpenTree(leaf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, gerr := opened.Lstat(".")
+	opened.Close()
+	info, lerr := os.Lstat(leaf)
+	if gerr != nil || lerr != nil || !os.SameFile(info, got) {
+		t.Fatal(gerr, lerr)
+	}
+	byParts, err := OpenTree(base, "a", "b", "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, gerr = byParts.Lstat(".")
+	byParts.Close()
+	if gerr != nil || !os.SameFile(info, got) {
+		t.Fatal(gerr)
+	}
+	for _, path := range []string{base + "//a/b/c", base + "/./a/b/c", base + "/a/../a/b/c"} {
+		cleaned, err := OpenTree(path)
+		if err != nil {
+			t.Fatal(path, err)
+		}
+		got, gerr = cleaned.Lstat(".")
+		cleaned.Close()
+		if gerr != nil || !os.SameFile(info, got) {
+			t.Fatalf("%s %v", path, gerr)
+		}
+	}
+	slash, err := OpenTree("/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, gerr = slash.Lstat(".")
+	slash.Close()
+	rootInfo, rerr := os.Lstat("/")
+	if gerr != nil || rerr != nil || !os.SameFile(rootInfo, got) {
+		t.Fatal(gerr, rerr)
+	}
+	if _, err := OpenTree(""); !errors.Is(err, errTree) {
+		t.Fatal(err)
+	}
+	for _, part := range []string{".", "..", "", "a/b"} {
+		if _, err := OpenTree(base, part); !errors.Is(err, errTree) {
+			t.Fatalf("part %q: %v", part, err)
+		}
+	}
+	real := filepath.Join(base, "real")
+	if err := os.MkdirAll(filepath.Join(real, "child"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	links := [][]string{
+		{"s1"},
+		{"a", "s2"},
+		{"a", "b", "s3"},
+	}
+	for _, elems := range links {
+		path := filepath.Join(append([]string{base}, elems...)...)
+		if err := os.Symlink(real, path); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenTree(path); !errors.Is(err, errTree) {
+			t.Fatalf("absolute %s: %v", path, err)
+		}
+		if _, err := OpenTree(filepath.Join(path, "child")); !errors.Is(err, errTree) {
+			t.Fatalf("through %s: %v", path, err)
+		}
+		if _, err := OpenTree(base, elems...); !errors.Is(err, errTree) {
+			t.Fatalf("parts %v: %v", elems, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(base, "file"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "a", "file2"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(base, "file"), filepath.Join(base, "a", "file2")} {
+		if _, err := OpenTree(path); !errors.Is(err, errTree) {
+			t.Fatalf("file %s: %v", path, err)
+		}
+	}
+	if _, err := OpenTree(base, "file"); !errors.Is(err, errTree) {
+		t.Fatal(err)
+	}
+	if _, err := OpenTree(base, "a", "file2"); !errors.Is(err, errTree) {
+		t.Fatal(err)
+	}
+	before, beforeErr := os.Lstat("/jffs")
+	if _, err := OpenTree("/", "jffs", "routepanel-center", "net"); os.IsNotExist(beforeErr) && !errors.Is(err, errTree) {
+		t.Fatal(err)
+	}
+	after, afterErr := os.Lstat("/jffs")
+	if os.IsNotExist(beforeErr) && afterErr == nil {
+		t.Fatal("created /jffs")
+	}
+	if beforeErr == nil && (afterErr != nil || !os.SameFile(before, after)) {
+		t.Fatal("live walk changed /jffs", afterErr)
+	}
+	if st, err := os.Lstat("/var"); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		if _, err := OpenTree("/var"); !errors.Is(err, errTree) {
+			t.Fatal("followed /var", err)
+		}
 	}
 }
 
