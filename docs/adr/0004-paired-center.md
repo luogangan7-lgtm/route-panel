@@ -1,6 +1,6 @@
 # ADR 0004 · 在华硕软件中心管理独立实例
 
-**状态**　2026-12-16 UTC，RP-06 自用试装候选。只覆盖配对浏览器、一个独立订阅和本机代理。家中终端交接和发布仍由 [#85](https://github.com/luogangan7-lgtm/route-panel/issues/85) 单独验收。
+**状态**　2026-12-17 UTC，RP-06 0.4.0 自用试装候选。覆盖配对浏览器、版本 1 单来源回环订阅以及显式确认的路由模式（多来源/节点池/规则/DNS/透明接管）。家中终端交接和正式发布仍按 [#85](https://github.com/luogangan7-lgtm/route-panel/issues/85) 与实机证据单独验收。
 
 ## 决策
 
@@ -24,6 +24,7 @@
 - 0.3.4 放宽 WebSocket `ws-opts.path` 兼容常见订阅使用的不带前导 `/` 的安全 token（1–256 字节受限可见 ASCII），仍拒绝空串、控制字符/CRLF、空格和 `#` 等；provider 与 coreconfig 同步验证并更新文档。
 - 路由器模式后端（[#166](https://github.com/luogangan7-lgtm/route-panel/issues/166)）可以保存并编译版本 2 的多来源、节点池、策略组、规则和 DNS，确认号与版本 1 共用。页面仍只走回环订阅，直到 [#167](https://github.com/luogangan7-lgtm/route-panel/issues/167)。协议见 [软件中心版](../engineering/CENTER.md#路由器模式后端)。
 - 2026-12-16：[#170](https://github.com/luogangan7-lgtm/route-panel/issues/170) 把 `routernet` 接到软件中心的 `networkLifecycle`。只有允许 LAN、redir 与 tproxy 都开启、并且 DNS 监听在路由器 LAN 地址上时才安装自有规则。`tun`、半套端口、回环 DNS 和端口冲突拒绝并清理。回环模式或两个透明端口都为 0 时只清理。开机项只登记和撤销 `services-start` 标记；helper 失败退出，不在开机时改防火墙。卸载时清理或撤销失败不报成功。证据限于临时目录和假命令，不能据此宣称路由器上的转发已经启用。接线规则见 [流量接管](../engineering/CENTER.md#流量接管适配器未接入)。
+- 0.4.0（[#167](https://github.com/luogangan7-lgtm/route-panel/issues/167)、[#170](https://github.com/luogangan7-lgtm/route-panel/issues/170)）在软件中心页面上提供路由模式：多来源、节点池、策略组、规则、DNS 与监听编辑，摘要白名单净化、规则前置校验、固定错误与回退；`listenPanel` 注入真实 `routernet` 适配器，完整接管才安装自有规则，不安全/部分计划返回固定失败并清理。开机项只登记 `services-start` 标记与固定失败 helper，不在开机时启动内核。路径按 `/` 根逐级 no-follow 下降，错误不回显系统输出。实机防火墙/DNS/流量切换仍须单独实机验证。
 - 长网址和文档通过同一固定方法分段发送。每段至多 720 字节，分别核实管理页、使用新挑战和原 18 秒时限。浏览器整体传输最多十分钟。每段核对操作号、版本、动作、确认、编码、总长度、顺序和原文 SHA-256 绑定，只有最后一段核对整份摘要后才进入预览。每台路由器只在内存中保留一份在传文档，闲置一分钟后丢弃。新上传从头开始，不自动重发。消息包上限仍为 16384 字节。隔离环境的 1.9.67 分发组件能接收 1740 字节的参数，3107 字节样例未收到有效应答，未据此推断固件固定上限。
 - 当浏览器支持 [Compression Streams](https://compression.spec.whatwg.org/#compression-stream) 且能缩小本地文档时，先在本机用 gzip 压缩。路由器使用 [Go 1.26.11 gzip.Reader](https://pkg.go.dev/compress/gzip@go1.26.11#Reader)，只接受单成员、无尾随数据且通过完整性检查的内容，压缩前后都限制为 256 KiB。未压缩路径的上限和校验相同。以上接口于 2026-12-16 UTC 核对。
 - 依赖可信 HTTPS、固件用户页的登录隔离、同源代码、路由器管理员和浏览器配置文件。拥有同源脚本权限的代码仍可能调用浏览器中的密钥。配对不提供浏览器配置文件内的用户隔离，也不将固件原有登录状态转为可由插件后端查询的会话。不能将固件调度器当作授权方。
