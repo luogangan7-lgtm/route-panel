@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -344,6 +346,7 @@ func publicName(host string) bool {
 }
 
 var tlsLabel = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 var wsPath = regexp.MustCompile(`^/?[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{1,256}$`)
 
 func validTLSName(host string) bool {
@@ -700,7 +703,12 @@ func normalize(m map[string]any) (bool, bool) {
 			}
 			key, k := options["public-key"].(string)
 			short, s := options["short-id"].(string)
-			if !k || !s {
+			decoded, err := base64.RawURLEncoding.Strict().DecodeString(key)
+			if !k || !s || err != nil || len(key) != 43 || len(decoded) != 32 || [32]byte(decoded) == [32]byte{} ||
+				len(short) > 16 || m["alpn"] != nil {
+				return false, false
+			}
+			if _, err := hex.DecodeString(short); err != nil {
 				return false, false
 			}
 			m["reality"] = map[string]any{"publicKey": key, "shortId": short}
@@ -756,7 +764,7 @@ func normalize(m map[string]any) (bool, bool) {
 	}
 	usesUUID := kind == "tuic" || kind == "vless" || kind == "vmess"
 	if usesUUID {
-		if u, _ := m["uuid"].(string); !credential(u, 1024) {
+		if u, _ := m["uuid"].(string); !uuidPattern.MatchString(u) || u == "00000000-0000-0000-0000-000000000000" {
 			return false, false
 		}
 	}

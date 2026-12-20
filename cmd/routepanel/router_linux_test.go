@@ -7,11 +7,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -794,4 +798,131 @@ func TestRouterSourceRetention(t *testing.T) {
 		t.Fatal("lost rollback source", err)
 	}
 	assertClean(t, "retention", fmt.Sprint(eng.calls))
+}
+
+// rotateDNS answers synthetic A queries with rotating public addresses.
+func rotateDNS(t *testing.T, ips ...netip.Addr) *atomic.Int32 {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			n, addr, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if n < 12 {
+				continue
+			}
+			i := 12
+			for i < n && buf[i] != 0 {
+				i += 1 + int(buf[i])
+			}
+			if i+5 > n {
+				continue
+			}
+			qt := binary.BigEndian.Uint16(buf[i+1 : i+3])
+			i += 5
+			resp := []byte{buf[0], buf[1], 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0}
+			resp = append(resp, buf[12:i]...)
+			if qt == 1 {
+				ip := ips[int(calls.Add(1)-1)%len(ips)]
+				resp[7] = 1
+				resp = append(resp, 0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 0x3c, 0, 4)
+				a := ip.As4()
+				resp = append(resp, a[:]...)
+			}
+			if _, err := pc.WriteTo(resp, addr); err != nil {
+				return
+			}
+		}
+	}()
+	saved := net.DefaultResolver
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "udp", pc.LocalAddr().String())
+	}}
+	t.Cleanup(func() {
+		net.DefaultResolver = saved
+		pc.Close()
+	})
+	return &calls
+}
+
+func TestPanelRotatingARecord(t *testing.T) {
+	calls := rotateDNS(t, netip.MustParseAddr("8.8.4.4"), netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("9.9.9.9"))
+	doc := []byte("proxies:\n  - {name: RotateSecretName, type: hysteria2, server: rotate.example.org, port: 443, password: fixture-rotate}\n")
+	eng := &memEngine{}
+	p := testPanel(t, eng, &memNet{})
+	p.done = make(chan error, 1)
+	p.cancel = func() {}
+	d, err := p.load(panelCommand{Action: "import", Data: doc, Revision: 1})
+	if err != nil || d == nil {
+		t.Fatal(err)
+	}
+	if code := p.choose(d, 0); code != "preview" {
+		t.Fatal(code)
+	}
+	first := d.preview.Confirm
+	if calls.Load() != 1 || !bytes.Contains(d.profile, []byte(`"server":"8.8.4.4"`)) {
+		t.Fatal("first selection did not bind the first address", calls.Load(), string(d.profile))
+	}
+	if code := p.choose(d, 0); code != "preview" {
+		t.Fatal(code)
+	}
+	second := d.preview.Confirm
+	if calls.Load() != 2 || first == second || !bytes.Contains(d.profile, []byte(`"server":"8.8.8.8"`)) {
+		t.Fatal("reselecting the same index did not re-resolve and re-preview", calls.Load(), first, second)
+	}
+	if code := p.execute(panelCommand{Action: "apply", Confirm: first, Revision: 0}); code != "expired" {
+		t.Fatal("old confirmation accepted", code)
+	}
+	if calls.Load() != 2 || eng.rev != 0 {
+		t.Fatal("old confirmation changed state or resolved again", calls.Load(), eng.rev)
+	}
+	if code := p.execute(panelCommand{Action: "apply", Confirm: second, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	if calls.Load() != 2 || eng.rev != 1 || eng.change != second || !eng.running {
+		t.Fatal("confirmation re-resolved or did not apply saved profile", calls.Load(), eng.rev)
+	}
+	saved := append([]byte(nil), eng.current...)
+	view, _ := json.Marshal(p.view("applied"))
+	if bytes.Contains(view, []byte("SENTINEL")) || bytes.Contains(view, []byte("RotateSecretName")) || bytes.Contains(view, []byte("rotate.example.org")) {
+		t.Fatal("view leaked subscription or node details")
+	}
+	// A failed old confirmation leaves the current version and connection intact.
+	d2, err := p.load(panelCommand{Action: "import", Data: doc, Revision: 2})
+	if err != nil || d2 == nil {
+		t.Fatal(err)
+	}
+	if code := p.choose(d2, 0); code != "preview" {
+		t.Fatal(code)
+	}
+	old := d2.preview.Confirm
+	if calls.Load() != 3 || !bytes.Contains(d2.profile, []byte(`"server":"9.9.9.9"`)) {
+		t.Fatal("third selection", calls.Load())
+	}
+	if code := p.choose(d2, 0); code != "preview" {
+		t.Fatal(code)
+	}
+	fresh := d2.preview.Confirm
+	if calls.Load() != 4 || old == fresh || !bytes.Contains(d2.profile, []byte(`"server":"8.8.4.4"`)) {
+		t.Fatal("fourth selection", calls.Load())
+	}
+	if code := p.execute(panelCommand{Action: "apply", Confirm: old, Revision: 1}); code != "expired" {
+		t.Fatal("stale confirmation accepted", code)
+	}
+	if calls.Load() != 4 || eng.rev != 1 || !eng.running || !bytes.Equal(eng.current, saved) {
+		t.Fatal("stale confirmation changed the current version", calls.Load(), eng.rev, eng.running)
+	}
+	if code := p.execute(panelCommand{Action: "apply", Confirm: fresh, Revision: 1}); code != "applied" {
+		t.Fatal(code)
+	}
+	if calls.Load() != 4 || eng.rev != 2 || eng.change != fresh {
+		t.Fatal("fresh confirmation", calls.Load(), eng.rev)
+	}
 }
