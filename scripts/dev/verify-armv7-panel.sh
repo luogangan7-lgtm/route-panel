@@ -14,8 +14,14 @@ SUMMARY=""
 
 build() { # $1=tags $2=outname
   GOOS=linux GOARCH=arm GOARM=7 go test -c -tags="$1" -o "$OUT/$2.test" ./cmd/routepanel
-  # 必须是真实 32 位 ARM ELF，否则视为未交叉编译成功
-  if ! file "$OUT/$2.test" | grep -q 'ELF 32-bit.*ARM'; then
+  # 必须是真实 32 位 ARM ELF（e_type=2 ET_EXEC / e_machine=40 EM_ARM），否则视为交叉编译失败
+  local bin="$OUT/$2.test" ok=0
+  if command -v file >/dev/null 2>&1; then
+    file "$bin" | grep -q 'ELF 32-bit.*ARM' && ok=1
+  elif command -v od >/dev/null 2>&1; then
+    [ "$(od -An -tu1 -j18 -N1 "$bin" | tr -d ' \n')" = "40" ] && ok=1
+  fi
+  if [ "$ok" -ne 1 ]; then
     echo "ARMV7_BUILD_FAIL: $2 不是 ARMv7 ELF" >&2
     RC=1
   fi
@@ -36,11 +42,16 @@ run_arm() { # $1=outname $2=test.run 正则
   fi
 }
 
+hash256() { # 兼容 GNU sha256sum / macOS shasum
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+
 echo "=== 交叉编译 ARMv7 面板测试二进制 ==="
 build "routepanel_center" "panel_center" || RC=1
 build "routepanel_center,routepanel_router" "panel_both" || RC=1
-echo "  $(file "$OUT/panel_center.test" 2>/dev/null | sed 's/.*: //')"
-echo "  $(file "$OUT/panel_both.test" 2>/dev/null | sed 's/.*: //')"
+echo "  panel_center.test sha256=$(hash256 "$OUT/panel_center.test")"
+echo "  panel_both.test   sha256=$(hash256 "$OUT/panel_both.test")"
 
 echo "=== 离线执行 ARMv7 TestPanel（routepanel_center） ==="
 if run_arm "panel_center" '^TestPanel'; then
