@@ -23,7 +23,8 @@ jobs:
   takeover:
     name: takeover (real kernel, isolated)
     # ubuntu-latest 是完整 VM（非单 CPU 容器 job），支持 --privileged 容器与 ip netns。
-    # 该 job 真实下发 routernet 的 iptables/ipset/ip rule 并收发包，判定能否接管流量。
+    # 该 job 真实下发 routernet 的 iptables/ipset/ip rule 并收发包，判定能否接管流量：
+    # 既跑 golden 规则四链，也由生产适配器 New/Apply/Status/Cleanup 真实操作内核并验证归还。
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

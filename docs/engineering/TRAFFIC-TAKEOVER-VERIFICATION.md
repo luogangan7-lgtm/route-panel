@@ -1,12 +1,12 @@
 # 流量接管能力验证：CI 判定与隔离真实内核实证
 
-日期：2026-12-19（初版）/ 2026-12-20（CI 接入、四链闭环、规则由适配器生成）
-代码基准：main `772872b`（PR #182 合入后）
-关联：`internal/control/adapters/routernet/net.go`、`internal/control/adapters/routernet/takeover_actions_test.go`、`scripts/dev/verify`、`scripts/dev/verify-takeover.sh`、`scripts/dev/verify-armv7-panel.sh`、`.github/workflows/verify.yml`
+日期：2026-12-19（初版）/ 2026-12-20（CI 接入、四链闭环、规则由适配器生成；新增生产适配器内核生命周期判定与真实内核格式修正）
+代码基准：main `3984209`（本卡合入前）
+关联：`internal/control/adapters/routernet/net.go`、`internal/control/adapters/routernet/takeover_actions_test.go`、`internal/control/adapters/routernet/kernel_takeover_test.go`、`internal/control/adapters/routernet/kernel_format_test.go`、`scripts/dev/verify`、`scripts/dev/verify-takeover.sh`、`scripts/dev/verify-armv7-panel.sh`、`.github/workflows/verify.yml`
 
 ## 一句话结论
 
-**CI 现在会实际判定「能否接管路由器流量」：`takeover` job 在 GitHub-hosted `ubuntu-latest` 上执行由 `routernet.actions()` 实测生成的 29 条规则（先经 `TestTakeoverActionsParity` golden 断言），用真实内核 netfilter 收发包，四条链（TCP REDIRECT / bypass RETURN / UDP53 DNAT / UDP 非53 TPROXY 原始目标回包）全部端到端通过，`TAKEOVER_RESULT=PASS`。这不再是 mock 自证，也不再是手工抄规则的半成品。边界仍是隔离内核实证，不是华硕实机；A05 实机门槛属 L3 授权红线，未执行、不报兼容。**
+**CI 现在会实际判定「能否接管路由器流量」并给出总判定 `TAKEOVER_VERDICT=PASS/FAIL`：`takeover` job 在 GitHub-hosted `ubuntu-latest` 上跑两层真实内核判定——① 由 `routernet.actions()` 实测生成的 29 条规则（先经 `TestTakeoverActionsParity` golden 断言）四链端到端收发包 `TAKEOVER_RESULT=PASS`；② 生产 `routernet.New/Apply/Status/Cleanup` 经真实 `Exec` 操作内核，验证「未下发不接管 → Apply 后四类流量被接管 → Cleanup 后归还且无残留」`PRODUCTION_TAKEOVER_RESULT=PASS`。两层任一失败总判定即 FAIL。真实内核输出还暴露并修正了 3 处生产状态分类不一致（之前会让 `Status` 报 foreign、`Cleanup` 拒绝清理自己在真实内核下装的规则）。边界仍是隔离内核实证，不是华硕实机；A05 实机门槛属 L3 授权红线，未执行、不报兼容。**
 
 ## 为什么原 CI 证明不了接管
 
@@ -51,6 +51,24 @@
 UDP 非 53 端到端的旧失败根因：Python 里 `IP_TRANSPARENT` 写成 15（实为 `IP_FREEBIND`），
 Linux 正确值为 19；配合 `IP_RECVORIGDSTADDR=20` 取回原始目标回包。该诊断保留以防回归。
 
+## 生产适配器内核生命周期判定（`PRODUCTION_TAKEOVER_RESULT` / `TAKEOVER_VERDICT`）
+
+四链用的是 `actions()` 生成的 argv；为证明生产代码自身能装、能认、能清，同一 `takeover` job 追加编译
+`internal/control/adapters/routernet/kernel_takeover_test.go`（`-tags=routepanel_kernel`，`GOOS=linux`），
+在同一个特权容器内分阶段执行：
+
+- **拓扑**：`client(10.99.0.2)@rpclient2 → veth → veth-r2(10.99.0.1/16)`；`8.8.8.8/32`、`10.200.0.1/32` 加 blackhole，未接管时也不外发。Spec：`Iface=veth-r2, IP=10.99.0.1, Mask=16, Redir=23467, TProxy=23468, DNS=23463`。
+- **真实边界**：`kernelRunner` 只把 `modprobe`/`lsmod` 探针合成（容器共享宿主内核模块），所有 `iptables`/`ipset`/`ip` 均走真实 `Exec()`；TPROXY 可用性由同 job 的真实 TPROXY 链独立证明。
+- **判定序列**：Apply 前负对照（客户端超时，转发端计数不增，`PRE_APPLY_NOT_TAKEOVER=PASS`）→ 生产 `Apply` 成功且 `Status=applied` → 核对 nat/mangle 链、bypass set、fwmark rule、table 159 路由 → 生产规则下 TCP/DNS/UDP 非53 接管与 bypass 不劫持、原始目标回包、内核计数器 >0 → `Status` 复读仍 applied → 生产 `Cleanup` 成功且 `Status=absent` → 无任何 routepanel 规则/集合/策略路由残留 → 清理后负对照（客户端再次超时、转发端计数不增）。
+- **真实内核暴露的生产缺陷（已修，先红后绿）**：
+  1. `ipset list`（Revision 7）头部多出 `bucketsize 12`、`initval 0x…`，旧 `headerOK` 直接判 foreign；
+  2. `ipset list` 把 `255.255.255.255/32` 打印为 `255.255.255.255`，旧成员比对判 foreign；
+  3. `iptables -S` 为 TPROXY 显式打印默认 `--on-ip 0.0.0.0`，旧 `canonicalRule` 认为规则不一致；
+  4. `ip link show dev veth-r2` 打印 `veth-r2@ifN:`，旧 `linkOK` 拒绝 peer-backed 链路。
+  前 3 项会让生产 `Status` 在真实内核上报 `foreign`、`Cleanup` 拒绝删除自己安装的规则；修正见 `net.go`，回归单测见 `kernel_format_test.go`（`TestClassifySetKernelRevision` / `TestCanonicalRuleDefaultOnIP` / `TestLinkOKPeerSuffix`）。
+- **总判定**：`verify-takeover.sh` 仅在四链退出码 0 且 `TAKEOVER_RESULT=PASS`、适配器实验退出码 0 且 `KERNEL_TAKEOVER_RESULT=PASS` 时输出 `TAKEOVER_VERDICT=PASS`，否则非零退出并写 `GITHUB_STEP_SUMMARY`。
+- 本地 2026-12-20 实跑：`scripts/dev/verify-takeover.sh` 退出码 0，`TAKEOVER_RESULT=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`TAKEOVER_VERDICT=PASS`；全部 Go 单测与 `scripts/dev/verify` 通过（paired edition 2649037 B）。
+
 ## CI 接入与真实回执
 
 `.github/workflows/verify.yml` 现有三个 job（push + pull_request 均触发）：
@@ -58,7 +76,7 @@ Linux 正确值为 19；配合 `IP_RECVORIGDSTADDR=20` 取回原始目标回包�
 | job | 判定内容 |
 | --- | --- |
 | `verify` | `scripts/dev/verify` 全门禁（含 `TestTakeoverActionsParity` golden 断言） |
-| `takeover (real kernel, isolated)` | 四链真实内核收发包，`TAKEOVER_RESULT=PASS/FAIL` |
+| `takeover (real kernel, isolated)` | 四链真实内核收发包（`TAKEOVER_RESULT`）+ 生产 `New/Apply/Status/Cleanup` 内核生命周期与归还（`PRODUCTION_TAKEOVER_RESULT`），总判定 `TAKEOVER_VERDICT=PASS/FAIL` |
 | `armv7 panel (offline QEMU)` | `GOARCH=arm GOARM=7` 交叉编译，无网络 arm/v7 容器执行 14 项 TestPanel + 33 项 TestPanel/TestRouter |
 
 关键回执：
@@ -74,7 +92,7 @@ Linux 正确值为 19；配合 `IP_RECVORIGDSTADDR=20` 取回原始目标回包�
 
 ## 边界（不越线）
 
-- 这是**隔离环境真实内核接管机制已证**，不是华硕实机通过。CI 未调用生产 `Adapter.Apply`/`networkLifecycle` 接线，也未注册固件开机事件；生产接线正确性由单测与 golden 断言约束，实机行为仍 UNKNOWN。
+- 这是**隔离环境真实内核接管机制已证**，不是华硕实机通过。CI 已通过隔离内核实测调用生产 `routernet.New/Apply/Status/Cleanup` 与真实 `Exec`（含负对照、清理与无残留），但未覆盖中心进程/`networkLifecycle` 生产接线、固件开机事件、真实 `br0`/固件内核差异（模块探针为合成、拓扑为 veth 而非 `br0`），实机行为仍 UNKNOWN。
 - A05 实机门槛全部未做：CPU/RSS/JFFS 高峰转发量测、DDNSTO 恢复、内外网、DNS/WebRTC 防泄漏、TCP/UDP、IPv6、恢复演练——L3 授权红线，需单独授权。见 `docs/engineering/DEVICE-A05-READINESS.md`。
 - 未读取或修改任何真实路由器、订阅、密钥、SSH；所有目标 IP/端口仅用于隔离实验，且有 blackhole 兜底。
 - 仓库免费 plan 无 branch protection（API 403）：`takeover` check 是「可见且判定」而非「合并前强制」，需主方在付费 plan 上设为必需检查。

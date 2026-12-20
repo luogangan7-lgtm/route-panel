@@ -1026,6 +1026,11 @@ func canonicalRule(fields []string) []string {
 			i++
 			continue
 		}
+		// iptables -S prints the default TPROXY --on-ip 0.0.0.0 explicitly.
+		if i+1 < len(fields) && fields[i] == "--on-ip" && fields[i+1] == "0.0.0.0" {
+			i++
+			continue
+		}
 		out = append(out, fields[i])
 	}
 	return out
@@ -1193,13 +1198,13 @@ func classifySet(out string, want []string) (ownership, bool) {
 	}
 	expect := map[string]struct{}{}
 	for _, cidr := range want {
-		expect[strings.Join(memberFields(cidr), " ")] = struct{}{}
+		expect[canonicalMemberFields(memberFields(cidr))] = struct{}{}
 	}
 	for line, n := range got {
 		if n != 1 {
 			return ownForeign, true
 		}
-		if _, ok := expect[strings.Join(strings.Fields(line), " ")]; !ok {
+		if _, ok := expect[canonicalMemberFields(strings.Fields(line))]; !ok {
 			return ownForeign, true
 		}
 	}
@@ -1217,6 +1222,19 @@ func memberFields(cidr string) []string {
 	return []string{cidr, "comment", `"` + ownComment + `"`}
 }
 
+// canonicalMemberFields folds host prefixes to the form ipset prints
+// (255.255.255.255/32 is listed as 255.255.255.255) without changing other
+// members or the trailing comment tokens.
+func canonicalMemberFields(fields []string) string {
+	if len(fields) > 0 && strings.Contains(fields[0], "/") {
+		if p, err := netip.ParsePrefix(fields[0]); err == nil && p.Addr().Is4() && p.Bits() == 32 {
+			fields = append([]string(nil), fields...)
+			fields[0] = p.Addr().String()
+		}
+	}
+	return strings.Join(fields, " ")
+}
+
 func headerOK(line string) bool {
 	fields := strings.Fields(strings.TrimPrefix(line, "Header:"))
 	sawFamily, sawInet, sawComment := false, false, false
@@ -1230,11 +1248,19 @@ func headerOK(line string) bool {
 			i++
 		case "comment":
 			sawComment = true
-		case "hashsize", "maxelem":
+		case "hashsize", "maxelem", "bucketsize", "netmask":
 			if i+1 >= len(fields) {
 				return false
 			}
 			if _, err := strconv.Atoi(fields[i+1]); err != nil {
+				return false
+			}
+			i++
+		case "initval":
+			if i+1 >= len(fields) {
+				return false
+			}
+			if _, err := strconv.ParseUint(fields[i+1], 0, 64); err != nil {
 				return false
 			}
 			i++
@@ -1248,6 +1274,10 @@ func headerOK(line string) bool {
 func linkOK(out, iface string) bool {
 	for _, field := range strings.Fields(out) {
 		if field == iface || field == iface+":" {
+			return true
+		}
+		// Peer-backed links (veth, vlan) print "name@ifN:" in ip link show.
+		if strings.HasPrefix(field, iface+"@") && strings.HasSuffix(field, ":") {
 			return true
 		}
 	}

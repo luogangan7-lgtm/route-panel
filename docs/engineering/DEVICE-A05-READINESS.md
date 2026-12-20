@@ -7,7 +7,8 @@
 
 | 前置 | 证据 | 结果 |
 | --- | --- | --- |
-| 规则是否真能接管流量 | `.github/workflows/verify.yml` `takeover` job；`docs/engineering/TRAFFIC-TAKEOVER-VERIFICATION.md` | 四链 PASS（TCP REDIRECT / bypass RETURN / UDP53 DNAT / UDP 非53 TPROXY 原始目标回包），规则由 `routernet.actions()` 生成且 golden 断言通过 |
+| 规则是否真能接管流量 | `.github/workflows/verify.yml` `takeover` job；`docs/engineering/TRAFFIC-TAKEOVER-VERIFICATION.md` | 四链 PASS（TCP REDIRECT / bypass RETURN / UDP53 DNAT / UDP 非53 TPROXY 原始目标回包），规则由 `routernet.actions()` 生成且 golden 断言通过；总判定 `TAKEOVER_VERDICT=PASS` |
+| 生产适配器真实内核对账与归还 | `kernel_takeover_test.go`、`kernel_format_test.go`、`verify-takeover.sh` | 生产 `New/Apply/Status/Cleanup` 经真实 `Exec`：Apply 前不接管 → Apply 后四类流量接管 → Cleanup 后归还且无残留；修复真实内核 `ipset`/`iptables -S`/`ip link` 与旧分类不一致（此前会导致 `Status=foreign`、`Cleanup` 拒绝清理） |
 | 生产规则生成与隔离规则一致性 | `internal/control/adapters/routernet/takeover_actions_test.go` | `TestTakeoverActionsParity` 29 条 golden 断言，`verify` job 每跑必验 |
 | ARMv7 面板离线端到端 | `scripts/dev/verify-armv7-panel.sh`、`armv7 panel (offline QEMU)` job | 14 项 TestPanel + 33 项 TestPanel/TestRouter，无网络 arm/v7 容器全 PASS |
 | 观测前后端契约 | `docs/engineering/OBSERVE-INTEGRATION-174-173.md`；card173/card174 证据目录 | 三处错配已修（先红后绿），#173/#174 验收关闭 |
