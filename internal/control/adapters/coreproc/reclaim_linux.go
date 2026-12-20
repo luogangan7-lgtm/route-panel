@@ -8,10 +8,30 @@ import (
 	"syscall"
 )
 
-// reclaimStale removes complete abandoned core-* workspaces inside a stage
-// directory whose exclusive lock is held. Only directories owned by this user
-// containing exactly config.yaml (0600) and image (0500) are removed; anything
-// else is left untouched because ownership cannot be proven.
+const (
+	workspaceMarker = ".routepanel-workspace"
+	markerContent   = "routepanel core workspace\n"
+)
+
+// markWorkspace records ownership inside a workspace created by prepare. Only
+// directories carrying this regular 0600 same-user marker can be reclaimed.
+func markWorkspace(run *os.File) error {
+	f, err := os.OpenFile(fdPath(run)+"/"+workspaceMarker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return errPrivate
+	}
+	_, writeErr := f.WriteString(markerContent)
+	closeErr := f.Close()
+	if writeErr != nil || closeErr != nil {
+		return errPrivate
+	}
+	return nil
+}
+
+// reclaimStale removes abandoned core-* workspaces inside a stage directory
+// whose exclusive lock is held. Ownership requires a 0700 same-user directory
+// opened without following links and an expected 0600 same-user marker file;
+// anything else is left untouched because ownership cannot be proven.
 func reclaimStale(root *os.File) {
 	entries, err := os.ReadDir(fdPath(root))
 	if err != nil {
@@ -34,49 +54,22 @@ func reclaimStale(root *os.File) {
 			continue
 		}
 		st, own := info.Sys().(*syscall.Stat_t)
-		if !info.IsDir() || info.Mode().Perm() != 0700 || !own || st.Uid != euid {
-			child.Close()
+		mfd, merr := syscall.Openat(fd, workspaceMarker, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+		var mst syscall.Stat_t
+		var ok bool
+		if err == nil && info.IsDir() && info.Mode().Perm() == 0700 && own && st.Uid == euid && merr == nil {
+			var buf [64]byte
+			n, rerr := syscall.Read(mfd, buf[:])
+			ok = syscall.Fstat(mfd, &mst) == nil && mst.Mode == syscall.S_IFREG|0600 && mst.Uid == euid && rerr == nil && n >= 0 && string(buf[:n]) == markerContent
+		}
+		if merr == nil {
+			syscall.Close(mfd)
+		}
+		if ok {
+			// close removes only entries inside the pinned directory, verifies the name still refers to it, then rmdirs.
+			_ = (&workspace{run: child, path: fdPath(root) + "/" + name}).close()
 			continue
 		}
-		files, err := os.ReadDir(fdPath(child))
-		var config, image bool
-		ok := err == nil
-		for _, f := range files {
-			if !ok {
-				break
-			}
-			n := f.Name()
-			fi, lerr := os.Lstat(fdPath(child) + "/" + n)
-			if lerr != nil || !fi.Mode().IsRegular() {
-				ok = false
-				break
-			}
-			fst, _ := fi.Sys().(*syscall.Stat_t)
-			if fst == nil || fst.Uid != euid {
-				ok = false
-				break
-			}
-			switch {
-			case n == "config.yaml" && fi.Mode().Perm() == 0600 && !config:
-				config = true
-			case n == "image" && fi.Mode().Perm() == 0500 && !image:
-				image = true
-			default:
-				ok = false
-			}
-		}
-		if ok && config && image && len(files) == 2 {
-			for _, n := range []string{"config.yaml", "image"} {
-				if os.Remove(fdPath(child)+"/"+n) != nil {
-					ok = false
-				}
-			}
-		} else {
-			ok = false
-		}
 		child.Close()
-		if ok {
-			os.Remove(fdPath(root) + "/" + name)
-		}
 	}
 }
