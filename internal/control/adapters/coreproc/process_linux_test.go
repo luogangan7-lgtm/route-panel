@@ -646,6 +646,55 @@ func TestCancelEscalationAndUnexpectedExit(t *testing.T) {
 	assertDir(t, s.Dir)
 }
 
+func TestStaleWorkspaceReclaim(t *testing.T) {
+	s, _ := fixtureSpec(t, "")
+	stale := filepath.Join(s.Dir, "core-stale")
+	if os.Mkdir(stale, 0700) != nil || os.Chmod(stale, 0700) != nil {
+		t.Fatal("stale workspace")
+	}
+	if err := os.WriteFile(filepath.Join(stale, "config.yaml"), []byte(`{"secret":"stale"}`), 0600); err != nil || os.Chmod(filepath.Join(stale, "config.yaml"), 0600) != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stale, "image"), []byte("stale image"), 0500); err != nil || os.Chmod(filepath.Join(stale, "image"), 0500) != nil {
+		t.Fatal(err)
+	}
+	// A directory with unexpected contents cannot be proven to be ours and must stay.
+	foreign := filepath.Join(s.Dir, "core-foreign")
+	if os.Mkdir(foreign, 0700) != nil || os.Chmod(foreign, 0700) != nil {
+		t.Fatal("foreign workspace")
+	}
+	kept := filepath.Join(foreign, "keep.txt")
+	if os.WriteFile(kept, []byte("keep"), 0600) != nil {
+		t.Fatal("keep file")
+	}
+	// A symlinked name must not be followed or removed.
+	outside := privateDir(t)
+	target := filepath.Join(outside, "target")
+	if os.WriteFile(target, []byte("outside"), 0600) != nil {
+		t.Fatal("outside file")
+	}
+	link := filepath.Join(s.Dir, "core-link")
+	if os.Symlink(outside, link) != nil {
+		t.Fatal("symlink")
+	}
+	p := startFixture(t, context.Background(), s)
+	if _, err := os.Lstat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale workspace kept: %v", err)
+	}
+	if b, err := os.ReadFile(kept); err != nil || string(b) != "keep" {
+		t.Fatal("removed unproven workspace")
+	}
+	if b, err := os.ReadFile(target); err != nil || string(b) != "outside" {
+		t.Fatal("touched symlink target")
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatal("removed symlink entry")
+	}
+	if p.PID() <= 1 {
+		t.Fatal("fixture not running")
+	}
+}
+
 func TestCleanupPreservesReplacement(t *testing.T) {
 	s, _ := fixtureSpec(t, "")
 	p := startFixture(t, context.Background(), s)
