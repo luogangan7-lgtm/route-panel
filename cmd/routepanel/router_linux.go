@@ -197,6 +197,16 @@ func (p *panel) releaseIfApplied() string {
 	return p.releaseNetwork(r.LastChange)
 }
 
+// settleRecovered trims staged links only after a confirmed read-back; a
+// failed or pending read-back leaves the private list untouched.
+func (p *panel) settleRecovered() {
+	r, err := p.inspect()
+	if err != nil || r.Status == "readback_required" {
+		return
+	}
+	_ = p.files.KeepSource(r.LastChange)
+}
+
 func (p *panel) attachRouter(change string) string {
 	rec, err := p.files.Router(change)
 	if change == "" || err != nil || rec.Change == "" {
@@ -318,7 +328,11 @@ func (p *panel) restoreRouter(failed string, prior center.RouterRecord) bool {
 	if p.files.StageSource(failed, marker) != nil {
 		return false
 	}
-	return p.attachRouter(applied.LastChange) == ""
+	if p.attachRouter(applied.LastChange) != "" {
+		return false
+	}
+	_ = p.files.KeepSource(applied.LastChange)
+	return true
 }
 
 func (p *panel) restoreSource(prev standalone.Reply, failed string) bool {
@@ -338,6 +352,7 @@ func (p *panel) restoreSource(prev standalone.Reply, failed string) bool {
 		return false
 	}
 	_ = p.files.SetRouterApplied(failed, false)
+	_ = p.files.KeepSource(applied.LastChange)
 	return true
 }
 
@@ -489,6 +504,7 @@ func (p *panel) routerApply(c panelCommand, prev standalone.Reply) string {
 		return "save_failed"
 	}
 	if time.Now().UnixMilli() >= d.expires {
+		_ = p.files.KeepSource(sourceBase)
 		return "expired"
 	}
 	req := standalone.Request{Action: "apply", Profile: d.profile, Confirm: c.Confirm}
@@ -506,6 +522,9 @@ func (p *panel) finishV1(c panelCommand, prev standalone.Reply, d *routerDraft) 
 	}
 	code := p.finishEngine(standalone.Request{Action: "rollback", Confirm: c.Confirm}, prev, c.Confirm)
 	if code != "applied" {
+		if code == "conflict" || code == "restored" {
+			_ = p.files.KeepSource(prev.LastChange)
+		}
 		return code
 	}
 	if clean := p.cleanupNetwork(); clean != "" {
@@ -513,6 +532,7 @@ func (p *panel) finishV1(c panelCommand, prev standalone.Reply, d *routerDraft) 
 		return clean
 	}
 	_ = p.files.SetRouterApplied(prev.LastChange, false)
+	_ = p.files.KeepSource(d.confirm)
 	return "applied"
 }
 
@@ -523,8 +543,10 @@ func (p *panel) finishEngine(req standalone.Request, prev standalone.Reply, conf
 	}
 	switch r.Status {
 	case "conflict":
+		_ = p.files.KeepSource(prev.LastChange)
 		return "conflict"
 	case "restored":
+		_ = p.files.KeepSource(prev.LastChange)
 		return "restored"
 	}
 	if r.Status != "applied" || r.Revision != prev.Revision+1 || r.LastChange != confirm || !r.Running {
@@ -533,6 +555,7 @@ func (p *panel) finishEngine(req standalone.Request, prev standalone.Reply, conf
 	if code := p.attachRouter(r.LastChange); code != "" {
 		return p.failAttach(prev, r.LastChange, code)
 	}
+	_ = p.files.KeepSource(r.LastChange)
 	return "applied"
 }
 

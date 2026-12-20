@@ -675,3 +675,123 @@ func sha256Of(doc []byte) string {
 	sum := sha256.Sum256(doc)
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
+
+func stagedSources(t *testing.T, p *panel) []string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(p.files.Home, "sources"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) <= sha256.Size {
+		t.Fatal("short source file")
+	}
+	var items []center.Source
+	if json.Unmarshal(raw[sha256.Size:], &items) != nil {
+		t.Fatal("source file")
+	}
+	names := make([]string, len(items))
+	for i, s := range items {
+		names[i] = s.Change
+	}
+	return names
+}
+
+func TestRouterSourceRetention(t *testing.T) {
+	doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, false)
+	second := bytes.Replace(doc, []byte(`"tolerance":50`), []byte(`"tolerance":80`), 1)
+	third := bytes.Replace(doc, []byte(`"tolerance":50`), []byte(`"tolerance":90`), 1)
+	eng := &memEngine{}
+	net := &memNet{}
+	p := testPanel(t, eng, net)
+	first := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: first, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	if got := stagedSources(t, p); len(got) != 1 || got[0] != first {
+		t.Fatal("first generation", got)
+	}
+	// 冲突：候选来源已暂存但未发布，核对旧版本后清除；用户未再次确认不重发。
+	rejected := previewRouter(t, p, second, false, eng.rev)
+	eng.conflict = true
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: rejected, Revision: eng.rev}); code != "conflict" {
+		t.Fatal("conflict", code)
+	}
+	eng.conflict = false
+	if got := stagedSources(t, p); len(got) != 1 || got[0] != first {
+		t.Fatal("unconfirmed source kept", got)
+	}
+	if _, err := p.files.Source(rejected); err == nil {
+		t.Fatal("rejected link readable")
+	}
+	if _, err := p.files.Source(first); err != nil {
+		t.Fatal("lost current source")
+	}
+	applies := 0
+	for _, c := range eng.calls {
+		if c == "apply" {
+			applies++
+		}
+	}
+	if applies != 2 {
+		t.Fatal("applied again without confirmation", applies)
+	}
+	// 两代配置：发布第二版后保留当前与回退。
+	published := previewRouter(t, p, second, false, eng.rev)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: published, Revision: eng.rev}); code != "applied" {
+		t.Fatal("second", code)
+	}
+	if got := stagedSources(t, p); len(got) != 2 || got[0] != published || got[1] != first {
+		t.Fatal("two generations", got)
+	}
+	// 结果不明且核对失败：不得按文件顺序猜测，暂存保持原样。
+	failing := previewRouter(t, p, third, false, eng.rev)
+	original := p.engine
+	attempted := false
+	p.engine = func(r standalone.Request) (standalone.Reply, error) {
+		if r.Action == "apply" {
+			attempted = true
+			return standalone.Reply{}, fmt.Errorf("apply SENTINEL-DO-NOT-USE")
+		}
+		if r.Action == "status" && attempted {
+			return standalone.Reply{}, fmt.Errorf("status SENTINEL-DO-NOT-USE")
+		}
+		return original(r)
+	}
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: failing, Revision: eng.rev}); code != "unknown" {
+		t.Fatal("unknown", code)
+	}
+	if got := stagedSources(t, p); len(got) != 3 || got[0] != failing || got[1] != published || got[2] != first {
+		t.Fatal("guessed before read-back", got)
+	}
+	p.engine = original
+	// 下一次核对确认旧版本仍是当前版本后才清除候选。
+	if code := p.execute(panelCommand{Action: "router_cancel", Confirm: "other", Revision: eng.rev}); code != "expired" {
+		t.Fatal("probe", code)
+	}
+	if got := stagedSources(t, p); len(got) != 2 || got[0] != published || got[1] != first {
+		t.Fatal("did not settle after read-back", got)
+	}
+	// 中断：暂存了未发布的候选，恢复核对确认旧版本后同样清除。
+	if p.files.StageSource(published, center.Source{Change: "interrupted", Local: true, Protocol: "router"}) != nil {
+		t.Fatal("stage interrupted")
+	}
+	p.settleRecovered()
+	if got := stagedSources(t, p); len(got) != 2 || got[0] != published || got[1] != first {
+		t.Fatal("interrupted candidate kept", got)
+	}
+	// 恢复旧版本：回退产生新确认号，回退来源仍可读。
+	if code := p.execute(panelCommand{Action: "router_rollback", Revision: eng.rev}); code != "preview" {
+		t.Fatal("rollback preview", code)
+	}
+	back := p.router.confirm
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: back, Revision: eng.rev}); code != "applied" {
+		t.Fatal("rollback", code)
+	}
+	if got := stagedSources(t, p); len(got) != 2 || got[0] != back || got[1] != published {
+		t.Fatal("rollback sources", got)
+	}
+	if got, err := p.files.Previous(back); err != nil || got.Change != published {
+		t.Fatal("lost rollback source", err)
+	}
+	assertClean(t, "retention", fmt.Sprint(eng.calls))
+}
