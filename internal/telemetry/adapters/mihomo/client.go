@@ -259,9 +259,17 @@ func (session *exchange) inspect(earlyInventory *proxyReply) domain.Snapshot {
 }
 
 func (c *Client) connect(ctx context.Context) (*exchange, string) {
+	host, _, err := net.SplitHostPort(c.addr)
+	if err != nil || host != "127.0.0.1" {
+		return nil, "invalid"
+	}
 	conn, err := c.dialer.DialContext(ctx, "tcp4", c.addr)
 	if err != nil {
 		return nil, transportReason(ctx)
+	}
+	if tcp, ok := conn.RemoteAddr().(*net.TCPAddr); !ok || tcp.IP == nil || !tcp.IP.IsLoopback() {
+		conn.Close()
+		return nil, "invalid"
 	}
 	if source, ok := c.dialer.LocalAddr.(*net.TCPAddr); ok {
 		if !conn.LocalAddr().(*net.TCPAddr).IP.Equal(source.IP) || !conn.RemoteAddr().(*net.TCPAddr).IP.Equal(source.IP) {
