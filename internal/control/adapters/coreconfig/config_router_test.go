@@ -266,3 +266,22 @@ func TestRouterKernelFixture(t *testing.T) {
 	write("router-kernel-geoip.json", routerFixture)
 	write("router-kernel.json", strings.Replace(routerFixture, `{"type":"GEOIP","value":"CN","target":"DIRECT"},`, "", 1))
 }
+
+func TestRouterLoopbackNodeUDPOptIn(t *testing.T) {
+	optIn := strings.Replace(routerFixture, `"server":"127.0.0.1","port":19191}`, `"server":"127.0.0.1","port":19191,"udp":true}`, 1)
+	if optIn == routerFixture {
+		t.Fatal("fixture did not change")
+	}
+	c := compileFixture(t, optIn)
+	node := c["proxy-providers"].(map[string]any)["src:home"].(map[string]any)["payload"].([]any)[0].(map[string]any)
+	if node["udp"] != true || node["type"] != "socks5" || node["name"] != "node:home:日本 01" {
+		t.Fatal("router node UDP opt-in was not compiled")
+	}
+	for _, bad := range []string{`"udp":false`, `"udp":"true"`, `"udp":1`} {
+		raw := strings.Replace(routerFixture, `"server":"127.0.0.1","port":19191}`, `"server":"127.0.0.1","port":19191,`+bad+`}`, 1)
+		rejected(t, []byte(raw), token)
+	}
+	// Loopback profiles keep the strict version-2 node shape and never emit UDP.
+	loop := `{"version":2,"mode":"loopback","mixedPort":17890,"controllerPort":19090,"sources":[{"id":"home","type":"inline","nodes":[{"name":"realcore","type":"socks5","server":"127.0.0.1","port":19191,"udp":true}]}],"pools":[{"id":"manual","type":"select","sources":["home"]}],"fallback":"manual"}`
+	rejected(t, []byte(loop), token)
+}

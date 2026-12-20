@@ -53,7 +53,7 @@
 
 版本 2 编译器由软件中心配对版构建启用（Go 标签 `routepanel_router`），独立 ARM 包默认仍只编译版本 1，以保留冷启动 5 MiB 与 8 MiB 升级余量门槛；版本 2 测试同样用 `-tags=routepanel_router` 运行（见 `scripts/dev/verify`）。
 
-version 2 使用与 version 1 相同的 JSON 限制、体积上限和节点字段。根上必须有 `mode`：`loopback` 或 `router`。省略 `mode`、拼错，或在 `loopback` 中写入 `listen` / `dns`，都会拒绝。控制器始终是 `127.0.0.1:<controllerPort>`，没有字段能改成其他地址。全局 `ipv6` 固定为 `false`。`external-controller` 不随 `allow-lan` 或 `bind-address` 改变。
+version 2 使用与 version 1 相同的 JSON 限制、体积上限和节点字段。唯一例外是 `router` 模式下的回环 `socks5` 节点可显式写 `"udp": true`（只接受布尔 `true`，输出 `udp: true`），让 UDP 经该节点转发；Mihomo 对 SOCKS5 默认关闭 UDP。`loopback` 与 version 1 仍拒绝该字段。根上必须有 `mode`：`loopback` 或 `router`。省略 `mode`、拼错，或在 `loopback` 中写入 `listen` / `dns`，都会拒绝。控制器始终是 `127.0.0.1:<controllerPort>`，没有字段能改成其他地址。全局 `ipv6` 固定为 `false`。`external-controller` 不随 `allow-lan` 或 `bind-address` 改变。
 
 `loopback` 保持 version 1 的监听默认：`allow-lan` 为假，`bind-address` 为 `127.0.0.1`，`redir-port` 和 `tproxy-port` 为 0，`tun.enable` 为假，DNS 关闭。来源健康检查也关闭。`router` 才允许 `listen` 和 `dns`；两者都可省略，省略时监听和 DNS 仍与回环相同。健康检查只在 `router` 下由编译器写死，不是配置字段。
 
