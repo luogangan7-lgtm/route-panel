@@ -1,7 +1,7 @@
 # 流量接管能力验证：CI 判定与隔离真实内核实证
 
 日期：2026-12-19（初版）/ 2026-12-20（CI 接入、四链闭环、规则由适配器生成；新增生产适配器内核生命周期判定与真实内核格式修正；授权后真机实测回执）
-代码基准：main `8c47dda`（PR #184 合入后的隔离验证）；main `1de5f93`（PR #186 合入后的真机实测）
+代码基准：main `8c47dda`（PR #184 合入后的隔离验证）；main `1de5f93`（PR #186 合入后的真机实测）；main `d27d7ca`（PR #196 合入后的第三层真实内核端到端判定）
 关联：`internal/control/adapters/routernet/net.go`、`internal/control/adapters/routernet/takeover_actions_test.go`、`internal/control/adapters/routernet/kernel_takeover_test.go`、`internal/control/adapters/routernet/kernel_format_test.go`、`scripts/dev/verify`、`scripts/dev/verify-takeover.sh`、`scripts/dev/verify-armv7-panel.sh`、`.github/workflows/verify.yml`
 
 ## 一句话结论
@@ -79,6 +79,7 @@ Linux 正确值为 19；配合 `IP_RECVORIGDSTADDR=20` 取回原始目标回包�
 - **判定序列**：mihomo 就绪并核对 `-v` 版本 → 接管前负对照（`REALCORE_PRE_APPLY_NOT_TAKEOVER=PASS`：LAN 客户端 TCP 超时、SOCKS5 上游日志无命中）→ 生产 `routernet` Apply → LAN TCP `8.8.8.8:8080` 经 REDIRECT 到 mihomo 并由 SOCKS5 节点返回 `RP-REALCORE-CONNECT-OK`（上游日志 `CONNECT 8.8.8.8:8080`）→ LAN DNS 查询 `www.example.test` 经 DNAT 到 mihomo DNS（本地解析器收到查询并返回 `203.0.113.7`）→ LAN UDP 非 53 `8.8.8.8:9999` 经 TPROXY 到 mihomo，由 SOCKS5 UDP ASSOCIATE 返回 `RP-REALCORE-UDP-OK` 且源地址保持 `('8.8.8.8', 9999)` → bypass `10.200.0.1` TCP/UDP 均未被接管且上游无记录 → `routepanel_nat` REDIRECT/DNS 与 `routepanel_mangle` TPROXY 计数器均 >0 → 生产 Cleanup 后无残留并 `REALCORE_TAKEOVER_RESULT=PASS`。
 - **真实内核暴露的配置缺陷（已修）**：Mihomo 对 `socks5` 节点默认 `udp: false`，第一版编译产物下 LAN UDP 被内核报 `manual UDP is not supported` 并回落 DIRECT。`coreconfig` 现在在 `router` 模式下允许回环 `socks5` 节点显式 `"udp": true`（仅布尔 `true`，输出 `udp: true`）；`loopback`/version 1 和 `http` 节点仍拒绝该字段（`TestRouterLoopbackNodeUDPOptIn`）。修复后 UDP TPROXY 经 SOCKS5 节点成功。
 - **本地回执**：`scripts/dev/verify-takeover.sh` 退出码 0，`TAKEOVER_RESULT=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`REALCORE_TAKEOVER_RESULT=PASS`、`TAKEOVER_VERDICT=PASS`；mihomo 版本 `Mihomo Meta v1.19.35 linux arm64`；真实内核计数器 `redirect=1 dns=1 tproxy=1`。
+- **CI 回执**：PR #196 检查 run `50637710625` / `50637689506` 全 SUCCESS；main `d27d7ca` run `50638038025` 三 job（verify / takeover / armv7 panel）SUCCESS。takeover 日志：`真实内核: mihomo v1.19.35 amd64 gzip sha256=1230ba33…f685f72a`、`MIHOMO_VERSION=Mihomo Meta v1.19.35 linux amd64`、`REALCORE_PRE_APPLY_NOT_TAKEOVER=PASS`、`REALCORE_COUNTERS redirect=1 dns=1 tproxy=1`、`REALCORE_TAKEOVER_RESULT=PASS`、`TAKEOVER_VERDICT=PASS`。
 - **边界**：容器为隔离特权环境，合成节点与解析器均在回环；不代表真实订阅/出口吞吐或华硕实机验收（实机回执见 `REAL-DEVICE-AX82U-TAKEOVER.md`）。
 
 ## CI 接入与真实回执
