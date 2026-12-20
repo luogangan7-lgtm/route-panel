@@ -9,13 +9,16 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/center"
@@ -44,6 +47,78 @@ func TestPanelReply(t *testing.T) {
 		if postPanelReply(probe, "12345678", "rp2.sample-_") != (code == 200) || calls != 1 {
 			t.Fatalf("reply status %d, calls %d", code, calls)
 		}
+	}
+}
+
+func TestPanelRPCRejectsBeforeExchange(t *testing.T) {
+	files := func(t *testing.T) (center.Files, string) {
+		t.Helper()
+		root := t.TempDir()
+		f := center.Files{Home: filepath.Join(root, "home"), Run: filepath.Join(root, "run"), Grant: filepath.Join(root, "grant")}
+		for _, dir := range []string{f.Home, f.Run} {
+			if os.Mkdir(dir, 0700) != nil {
+				t.Fatal("mkdir")
+			}
+		}
+		return f, filepath.Join(f.Run, "challenge")
+	}
+	for _, tc := range []struct {
+		name  string
+		input func() io.Reader
+		lock  func(*testing.T) func() bool
+	}{
+		{"shared lock busy", func() io.Reader { return strings.NewReader("0") },
+			func(*testing.T) func() bool { return func() bool { return false } }},
+		{"input read failure", func() io.Reader { return iotest.ErrReader(errors.New("read failed")) },
+			func(t *testing.T) func() bool {
+				return func() bool { t.Error("lock checked after input failure"); return true }
+			}},
+		{"oversized packet", func() io.Reader { return strings.NewReader(strings.Repeat("x", 16385)) },
+			func(t *testing.T) func() bool {
+				return func() bool { t.Error("lock checked for oversized packet"); return true }
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, challenge := files(t)
+			var replies []string
+			ok := rpcPanel(f, "challenge", "12345678", tc.input(), tc.lock(t), func(id, answer string) bool {
+				replies = append(replies, id+":"+answer)
+				return true
+			})
+			if !ok || len(replies) != 1 || replies[0] != "12345678:rp2.locked" {
+				t.Fatalf("ok=%v replies=%v", ok, replies)
+			}
+			if _, err := os.Lstat(challenge); !os.IsNotExist(err) {
+				t.Fatal("challenge touched before proving execution", err)
+			}
+			calls := 0
+			if rpcPanel(f, "challenge", "12345678", tc.input(), func() bool { return false },
+				func(_, _ string) bool { calls++; return false }) || calls != 1 {
+				t.Fatalf("delivery failure retried or hidden, calls=%d", calls)
+			}
+		})
+	}
+	f, _ := files(t)
+	var replies []string
+	if !rpcPanel(f, "call", "12345678", strings.NewReader("0"), func() bool { return true },
+		func(id, answer string) bool { replies = append(replies, id+":"+answer); return true }) ||
+		len(replies) != 1 || replies[0] != "12345678:rp2.locked" {
+		t.Fatalf("exchange denial must share the same fixed rejection: %v", replies)
+	}
+	calls := 0
+	if rpcPanel(f, "challenge", "1234567", strings.NewReader("0"), func() bool { return true },
+		func(_, _ string) bool { calls++; return true }) || calls != 0 {
+		t.Fatal("invalid request id replied")
+	}
+	g, challenge := files(t)
+	lockCalls := 0
+	replies = nil
+	ok := rpcPanel(g, "challenge", "12345678", strings.NewReader("0"), func() bool { lockCalls++; return true },
+		func(id, answer string) bool { replies = append(replies, id+":"+answer); return true })
+	token, err := os.ReadFile(challenge)
+	if !ok || err != nil || lockCalls != 1 || len(token) != 32 || len(replies) != 1 ||
+		replies[0] != "12345678:rp2."+string(token) {
+		t.Fatalf("authenticated call reply %v token %q err %v", replies, token, err)
 	}
 }
 

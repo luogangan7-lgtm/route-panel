@@ -55,26 +55,39 @@ func postPanelReply(tr http.RoundTripper, id, answer string) bool {
 	return res.StatusCode == http.StatusOK
 }
 
+// rpcPanel runs one fixed software-center method call. Before Exchange, a
+// busy shared lock, unreadable input or oversized packet all prove nothing ran:
+// send the same fixed rejection once and touch no challenge or draft. After
+// Exchange starts, whatever happened is unknown; never challenge or execute a
+// second time.
+func rpcPanel(f center.Files, verb, id string, input io.Reader, lock func() bool, reply func(id, answer string) bool) bool {
+	if !requestID.MatchString(id) || reply == nil {
+		return false
+	}
+	b, err := io.ReadAll(io.LimitReader(input, 16385))
+	if err != nil || len(b) > 16384 || lock == nil || !lock() {
+		return reply(id, "rp2.locked")
+	}
+	resp, err := f.Exchange(verb, string(b), func(body []byte) []byte {
+		if f.Prepare() == nil {
+			if out := sendPanel(f, body); len(out) > 0 {
+				return out
+			}
+		}
+		return viewBytes(panelView{Code: "unknown"})
+	})
+	if err != nil || resp == "" {
+		resp = "locked"
+	}
+	return reply(id, "rp2."+resp)
+}
+
 func command(args []string) bool {
 	f := localFiles
 	if len(args) == 3 && args[0] == "rpc" && requestID.MatchString(args[2]) {
-		b, err := io.ReadAll(io.LimitReader(os.Stdin, 16385))
-		if err != nil || !koolshareLock(false) {
-			return false
-		}
-		resp, err := f.Exchange(args[1], string(b), func(body []byte) []byte {
-			if f.Prepare() == nil {
-				if reply := sendPanel(f, body); len(reply) > 0 {
-					return reply
-				}
-			}
-			return viewBytes(panelView{Code: "unknown"})
-		})
-		if err != nil || resp == "" {
-			resp = "locked"
-		}
 		tr := &http.Transport{DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 4096}
-		return postPanelReply(tr, args[2], "rp2."+resp)
+		return rpcPanel(f, args[1], args[2], os.Stdin, func() bool { return koolshareLock(false) },
+			func(id, answer string) bool { return postPanelReply(tr, id, answer) })
 	}
 	if len(args) != 1 {
 		return false
