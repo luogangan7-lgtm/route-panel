@@ -1,7 +1,7 @@
 # 流量接管能力验证：CI 判定与隔离真实内核实证
 
-日期：2026-12-19（初版）/ 2026-12-20（CI 接入、四链闭环、规则由适配器生成；新增生产适配器内核生命周期判定与真实内核格式修正）
-代码基准：main `8c47dda`（PR #184 合入后）
+日期：2026-12-19（初版）/ 2026-12-20（CI 接入、四链闭环、规则由适配器生成；新增生产适配器内核生命周期判定与真实内核格式修正；授权后真机实测回执）
+代码基准：main `8c47dda`（PR #184 合入后的隔离验证）；main `1de5f93`（PR #186 合入后的真机实测）
 关联：`internal/control/adapters/routernet/net.go`、`internal/control/adapters/routernet/takeover_actions_test.go`、`internal/control/adapters/routernet/kernel_takeover_test.go`、`internal/control/adapters/routernet/kernel_format_test.go`、`scripts/dev/verify`、`scripts/dev/verify-takeover.sh`、`scripts/dev/verify-armv7-panel.sh`、`.github/workflows/verify.yml`
 
 ## 一句话结论
@@ -91,11 +91,23 @@ Linux 正确值为 19；配合 `IP_RECVORIGDSTADDR=20` 取回原始目标回包�
 复现：任一 push/PR 触发三个 job；或本地 `scripts/dev/verify-takeover.sh`（需 Docker + `--privileged` + Go 1.26.11）、`scripts/dev/verify-armv7-panel.sh`（`qemu-arm-static` 或 Docker arm/v7）。
 `ubuntu-latest` 是完整 VM（passwordless sudo），支持 `--privileged` 容器与 `ip netns`，无需自托管 runner（旧结论已纠正）。
 
+## 真机实测回执（2026-12-20，授权后执行）
+
+在用户提供真机管理权限并明确授权真机实测后，于 ASUS RT-AX82U V2（固件 `3004.388.10_2`、iptables v1.4.15、内核 4.19.183）完成路由模式实测，详见 `docs/engineering/REAL-DEVICE-AX82U-TAKEOVER.md`：
+
+- LAN 客户端 TCP 经 `routepanel_nat` REDIRECT（计数器 `1 40`）到 23457 并走所选节点出口（脱敏 `35.212.143.x`/`d64ec95317e2aad0`，与经 28741 代理探测一致；直连出口为 `222.244.232.x`/`728d6a78b1d3cffe`）。
+- LAN UDP 53 经 DNAT（`1 59`）到 `192.168.50.1:23453`，返回有效 DNS 应答（`an=4 rcode=0`）。
+- LAN UDP 非 53（NTP 123）经 TPROXY（`2 152`）到 23458，按原始目标地址回包（48B mode 4 真实应答）。
+- bypass 目标 `10.200.0.1` 的 TCP/UDP 均只命中 bypass RETURN，REDIRECT/TPROXY 计数不增。
+- 停止服务后四条链、ipset、ip rule、table 159 全清，LAN 客户端回落直连出口；再次启动后规则重建并重新接管（内核 PID 32609）。
+- 真机暴露并修复 3 个生产缺陷：通配监听就绪（PR #186 `64b8e9e`）、旧固件 iptables 不支持 `-w`（PR #186 `86a3e0e`）、运行观测读取 `core-*` 工作区配置路径（PR #187）。
+- main `1de5f93` CI run `50617649334` 三 job SUCCESS（`TAKEOVER_VERDICT=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`KERNEL_TAKEOVER_RESULT=PASS`、ARMv7 `16`/`35` tests PASS）。
+
 ## 边界（不越线）
 
-- 这是**隔离环境真实内核接管机制已证**，不是华硕实机通过。CI 已通过隔离内核实测调用生产 `routernet.New/Apply/Status/Cleanup` 与真实 `Exec`（含负对照、清理与无残留），但未覆盖中心进程/`networkLifecycle` 生产接线、固件开机事件、真实 `br0`/固件内核差异（模块探针为合成、拓扑为 veth 而非 `br0`），实机行为仍 UNKNOWN。
-- A05 实机门槛全部未做：CPU/RSS/JFFS 高峰转发量测、DDNSTO 恢复、内外网、DNS/WebRTC 防泄漏、TCP/UDP、IPv6、恢复演练——L3 授权红线，需单独授权。见 `docs/engineering/DEVICE-A05-READINESS.md`。
-- 未读取或修改任何真实路由器、订阅、密钥、SSH；所有目标 IP/端口仅用于隔离实验，且有 blackhole 兜底。
+- **CI 自动化判定仍是隔离环境真实内核接管机制**；真机实测记录见 `REAL-DEVICE-AX82U-TAKEOVER.md`，仅覆盖其中列出的项目。真机未验证项（重启持久化与开机事件、IPv6、吞吐/内存/长时间稳定性、DNS/WebRTC 泄漏、真实浏览器与视频播放、多终端并发）仍属 UNKNOWN，不把本次实测外推为全部兼容。
+- 真机测试为一次性授权执行，相关凭据、订阅、出口地址不进入仓库与日志；仓库 CI 仍不接触真实路由器。
+- 现场为测试改动的 NVRAM（`fc_disable=1`、`bwdpi_enable=0`）与还原命令记录在实测文档；测试后已恢复原值并停止服务。
 - 仓库免费 plan 无 branch protection（API 403）：`takeover` check 是「可见且判定」而非「合并前强制」，需主方在付费 plan 上设为必需检查。
 - 未做真实浏览器 E2E、跨家族模型独审（本轮为同模型独立只读复核 + golden 断言等非 Claude 已验车道）。
 - 本验证不授予实机权限，也不把「代码合入」等同于「已兼容」。

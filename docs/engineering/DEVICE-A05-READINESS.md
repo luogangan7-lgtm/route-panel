@@ -1,7 +1,26 @@
-# 实机 A05 / #85 授权前就绪清单（WAITING_APPROVAL）
+# 实机 A05 / #85 授权前就绪清单（部分已授权实测，剩余项 WAITING_APPROVAL）
 
-日期：2026-12-20Z　代码基准：main `8c47dda`
-状态：**WAITING_APPROVAL**。本文件只做前置核对与授权清单，不变更任何真实设备、不切换现网、不启用服务、不发布。
+日期：2026-12-20Z　代码基准：main `1de5f93`（PR #186 合入后）；观测修复 PR #187
+状态：**部分授权实测已完成**。2026-12-20 用户提供真机管理权限并授权真机实测，已完成路由模式 LAN TCP/UDP 接管、bypass、停止清理与重启接管实测（脱敏记录见 `REAL-DEVICE-AX82U-TAKEOVER.md`），测试后停止服务并还原 NVRAM。剩余项仍为 **WAITING_APPROVAL**。
+
+## 2026-12-20 真机实测已证（ASUS RT-AX82U V2，固件 3004.388.10_2）
+
+| 项目 | 实测结果 | 证据 |
+| --- | --- | --- |
+| LAN TCP 接管 | 经 `routepanel_nat` REDIRECT（1 包/40B）到 23457 并由所选节点出网，出口与经 28741 代理探测一致（脱敏 hash `d64ec95317e2aad0`），异于直连出口（`728d6a78b1d3cffe`） | `REAL-DEVICE-AX82U-TAKEOVER.md` §1 |
+| LAN UDP 53 DNAT | 查询得到有效应答（`an=4 rcode=0`），`DNAT udp dpt:53` 计数 1 包/59B | 同上 §2 |
+| LAN UDP 非 53 TPROXY | NTP 123 收到原始目标回包（48B mode 4），`TPROXY` 计数 2 包/152B | 同上 §3 |
+| bypass 负对照 | `10.200.0.1` TCP/UDP 只命中 bypass RETURN，REDIRECT/TPROXY 计数不增 | 同上 §4 |
+| 停止清理与恢复直连 | 四条链、ipset、ip rule、table 159 全清；LAN 探测回落直连出口 | 同上 §5 |
+| 再次启动接管 | 规则重建，LAN 探测回到节点出口；内核 PID 32609 | 同上 §6 |
+| 真机缺陷修复 | 通配监听就绪、旧固件 iptables 无 `-w`（PR #186）；运行观测配置路径（PR #187） | 同上缺陷表；main CI run `50617649334` 全绿 |
+
+## 尚未验证（仍需单独授权，不把部分实测外推）
+
+- 重启后持久化与固件开机事件实际调用；断电/异常中断恢复演练。
+- CPU/RSS/JFFS 高峰转发量测、吞吐/播放表现、主动带宽测速（`observe_measure` 仅隔离回环窗口）。
+- IPv6 流量、DNS/WebRTC 防泄漏、多终端并发与真实浏览器/视频对照。
+- 卸载后残留、升级含旧包后的空间余量与 `fc_disable`/`bwdpi_enable` 长期取值策略。
 
 ## 已完成的隔离侧前置（有 CI/本地回执）
 
