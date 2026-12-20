@@ -189,6 +189,8 @@ func prepare(ctx context.Context, s Spec) (*workspace, error) {
 		root.Close()
 		return nil, errors.New("core work directory lock unavailable")
 	}
+	// The stage lock is held: reclaim complete workspaces left by a dead run in software center builds.
+	reclaimStale(root)
 	w := &workspace{lock: root, configDigest: sha256.Sum256(s.Config), configSize: int64(len(s.Config))}
 	w.path, err = os.MkdirTemp(fdPath(root), "core-")
 	if err == nil {
