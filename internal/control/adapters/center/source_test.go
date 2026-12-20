@@ -1,6 +1,8 @@
 package center
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -85,5 +87,98 @@ func TestSelectOnlyConfirmedSource(t *testing.T) {
 	}
 	if _, err := f.Source("b"); err == nil {
 		t.Fatal("corrupt source")
+	}
+}
+
+func TestKeepConfirmedSource(t *testing.T) {
+	f := isolated(t)
+	a := Source{Change: "a", Link: "https://example.invalid/a"}
+	b := Source{Change: "b", Link: "https://example.invalid/b"}
+	c := Source{Change: "c", Link: "https://example.invalid/c"}
+	if f.KeepSource("") != nil {
+		t.Fatal("empty home rejected")
+	}
+	if f.StageSource("", a) != nil || f.KeepSource("") != nil {
+		t.Fatal("drop unconfirmed first link")
+	}
+	if _, err := f.Source(a.Change); err == nil {
+		t.Fatal("kept link that was never published")
+	}
+	if f.StageSource("", a) != nil || f.KeepSource(a.Change) != nil {
+		t.Fatal("confirm a")
+	}
+	if _, err := f.Previous(a.Change); err == nil {
+		t.Fatal("invented rollback source")
+	}
+	path := filepath.Join(f.Home, "sources")
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.KeepSource(a.Change) != nil {
+		t.Fatal("confirmed list")
+	}
+	if after, err := os.Stat(path); err != nil || !os.SameFile(before, after) {
+		t.Fatal("rewrote a list without extra links")
+	}
+	if f.StageSource(a.Change, b) != nil {
+		t.Fatal("stage b")
+	}
+	if got, err := f.Previous(b.Change); err != nil || got != a {
+		t.Fatal("rollback source disappeared before publication")
+	}
+	if f.KeepSource(a.Change) != nil {
+		t.Fatal("drop unconfirmed b")
+	}
+	if _, err := f.Source(b.Change); err == nil {
+		t.Fatal("kept rejected candidate")
+	}
+	if got, err := f.Source(a.Change); err != nil || got != a {
+		t.Fatal("lost confirmed source")
+	}
+	if f.StageSource(a.Change, b) != nil || f.KeepSource(b.Change) != nil {
+		t.Fatal("publish b")
+	}
+	if got, err := f.Previous(b.Change); err != nil || got != a {
+		t.Fatal("lost rollback source after publication")
+	}
+	if f.StageSource(b.Change, c) != nil {
+		t.Fatal("stage c")
+	}
+	if got, err := f.Source(a.Change); err != nil || got != a {
+		t.Fatal("lost a while c was pending")
+	}
+	if f.KeepSource(b.Change) != nil {
+		t.Fatal("drop unpublished c")
+	}
+	if _, err := f.Source(c.Change); err == nil {
+		t.Fatal("kept pending c")
+	}
+	if got, err := f.Source(a.Change); err != nil || got != a {
+		t.Fatal("lost rollback source while dropping c")
+	}
+	if f.KeepSource("unknown") == nil {
+		t.Fatal("accepted unknown generation")
+	}
+	if got, err := f.Source(b.Change); err != nil || got != b {
+		t.Fatal("changed list on refusal")
+	}
+	if f.StageSource(b.Change, c) != nil || f.KeepSource(c.Change) != nil {
+		t.Fatal("publish c")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var items []Source
+	if json.Unmarshal(raw[sha256.Size:], &items) != nil || len(items) != 2 || items[0] != c || items[1] != b {
+		t.Fatal("confirmed list was not trimmed to current and rollback")
+	}
+	raw[0] ^= 1
+	if os.WriteFile(path, raw, 0600) != nil || f.KeepSource(c.Change) == nil {
+		t.Fatal("trimmed a corrupt file")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != string(raw) {
+		t.Fatal("overwrote corrupt file")
 	}
 }

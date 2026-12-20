@@ -413,6 +413,10 @@ func (p *panel) execute(c panelCommand) (code string) {
 			}
 		}
 	}
+	if prev.Status != "readback_required" {
+		// A confirmed read-back settles any link left from an earlier unknown outcome.
+		_ = p.files.KeepSource(prev.LastChange)
+	}
 	if prev.Status == "readback_required" {
 		if c.Action != "recover" || c.Confirm == "" || c.Confirm != prev.RecoveryID || !p.launch(prev.Revision == 0, c.Confirm) {
 			return "unknown"
@@ -525,6 +529,7 @@ func (p *panel) execute(c panelCommand) (code string) {
 			return "save_failed"
 		}
 		if time.Now().UnixMilli() >= d.preview.Expires {
+			_ = p.files.KeepSource(prev.LastChange)
 			return "expired"
 		}
 		req := standalone.Request{Action: "apply", Profile: d.profile, Confirm: c.Confirm}
@@ -536,6 +541,7 @@ func (p *panel) execute(c panelCommand) (code string) {
 			return "unknown"
 		}
 		if r.Status == "restored" {
+			_ = p.files.KeepSource(prev.LastChange)
 			return "restored"
 		}
 		if r.Status != "applied" || r.Revision != prev.Revision+1 || r.LastChange != c.Confirm || !r.Running {
@@ -545,6 +551,7 @@ func (p *panel) execute(c panelCommand) (code string) {
 		if err != nil || after.LastChange != r.LastChange || after.Revision != r.Revision || !after.Running {
 			return "unknown"
 		}
+		_ = p.files.KeepSource(r.LastChange)
 		return "applied"
 	}
 	return "conflict"
