@@ -31,5 +31,5 @@ jobs:
         with:
           persist-credentials: false
       - run: git rev-parse HEAD HEAD^{tree}
-      - name: 真实流量接管隔离验证（三条链）
+      - name: 真实流量接管隔离验证（四条链）
         run: scripts/dev/verify-takeover.sh
