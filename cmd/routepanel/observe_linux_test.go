@@ -248,3 +248,50 @@ func assertNoSecret(t *testing.T, text string) {
 		}
 	}
 }
+
+func TestPanelControllerWorkspaceLayout(t *testing.T) {
+	secret := strings.Repeat("cd", 32)
+	good := `{"external-controller":"127.0.0.1:28742","secret":"` + secret + `","url":"https://secret.invalid/x"}`
+	home := t.TempDir()
+	run := t.TempDir()
+	if os.Chmod(home, 0700) != nil || os.Chmod(run, 0700) != nil {
+		t.Fatal("private dirs")
+	}
+	work := filepath.Join(run, "engine")
+	stage := filepath.Join(work, "even")
+	core := filepath.Join(stage, "core-123")
+	if os.MkdirAll(core, 0700) != nil || os.Chmod(work, 0700) != nil || os.Chmod(stage, 0700) != nil || os.Chmod(core, 0700) != nil {
+		t.Fatal("layout")
+	}
+	cfg := filepath.Join(core, "config.yaml")
+	if os.WriteFile(cfg, []byte(good), 0600) != nil || os.Chmod(cfg, 0600) != nil {
+		t.Fatal("config")
+	}
+	if got := centerConfigPath(work, "even", 0); got != cfg {
+		t.Fatalf("workspace config path %q", got)
+	}
+	if got, ok := controllerSecret(centerConfigPath(work, "even", 9)); !ok || got != secret {
+		t.Fatal("workspace secret not read")
+	}
+	p := &panel{ctx: context.Background(), files: center.Files{Home: home, Run: run}}
+	if p.openCenter(0, 9) == nil {
+		t.Fatal("coreproc workspace layout left the controller unreadable")
+	}
+	if err := os.Mkdir(filepath.Join(stage, "core-456"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := centerConfigPath(work, "even", 9); got != "" {
+		t.Fatalf("ambiguous workspaces picked %q", got)
+	}
+	odd := filepath.Join(work, "odd")
+	if os.MkdirAll(odd, 0700) != nil || os.Chmod(odd, 0700) != nil {
+		t.Fatal("odd")
+	}
+	other := t.TempDir()
+	if os.Chmod(other, 0700) != nil || os.Symlink(other, filepath.Join(odd, "core-link")) != nil {
+		t.Fatal("symlink")
+	}
+	if got := centerConfigPath(work, "odd", 0); got != "" {
+		t.Fatalf("followed non-directory workspace %q", got)
+	}
+}

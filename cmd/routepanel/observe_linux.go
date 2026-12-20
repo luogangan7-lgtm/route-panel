@@ -7,9 +7,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -52,7 +54,7 @@ func (p *panel) attachRuntime(v *panelView, r standalone.Reply) {
 		return
 	}
 	st := domain.CenterStatus{State: domain.Unavailable, Reason: "unavailable", PID: r.PID}
-	if api := p.openCenter(r.Revision); api != nil {
+	if api := p.openCenter(r.Revision, r.PID); api != nil {
 		parent := p.ctx
 		if parent == nil {
 			parent = context.Background()
@@ -65,7 +67,7 @@ func (p *panel) attachRuntime(v *panelView, r standalone.Reply) {
 	v.Observe = &st
 }
 
-func (p *panel) openCenter(rev uint64) centerAPI {
+func (p *panel) openCenter(rev uint64, pid int) centerAPI {
 	if p.centerTest != nil {
 		return p.centerTest
 	}
@@ -73,7 +75,7 @@ func (p *panel) openCenter(rev uint64) centerAPI {
 	if rev%2 == 1 {
 		stage = "odd"
 	}
-	secret, ok := controllerSecret(filepath.Join(p.work(), stage, "config.yaml"))
+	secret, ok := controllerSecret(centerConfigPath(p.work(), stage, pid))
 	if !ok {
 		p.centerLive = nil
 		return nil
@@ -89,6 +91,41 @@ func (p *panel) openCenter(rev uint64) centerAPI {
 	p.centerLive = client
 	p.centerSum = sum
 	return client
+}
+
+// centerConfigPath locates the active core's config.yaml. coreproc runs each
+// generation inside a private core-* workspace under the stage directory;
+// legacy layouts (and tests) place config.yaml directly in the stage directory.
+func centerConfigPath(work, stage string, pid int) string {
+	stageDir := filepath.Join(work, stage)
+	// Prefer the workspace held open by the running core as its second inherited fd.
+	if pid > 0 {
+		if dir, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/4", pid)); err == nil {
+			if filepath.Dir(dir) == stageDir && strings.HasPrefix(filepath.Base(dir), "core-") && !strings.HasSuffix(dir, " (deleted)") {
+				return filepath.Join(dir, "config.yaml")
+			}
+		}
+	}
+	legacy := filepath.Join(stageDir, "config.yaml")
+	if _, err := os.Lstat(legacy); err == nil {
+		return legacy
+	}
+	entries, err := os.ReadDir(stageDir)
+	if err != nil {
+		return ""
+	}
+	var found string
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || !strings.HasPrefix(name, "core-") || len(name) == len("core-") {
+			continue
+		}
+		if found != "" {
+			return "" // ambiguous: never guess between workspaces
+		}
+		found = filepath.Join(stageDir, name, "config.yaml")
+	}
+	return found
 }
 
 func (p *panel) observeAct(c panelCommand) panelView {
@@ -107,7 +144,7 @@ func (p *panel) observeAct(c panelCommand) panelView {
 		p.remember(c.Action, "unavailable")
 		return p.view("unavailable")
 	}
-	api := p.openCenter(prev.Revision)
+	api := p.openCenter(prev.Revision, prev.PID)
 	if api == nil {
 		p.remember(c.Action, "unavailable")
 		return p.view("unavailable")
