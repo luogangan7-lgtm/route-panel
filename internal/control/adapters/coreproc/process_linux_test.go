@@ -104,7 +104,15 @@ func runFixture(args []string) int {
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGUSR1)
 	if f.Mode != "foreign-mixed" {
-		l, err := net.Listen("tcp4", local(f.Mixed))
+		var l net.Listener
+		switch f.Mode {
+		case "wildcard-mixed":
+			l, err = net.Listen("tcp6", fmt.Sprintf("[::]:%d", f.Mixed))
+		case "wildcard4-mixed":
+			l, err = net.Listen("tcp4", fmt.Sprintf("0.0.0.0:%d", f.Mixed))
+		default:
+			l, err = net.Listen("tcp4", local(f.Mixed))
+		}
 		if err != nil {
 			return 38
 		}
@@ -303,6 +311,31 @@ func TestLifecycleAndIndependentCheck(t *testing.T) {
 	}
 	if err := Check(context.Background(), s); err != nil {
 		t.Fatalf("lock retained: %v", err)
+	}
+}
+
+// Router profiles set allow-lan with bind "*"; the real kernel then binds the
+// mixed port on the wildcard instead of 127.0.0.1. Readiness must still prove
+// that exact listener belongs to the child, never accept another owner.
+func TestWildcardMixedReadiness(t *testing.T) {
+	for _, mode := range []string{"wildcard-mixed", "wildcard4-mixed"} {
+		t.Run(mode, func(t *testing.T) {
+			s, f := fixtureSpec(t, mode)
+			p := startFixture(t, context.Background(), s)
+			if p.PID() != reportedPID(t, f.Report, "running") || p.Err() != nil {
+				t.Fatal("wrong live child")
+			}
+			reportedPID(t, f.Report, "anonymous")
+			reportedPID(t, f.Report, "authenticated")
+			if err := p.Stop(); err != nil {
+				t.Fatal(err)
+			}
+			assertReaped(t, p.PID())
+			assertDir(t, s.Dir)
+			if p.Err() != nil {
+				t.Fatal(p.Err())
+			}
+		})
 	}
 }
 

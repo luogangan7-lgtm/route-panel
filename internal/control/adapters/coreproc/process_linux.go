@@ -464,8 +464,12 @@ func endpoint(port int) string {
 
 // The net table covers the whole namespace. A unique tuple must also have a live fd in this child.
 func ownsSockets(ctx context.Context, proc *os.File, sockets []tcpSocket) (bool, error) {
+	return ownsTable(ctx, proc, "tcp", sockets)
+}
+
+func ownsTable(ctx context.Context, proc *os.File, name string, sockets []tcpSocket) (bool, error) {
 	root := fdPath(proc)
-	table, err := os.Open(filepath.Join(root, "net/tcp"))
+	table, err := os.Open(filepath.Join(root, "net", name))
 	if err != nil {
 		return false, errSockets
 	}
@@ -546,14 +550,61 @@ func waitOwned(ctx context.Context, p *Process, proc *os.File, sockets []tcpSock
 	}
 }
 
+// The mixed listener is loopback-only for local profiles, but router profiles
+// set allow-lan and bind "*" so the kernel binds the IPv4 wildcard or the
+// dual-stack IPv6 wildcard instead. All three must be proven owned by the child.
+func ownsMixed(ctx context.Context, proc *os.File, port int) (bool, error) {
+	hexPort := fmt.Sprintf("%04X", port)
+	v6Any := "00000000000000000000000000000000"
+	candidates := []struct {
+		table string
+		key   tcpSocket
+	}{
+		{"tcp", tcpSocket{endpoint(port), "00000000:0000", "0A"}},
+		{"tcp", tcpSocket{"00000000:" + hexPort, "00000000:0000", "0A"}},
+		{"tcp6", tcpSocket{v6Any + ":" + hexPort, v6Any + ":0000", "0A"}},
+	}
+	for _, c := range candidates {
+		ok, err := ownsTable(ctx, proc, c.table, []tcpSocket{c.key})
+		if err != nil {
+			return false, err
+		}
+		if ok {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func waitMixed(ctx context.Context, p *Process, proc *os.File, port int) error {
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		owned, err := ownsMixed(ctx, proc, port)
+		if err != nil {
+			return err
+		}
+		if owned {
+			return ctx.Err()
+		}
+		select {
+		case <-p.done:
+			return errExit
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
 func ready(ctx context.Context, s Spec, p *Process, proc *os.File) error {
 	ctx, cancel := context.WithTimeout(ctx, readyTimeout)
 	defer cancel()
-	listeners := []tcpSocket{
-		{endpoint(s.ControllerPort), "00000000:0000", "0A"},
-		{endpoint(s.MixedPort), "00000000:0000", "0A"},
+	controller := []tcpSocket{{endpoint(s.ControllerPort), "00000000:0000", "0A"}}
+	if err := waitOwned(ctx, p, proc, controller); err != nil {
+		return err
 	}
-	if err := waitOwned(ctx, p, proc, listeners); err != nil {
+	if err := waitMixed(ctx, p, proc, s.MixedPort); err != nil {
 		return err
 	}
 	for _, token := range []string{"", s.Token} {
@@ -561,7 +612,10 @@ func ready(ctx context.Context, s Spec, p *Process, proc *os.File) error {
 			return err
 		}
 	}
-	if ok, err := ownsSockets(ctx, proc, listeners); err != nil || !ok {
+	if ok, err := ownsSockets(ctx, proc, controller); err != nil || !ok {
+		return errSockets
+	}
+	if ok, err := ownsMixed(ctx, proc, s.MixedPort); err != nil || !ok {
 		return errSockets
 	}
 	select {
