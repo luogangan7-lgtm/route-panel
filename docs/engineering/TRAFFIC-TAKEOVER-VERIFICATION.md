@@ -100,8 +100,9 @@ Linux 正确值为 19；配合 `IP_RECVORIGDSTADDR=20` 取回原始目标回包�
 - LAN UDP 非 53（NTP 123）经 TPROXY（`2 152`）到 23458，按原始目标地址回包（48B mode 4 真实应答）。
 - bypass 目标 `10.200.0.1` 的 TCP/UDP 均只命中 bypass RETURN，REDIRECT/TPROXY 计数不增。
 - 停止服务后四条链、ipset、ip rule、table 159 全清，LAN 客户端回落直连出口；再次启动后规则重建并重新接管（内核 PID 32609）。
-- 真机暴露并修复 3 个生产缺陷：通配监听就绪（PR #186 `64b8e9e`）、旧固件 iptables 不支持 `-w`（PR #186 `86a3e0e`）、运行观测读取 `core-*` 工作区配置路径（PR #187）。
-- main `1de5f93` CI run `50617649334` 三 job SUCCESS（`TAKEOVER_VERDICT=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`KERNEL_TAKEOVER_RESULT=PASS`、ARMv7 `16`/`35` tests PASS）。
+- 真机暴露并修复 3 个生产缺陷：通配监听就绪（PR #186 `64b8e9e`）、旧固件 iptables 不支持 `-w`（PR #186 `86a3e0e`）、运行观测读取 `core-*` 工作区配置路径（PR #187，合入 `8b3e978` 后在真机部署验证：观测从「控制器暂不可读」恢复为只读快照，读到内核 `Mihomo v1.19.35`、模式 `rule`、实际出口 `sub:0` 等，下行/上行/活跃连接仍如实显示未知）。
+- main `1de5f93` CI run `50617649334`、main `8b3e978` CI run `50618777968` 三 job SUCCESS（`TAKEOVER_VERDICT=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`KERNEL_TAKEOVER_RESULT=PASS`、ARMv7 `16`/`35` tests PASS）。
+- 收尾已停止服务并还原 NVRAM 原值（`fc_disable=0`、`bwdpi_enable=` 空），设备回读规则链/ipset 全清。
 
 ## 边界（不越线）
 
