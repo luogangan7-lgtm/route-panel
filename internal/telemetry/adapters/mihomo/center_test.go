@@ -68,7 +68,7 @@ func assertPrivate(t *testing.T, label string, v any) {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	for _, needle := range []string{centerSentinel, centerNode, centerOther, "TOPSECRET", "secret.invalid", "192.0.2.1", "203.0.113", "password", "gstatic", fixtureToken} {
+	for _, needle := range []string{centerSentinel, centerNode, centerOther, "SENTINEL", "secret.invalid", "192.0.2.1", "203.0.113", "password", "gstatic", fixtureToken} {
 		if strings.Contains(text, needle) {
 			t.Fatalf("%s leaked %s in %s", label, needle, text)
 		}
