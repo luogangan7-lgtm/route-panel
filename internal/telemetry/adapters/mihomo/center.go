@@ -1,6 +1,7 @@
 package mihomo
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -124,14 +125,14 @@ func (c *Client) Center(ctx context.Context) domain.CenterStatus {
 }
 
 // CenterAct runs one whitelisted change against the loopback controller.
-// measure does not open a connection. The fixed probe URL is never returned.
+// measure reads a bounded counter window on the same loopback controller and
+// never opens an external connection. The fixed probe URL is never returned.
 func (c *Client) CenterAct(ctx context.Context, op domain.CenterOp) domain.CenterResult {
 	if !op.Valid() {
 		return domain.CenterResult{Code: "rejected"}
 	}
 	if op.Kind == "measure" {
-		_ = domain.NotMeasured()
-		return domain.CenterResult{Code: "unavailable", Reason: "not_measured"}
+		return c.measure(ctx)
 	}
 	m := memo(c)
 	m.mu.Lock()
@@ -163,6 +164,178 @@ func (c *Client) CenterAct(ctx context.Context, op domain.CenterOp) domain.Cente
 	actCtx, stop := context.WithTimeout(ctx, 2*time.Second)
 	defer stop()
 	return c.perform(actCtx, op, bind)
+}
+
+// measure reads one bounded window from the loopback controller's own
+// download counter and pairs it with the freshest known health delay. It
+// changes no forwarding, opens no external connection, and never reports a
+// value that was not observed.
+func (c *Client) measure(ctx context.Context) domain.CenterResult {
+	m := memo(c)
+	m.mu.Lock()
+	if m.busy {
+		m.mu.Unlock()
+		return measureFail("unavailable", "busy")
+	}
+	m.busy = true
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.busy = false
+		m.seen = time.Time{}
+		m.mu.Unlock()
+	}()
+	readCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	view, _ := c.readCenter(readCtx)
+	cancel()
+	m.mu.Lock()
+	m.last = view
+	m.mu.Unlock()
+	if view.State != domain.Observed {
+		reason := view.Reason
+		if reason == "" {
+			reason = "unavailable"
+		}
+		return measureFail(actCode(reason), reason)
+	}
+	delay := latestDelay(view.Providers)
+	windowCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	session, why := c.connect(windowCtx)
+	if why != "" {
+		return measureFail(measureCode(why), why)
+	}
+	defer session.close()
+	bytes, millis, why := trafficWindow(windowCtx, session)
+	if why != "" {
+		return measureFail(measureCode(why), why)
+	}
+	at := m.clock().UnixMilli()
+	sample := domain.Measured(bytes, millis, delay, domain.MeasureSource, at)
+	if sample.State != domain.Observed {
+		return measureFail("invalid", "invalid")
+	}
+	return domain.CenterResult{Code: "ok", Measure: &sample}
+}
+
+func measureCode(why string) string {
+	switch why {
+	case "canceled", "timeout", "invalid", "denied", "too_large", "http_status", "rejected":
+		return why
+	default:
+		return "unavailable"
+	}
+}
+
+func measureFail(code, reason string) domain.CenterResult {
+	sample := domain.MeasureFailure(code)
+	return domain.CenterResult{Code: code, Reason: reason, Measure: &sample}
+}
+
+// latestDelay returns the freshest known health delay, or nil when none was
+// observed. Nothing is inferred from missing health entries.
+func latestDelay(providers *domain.CenterProviders) *int {
+	if providers == nil || providers.State != domain.Observed {
+		return nil
+	}
+	var delay *int
+	var checked int64
+	for _, p := range providers.Items {
+		for _, h := range p.Health {
+			if h.DelayMS == nil || *h.DelayMS < 0 || *h.DelayMS > 60000 {
+				continue
+			}
+			if delay == nil || h.CheckedMS > checked {
+				d := *h.DelayMS
+				delay, checked = &d, h.CheckedMS
+			}
+		}
+	}
+	return delay
+}
+
+// trafficWindow consumes at most two NDJSON samples of the loopback
+// controller's /traffic stream and returns the download byte delta over the
+// measured millisecond interval. The stream never ends on its own, so the
+// socket is always closed when this returns.
+func trafficWindow(ctx context.Context, x *exchange) (uint64, int64, string) {
+	if x.clipped {
+		return 0, 0, "disconnected"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+x.client.addr+"/traffic", nil)
+	if err != nil {
+		return 0, 0, "invalid"
+	}
+	req.Header.Set("Authorization", "Bearer "+x.client.token)
+	if err := req.Write(x.conn); err != nil {
+		return 0, 0, transportReason(ctx)
+	}
+	x.wire.N = 16 << 10
+	resp, err := http.ReadResponse(x.reader, req)
+	if err != nil {
+		x.conn.Close()
+		if x.wire.N == 0 {
+			return 0, 0, "too_large"
+		}
+		return 0, 0, transportReason(ctx)
+	}
+	defer func() {
+		x.conn.Close()
+		_ = resp.Body.Close()
+	}()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusForbidden, http.StatusUnauthorized:
+		return 0, 0, "denied"
+	default:
+		return 0, 0, "http_status"
+	}
+	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" || resp.Header.Get("Content-Encoding") != "" {
+		return 0, 0, "invalid"
+	}
+	lines := bufio.NewReaderSize(io.LimitReader(resp.Body, 4096), 1024)
+	var prev domain.Traffic
+	var at time.Time
+	clock := memo(x.client).clock
+	for i := 0; i < 2; i++ {
+		line, err := lines.ReadSlice('\n')
+		if err == bufio.ErrBufferFull {
+			return 0, 0, "too_large"
+		}
+		if err != nil && !(err == io.EOF && len(line) > 0) {
+			return 0, 0, transportReason(ctx)
+		}
+		var sample trafficReply
+		if !utf8.Valid(line) || json.Unmarshal(line, &sample) != nil {
+			return 0, 0, "invalid"
+		}
+		reading := sample.reading()
+		if reading.State != domain.Observed || reading.Value == nil {
+			reason := reading.Reason
+			if reason == "" {
+				reason = "invalid"
+			}
+			return 0, 0, reason
+		}
+		now := clock()
+		if i == 0 {
+			prev, at = *reading.Value, now
+		} else {
+			if reading.Value.DownloadTotal < prev.DownloadTotal {
+				return 0, 0, "invalid"
+			}
+			millis := now.Sub(at).Milliseconds()
+			if millis <= 0 || millis > 60000 {
+				return 0, 0, "invalid"
+			}
+			return reading.Value.DownloadTotal - prev.DownloadTotal, millis, ""
+		}
+		if err == io.EOF {
+			return 0, 0, "disconnected"
+		}
+	}
+	return 0, 0, "invalid"
 }
 
 func (c *Client) readCenter(ctx context.Context) (domain.CenterStatus, centerBind) {

@@ -79,3 +79,4 @@ Linux 正确值为 19；配合 `IP_RECVORIGDSTADDR=20` 取回原始目标回包�
 - 仓库免费 plan 无 branch protection（API 403）：`takeover` check 是「可见且判定」而非「合并前强制」，需主方在付费 plan 上设为必需检查。
 - 未做真实浏览器 E2E、跨家族模型独审（本轮为同模型独立只读复核 + golden 断言等非 Claude 已验车道）。
 - 本验证不授予实机权限，也不把「代码合入」等同于「已兼容」。
+- 运行观测的 `observe_measure`（2026-12-20）仅为回环 controller `/traffic` 计数窗口的只读下载速率 + 最新健康延迟，不发起主动下载、不产生外部流量；真实路径主动带宽实测仍需 L3 授权，见 `docs/engineering/OBSERVE-MEASURE-ISOLATED.md`。

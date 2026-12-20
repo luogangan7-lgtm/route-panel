@@ -11,6 +11,7 @@
 | 生产规则生成与隔离规则一致性 | `internal/control/adapters/routernet/takeover_actions_test.go` | `TestTakeoverActionsParity` 29 条 golden 断言，`verify` job 每跑必验 |
 | ARMv7 面板离线端到端 | `scripts/dev/verify-armv7-panel.sh`、`armv7 panel (offline QEMU)` job | 14 项 TestPanel + 33 项 TestPanel/TestRouter，无网络 arm/v7 容器全 PASS |
 | 观测前后端契约 | `docs/engineering/OBSERVE-INTEGRATION-174-173.md`；card173/card174 证据目录 | 三处错配已修（先红后绿），#173/#174 验收关闭 |
+| 观测量化测速隔离闭环 | `docs/engineering/OBSERVE-MEASURE-ISOLATED.md` | `observe_measure` 只读回环 `/traffic` 窗口 + 最新健康延迟，失败/取消零值不伪造；不发起主动下载（真实路径带宽实测仍属 L3 授权） |
 | 交付包与页面预算 | `scripts/dev/verify`、`scripts/merlin/verify.py` | verify EXIT=0；配对包 `625924e3…`/2643086 B；页面 58274/65536 B |
 | 历史隔离验收 | issue #85 正文已勾选段落（#86/#91/#93/#95~#108 等） | ARMv7 客体冷启动、恢复/回退、RSS/临时盘读数等隔离样本已留存 |
 

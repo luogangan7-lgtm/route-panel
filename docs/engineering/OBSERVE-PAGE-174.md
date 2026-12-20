@@ -48,3 +48,7 @@
 - 待跨家族独审（P0/P1=0 才可合入）。
 - 带宽测速 `observe_measure` 当前固定 unavailable（契约规定，非缺陷）；真实测速属后续卡。
 - 未碰真实路由器、订阅、SSH；未报兼容/发布通过。
+
+---
+
+**后续更新（2026-12-20 UTC，分支 `feat/observe-measure-isolated`）**：`observe_measure` 已补为受限只读窗口测速（回环 controller `/traffic` 两行累计计数 + 最新健康延迟；不产生外部流量），页面按 `Measure` 渲染速率/单位/来源/时间/失败与取消语义，契约与证据见 `docs/engineering/CENTER.md` 与 `docs/engineering/OBSERVE-MEASURE-ISOLATED.md`。上文 #174 当时的“固定 unavailable”描述保留为历史记录。

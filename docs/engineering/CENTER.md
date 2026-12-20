@@ -214,7 +214,7 @@ LAN 接口、地址和掩码来自 NVRAM，测试可以注入。地址必须是 
 
 节点原名、延迟探测地址和提供方里的网址只留在采集进程里，用来把页面上的安全标签对回控制器。名字含空格、控制字符、`/`、`?`、`#` 或 `..` 的目标可以出现为序号，但不能被下面的动作选中。
 
-动作不进入原来的单任务队列，不改 `Operation`，也不清除未过期的预览。有未过期预览时，除测速占位外都返回 `conflict`。参数只接受上表里的安全标签；多出来的网址、命令或未知字段整次拒绝。
+动作不进入原来的单任务队列，不改 `Operation`，也不清除未过期的预览。有未过期预览时，除只读的 `observe_measure` 外都返回 `conflict`。参数只接受上表里的安全标签；多出来的网址、命令或未知字段整次拒绝。
 
 | 动作 | 参数 | 结果 |
 | --- | --- | --- |
@@ -222,8 +222,8 @@ LAN 接口、地址和掩码来自 NVRAM，测试可以注入。地址必须是 
 | `observe_refresh` | `ObserveProvider` | 只接受 HTTP 来源，成功为 `refreshed` |
 | `observe_select` | `ObserveGroup` 与 `ObserveNode` | 只对 `Selector`，目标必须是该组当前成员里的安全标签、`DIRECT` 或 `REJECT`。成功为 `selected` |
 | `observe_auto` | `ObserveGroup` | 该选择组恰好有一个自动优选成员时，把当前选择设回那个成员。成功为 `auto_ok` |
-| `observe_measure` | 无 | 固定 `unavailable`。本卡不打开测速连接 |
+| `observe_measure` | 无 | 只读有界窗口：在回环 controller 的 `/traffic` 流上最多读取两行累计计数（预算 2 秒，单行 1024 B），用两行之间下载总字节差除以实测毫秒差得出下载字节每秒，并附带当前最新一条已观测健康延迟。成功为 `measured` 并带 `Measure`；失败为 `timeout`/`invalid`/`too_large`/`denied`/`http_status`，取消归为 `unavailable` 且在 `Measure.Reason` 保留 `canceled`。不打开外联连接、不改变转发、不补造读数 |
 
-带宽测速留给后续页面：目标必须固定或严格白名单，限时、限字节、可取消，并且不测量时不影响转发。本卡不报告速率，也不访问外网。延迟和下载速率是两件事。
+`Measure` 只出现在观测动作的响应视图（`panelView.Measure`），不写进 `status` 的 `Observe`。字段固定为：`State`、`Reason`、`DownloadBPS`（字节/秒，字符串整数）、`Bytes`（窗口下载字节差）、`Millis`（窗口实测毫秒）、`DelayMS`（最新已观测健康延迟，可省略）、`Source`（固定 `controller`）和 `AtMS`。`Millis` 不在 1–60000、字节超上限、来源标签非法或缺少读数时，`State` 为 `unknown`/`unavailable`，数值字段保持零值，页面显示未知与原因。这是对 controller 自身计数的只读窗口测量：不产生外部流量，也不等同真实路径的主动下载测速；主动带宽实测仍需设备侧授权（见 `TRAFFIC-TAKEOVER-VERIFICATION.md`）。
 
-`Events` 最多 32 条，保存在私有目录的 `events`（0600）。每条只有时间和固定码：`start`、`stop`、`preview`、`apply`、`rollback`、`cancel`、`network`、`fail`、`delay`、`refresh`、`select`、`auto`。启动、停止、预览、确认后的切换、回退、网络失败和观测动作记入这里。文件里一旦出现网址或未登记的码，整份丢弃。原始错误、节点名和密钥不写进环。
+`Events` 最多 32 条，保存在私有目录的 `events`（0600）。每条只有时间和固定码：`start`、`stop`、`preview`、`apply`、`rollback`、`cancel`、`network`、`fail`、`delay`、`refresh`、`select`、`auto`、`measure`。启动、停止、预览、确认后的切换、回退、网络失败和观测动作记入这里：观测成功记对应动作码，失败记 `fail`，取消不记。文件里一旦出现网址或未登记的码，整份丢弃。原始错误、节点名和密钥不写进环。

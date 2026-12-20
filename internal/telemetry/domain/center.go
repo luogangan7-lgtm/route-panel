@@ -94,6 +94,57 @@ type CenterOp struct {
 type CenterResult struct {
 	Code, Reason string
 	DelayMS      *int
+	Measure      *Measure
+}
+
+// Measure is one bounded, read-only throughput sample from the loopback
+// controller's traffic counters plus the freshest known health delay.
+// It never originates external traffic, never changes forwarding, and carries
+// fixed labels only (no URLs, node names, or controller bodies).
+type Measure struct {
+	State       State  `json:"State"`
+	Reason      string `json:"Reason,omitempty"`
+	DownloadBPS uint64 `json:"DownloadBPS,string"`
+	Bytes       uint64 `json:"Bytes,string"`
+	Millis      int64  `json:"Millis"`
+	DelayMS     *int   `json:"DelayMS,omitempty"`
+	Source      string `json:"Source,omitempty"`
+	AtMS        int64  `json:"AtMS,omitempty"`
+}
+
+const (
+	measureMaxBytes  = uint64(1) << 33
+	measureMaxMillis = int64(60000)
+	MeasureSource    = "controller"
+)
+
+// Measured validates a bounded sample and derives whole bytes per second.
+// Invalid dimensions collapse to unknown; nothing is fabricated.
+func Measured(bytes uint64, millis int64, delayMS *int, source string, atMS int64) Measure {
+	if millis <= 0 || millis > measureMaxMillis || bytes > measureMaxBytes || atMS <= 0 || !sourceLabel(source) {
+		return Measure{State: Unknown, Reason: "invalid"}
+	}
+	if delayMS != nil && (*delayMS < 0 || *delayMS > 60000) {
+		delayMS = nil
+	}
+	return Measure{
+		State:       Observed,
+		DownloadBPS: bytes * 1000 / uint64(millis),
+		Bytes:       bytes,
+		Millis:      millis,
+		DelayMS:     delayMS,
+		Source:      source,
+		AtMS:        atMS,
+	}
+}
+
+// MeasureFailure reports a fixed failure class without any measured values.
+func MeasureFailure(reason string) Measure {
+	state := Unknown
+	if reason == "canceled" || reason == "timeout" || reason == "unavailable" || reason == "busy" {
+		state = Unavailable
+	}
+	return Measure{State: state, Reason: reason}
 }
 
 // Bandwidth is the unimplemented transfer measurement. This card does not fill it.
@@ -177,7 +228,7 @@ func memberLabel(s string) bool {
 // KnownEvent reports whether code is one of the stored ring values.
 func KnownEvent(code string) bool {
 	switch code {
-	case "start", "stop", "preview", "apply", "fail", "rollback", "network", "cancel", "delay", "refresh", "select", "auto":
+	case "start", "stop", "preview", "apply", "fail", "rollback", "network", "cancel", "delay", "refresh", "select", "auto", "measure":
 		return true
 	default:
 		return false
@@ -204,7 +255,9 @@ func EventCode(action, result string) (string, bool) {
 			return "auto", true
 		}
 	case "observe_measure":
-		return "", false
+		if result == "measured" {
+			return "measure", true
+		}
 	}
 	if strings.HasPrefix(action, "observe_") {
 		switch result {
