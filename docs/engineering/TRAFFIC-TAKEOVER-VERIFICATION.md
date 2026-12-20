@@ -61,7 +61,7 @@ UDP 非 53 现在是端到端实证，不再只是规则下发：透明转发端
 此前 UDP 非 53 只证「规则下发」未证「转发链路」，本轮补上端到端：先前失败根因是 Python 里 `IP_TRANSPARENT` 常量写成 15（实为 `IP_FREEBIND`），Linux 正确值是 19；改为 19 后透明 socket 正常收到 TPROXY 包并通过 `IP_RECVORIGDSTADDR` 取回原始目标 `8.8.8.8:9999` 回包。本地与 CI 均验证通过：
 - 本地 `scripts/dev/verify-takeover.sh` EXIT=0：`UDP_RECV: RP-TPROXY-UDP-OK FROM: ('8.8.8.8', 9999)`、转发端 `ORIG:('8.8.8.8', 9999)` / `REPLIED_FROM:('8.8.8.8', 9999)`、mangle TPROXY 计数器 1 包/40B。
 - buggy 常量诊断记录（15→19）保留在本文件，便于复现与避免回归。
-- CI 四链回执待随本次改动 push 后更新（见文末 main 回执）。
+- CI 四链回执：PR #180 单提交全新 PR（旧 #179 因 GitGuardian 按 PR 缓存历史哨兵误报关闭）。run `50598409680`：`takeover` job `156127613294` SUCCESS（24s）、`verify` job `156127613036` SUCCESS（2m13s）、GitGuardian pass。日志含 `UDP_RECV: RP-TPROXY-UDP-OK FROM: ('8.8.8.8', 9999)`、`ORIG:('8.8.8.8', 9999)`、`REPLIED_FROM:('8.8.8.8', 9999)`、mangle TPROXY 1 包/40B、`TAKEOVER_RESULT=PASS`。squash 合入 main `fee16d4`；main run `50598648821` 的 `takeover`（四条链）+ `verify` 均 SUCCESS。
 
 - 前次合入 main 回执（三链版本）：PR #178（后端 #173）与 PR #177（前端 #174 + CI job + 契约修复 + 保真修正）均 squash 合并；main `4b28ede0f5c268ddca184d971ed7ede28ac6cd89`，tree `3d3d9621d559c62ac455b82cd0741593c51607ef`。main 推送 run `50595614945`：`takeover` job `156118866400` SUCCESS、`verify` job `156118866661` SUCCESS。合并前本地合并树复核 verify EXIT=0、配对包 `625924e3…`/2643086 B。
 
