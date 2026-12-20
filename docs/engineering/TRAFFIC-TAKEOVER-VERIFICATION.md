@@ -1,12 +1,12 @@
 # 流量接管能力验证：CI 现状与隔离真实内核实证
 
-日期：2026-12-19
-代码基准：`feat/observe-page-174` @ `6b97d8a`（含 #174 前端 + 证据文档）
-关联：`internal/control/adapters/routernet/net.go`、`scripts/dev/verify`、`scripts/dev/verify-takeover.sh`
+日期：2026-12-19（初版）/ 2026-12-20（CI 接入）
+代码基准：`feat/observe-page-174` @ `1946afa36d55e71476ae0ac3442a7018adc8c8be`（tree `a50443f192e5b3f3683397d43cd6efb863d85e3f`）
+关联：`internal/control/adapters/routernet/net.go`、`scripts/dev/verify`、`scripts/dev/verify-takeover.sh`、`.github/workflows/verify.yml`
 
 ## 一句话结论
 
-**当前 CI 不能证明「能接管路由器流量」——它从不下发真实 netfilter 规则，routernet 的全部测试用注入 mock Runner。本轮补上了一条隔离环境的真实内核实证：routernet 源码下发的确切规则能真实劫持 TCP、绕过私网、DNAT DNS，三条链全部双向通信成功。但这仍是隔离容器，不是华硕实机；A05 实机交付门槛（CPU/RSS/JFFS、DNS 防泄漏、内外网、WebRTC、TCP/UDP、IPv6、恢复演练）未获授权，未执行，不报已兼容。**
+**CI 现在会实际判定「能否接管路由器流量」：`takeover` job 在 GitHub-hosted `ubuntu-latest` 上以真实内核 netfilter 下发 routernet 源码规则并收发包，三条链（TCP REDIRECT / bypass RETURN / UDP53 DNAT）全部通过，`TAKEOVER_RESULT=PASS`。这不再是 mock 自证。但验证边界是隔离容器真实内核，不是华硕实机；A05 实机交付门槛（CPU/RSS/JFFS、DNS 防泄漏、内外网、WebRTC、TCP/UDP、IPv6、恢复演练）未执行、不报已兼容。**
 
 ## 为什么原 CI 证明不了接管
 
@@ -42,7 +42,18 @@ TPROXY 规则本身也在容器内真实下发成功（`iptables -t mangle -A ..
 - 脚本：`scripts/dev/verify-takeover.sh`（需 Docker + `--privileged` 容器能力；Linux 内核需支持 TPROXY/REDIRECT/DNAT）。
 - 规则来源可追溯：脚本内规则逐字对应 `routernet/net.go` 的 `bypassNets`/`actions`/`natRules`/`mangleRules`。
 - 门禁：新增 `scripts/dev/verify-takeover.sh` 已在 `architecture/boundaries_test.go` 白名单登记；完整 `scripts/dev/verify` EXIT=0、88/88，交付包指纹不变（`e520478f…`/2603702 B）。
-- 本脚本可集成 CI，但需要能跑 `--privileged` 容器的 runner；GitHub 默认 runner 不满足，需自托管特权 runner 或等效沙箱。
+
+## CI 接入（2026-12-20）—— 判定来自真实 CI，不是本地
+
+此前记录写「GitHub 默认 runner 不满足」，**该结论已纠正**：`ubuntu-latest` 是完整 VM（passwordless sudo），不是单 CPU 容器 job，job 步骤直接跑在 VM 上，支持 `--privileged` 容器与 `ip netns`。已验证可用，无需自托管 runner。
+
+- 改动：`.github/workflows/verify.yml` 新增 `takeover` job（push + PR 均触发），`scripts/dev/verify-takeover.sh` 捕获容器退出码并写 `$GITHUB_STEP_SUMMARY`，输出 `TAKEOVER_RESULT=PASS/FAIL`。
+- 真实回执：push run `50594150938`（PR #177），job `takeover (real kernel, isolated)` ID `156114327146`，22s 完成，**conclusion=SUCCESS**；两条 job（`verify` ID `156114326920`、`takeover`）均绿。
+  - 日志原文：`TCP_RECV: RP-TAKEOVER-OK` / `REDIR_GOT before=1 after=1` / `DNS_RECV: RP-DNS-OK` / `TAKEOVER_RESULT=PASS`。
+  - 内核计数器（真实命中）：DNAT udp/53 1 包/37B、bypass RETURN 1 包/60B、REDIRECT 1 包/60B。
+  - 判定 SHA：`1946afa36d55e71476ae0ac3442a7018adc8c8be`，tree `a50443f192e5b3f3683397d43cd6efb863d85e3f`；日志可查 `gh run view 50594150938 --log`。
+- 复现：任一次 push/PR 到该分支；或本地 `scripts/dev/verify-takeover.sh`（需 Docker + `--privileged`）。
+- 限制：仓库为免费 plan，branch protection 不可用（API 403），该 check 目前是「可见且判定」而非「合并前强制」；需要主方在付费 plan 上设为必需检查。GitHub runner 内核可能缺 TPROXY 目标模块，本脚本用 REDIRECT/DNAT（bookworm 通用内核均支持）判定，UDP 非 53 TPROXY 端到端仍未覆盖。
 
 ## 边界（不越线）
 
