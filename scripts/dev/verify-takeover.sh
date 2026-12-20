@@ -26,7 +26,9 @@ echo "=== 真实接管隔离验证 ==="
 echo "规则来源: internal/control/adapters/routernet/net.go (actions/natRules/mangleRules)"
 echo "工作目录: $WORK"
 
-# 准备容器（特权 + host 网络仅为获得 netfilter 能力；规则只在容器 netns 内生效）
+# 准备容器（特权 + host 网络仅为获得 netfilter 能力）。
+# 注意：--network host 下规则落在 runner 的 host netns，不是容器独立 netns；
+# trap cleanup 会移除 owned 规则/veth/netns，job 结束 runner 销毁，不残留到真实设备。
 docker rm -f "$CN" >/dev/null 2>&1 || true
 docker run -d --name "$CN" --privileged --network host "$IMAGE" sleep infinity >/dev/null
 docker exec "$CN" sh -c 'apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq iptables ipset iproute2 python3 >/dev/null 2>&1'
@@ -64,7 +66,8 @@ ip netns exec rpclient ip route add default via $LANIP
 
 echo "-- 下发 routepanel 规则（逐字对应源码）"
 ipset create $BYPASS_SET hash:net family inet comment
-for c in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.168.0.0/16 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4 255.255.255.255/32 198.18.0.0/15; do
+# 与 net.go bypassCIDRs(lan) 一致：bypassNets 显式排除 198.18.0.0/15，再追加本实验 LAN /16。
+for c in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.168.0.0/16 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4 255.255.255.255/32 198.18.0.0/16; do
   ipset add $BYPASS_SET $c comment routepanel
 done
 iptables -t nat -N $CHN
@@ -147,6 +150,13 @@ echo "$R3" | grep -q "RP-DNS-OK" || FAIL=1
 
 echo "-- 计数器（真实内核命中）"
 iptables -t nat -L $CHN -n -v | sed -n '1,6p'
+echo "-- mangle 计数器（TPROXY 规则真实下发证据）"
+iptables -t mangle -L $CHM -n -v | sed -n '1,6p'
+# 独立核对 TPROXY 规则确实在内核里，而不是仅靠 iptables -A 的退出码
+iptables -t mangle -C $CHM -p udp -m comment --comment routepanel -j TPROXY --on-port $TPROXY --tproxy-mark 0x1/0x1 || {
+  echo "TPROXY_RULE=MISSING（内核未安装 TPROXY 规则，判定失败）"
+  FAIL=1
+}
 
 kill $FPID $DPID 2>/dev/null || true
 if [ "$FAIL" = 0 ]; then echo "TAKEOVER_RESULT=PASS"; else echo "TAKEOVER_RESULT=FAIL"; fi

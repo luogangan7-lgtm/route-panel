@@ -16,9 +16,9 @@ PR #177 的前端观测面板此前用 mock 数据验证（后端 #173 尚未合
 
 | 前端消费 | 后端字段 | 类型 | 一致性 |
 |---|---|---|---|
-| `o.Version` | `Version` | string omitempty | ✓（前端固定白名单 `Mihomo v1.19.35`） |
+| `o.Version` | `Version` | string omitempty | ✓（后端下发 `v1.19.35`，前端白名单 `v1.19.35` 并显示 `Mihomo v1.19.35`；2026-12-20 修正） |
 | `o.PID` | `PID` | int | ✓ |
-| `o.Mode` | `Mode *CenterField` | object | ✓ |
+| `o.Mode.Value` | `Mode *CenterField` | object | ✓（模式真值在 `Value`，`State` 仅 observed/unknown/unavailable；2026-12-20 修正） |
 | `o.Traffic.UploadBPS/DownloadBPS` | `uint64 json:",string"` | 字符串数字 | ✓（前端 `obsRate` 校验 `/^\d+$/` 后 `Number()`） |
 | `o.Connections.Total` | `*int` | 可空 | ✓（前端 `obsCount` 对 null 显示未知） |
 | `o.Groups.Items[].ID/Kind/Now/NowState` | `CenterGroup` | object | ✓ |
@@ -44,5 +44,6 @@ PR #177 的前端观测面板此前用 mock 数据验证（后端 #173 尚未合
 
 - 前后端契约**真实对齐**，合并树门禁全绿，#174 的 mock 验证结论在真实后端下成立。
 - 合并后包指纹与 PR #177 单独前端的包指纹不同（前端单独 `e520478f…`/2603702 B，合并后 `d1624bad…`/2643082 B），这是叠加后端代码的预期变化，不是回归。
-- **未做**：E2 手工实机（issue 约束，不碰真实设备）；E4 跨家族独审（待主派，REVIEW_PENDING）；联调仅在隔离构建层，未接真实 Mihomo 进程/网关。
-- 本验证为临时 worktree 只读取证，**未改动 `feat/observe-page-174` 分支任何文件**，worktree 验证后清理。
+- **E4 独立复审（2026-12-20）已执行**：复审发现前端 `paintObserve` 三处契约错配——`Mode.State` 被当作模式值（真值在 `Mode.Value`，`State` 是 observed/unknown/unavailable）、`Version` 白名单写 `"Mihomo v1.19.35"` 而后端下发 `"v1.19.35"`、`"busy"` 被当作 State（实为 Reason）。此前测试夹具照抄了错误契约，所以 88/88 全绿却掩盖了真值恒显示「未知」。已修：夹具改为后端真实值、先红后绿新增「模式 rule」断言、`center.js` 改为取 `Mode.Value`/白名单 `v1.19.35` 显示时加 `Mihomo `/busy 兼容 State+Reason；`node --test` 28/28、`scripts/dev/verify` EXIT=0，配对包指纹 `c1f7914078f7e345a09f0f1870203866dd8440aca318af41f8a53f0cad4d3e79`/2603710 B，页面 58274/65536 B。
+- **未做**：E2 手工实机（issue 约束，不碰真实设备）；联调与复审仅在隔离构建层，未接真实 Mihomo 进程/网关。本次复审属同模型独立复核，跨家族独审仍待主派。
+- 本验证早期为临时 worktree 只读取证；2026-12-20 的契约修复已直接落在 `feat/observe-page-174` 分支。

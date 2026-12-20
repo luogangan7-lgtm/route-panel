@@ -35,7 +35,7 @@
 | 2 bypass 绕过 | 访问 `10.200.0.1:8080`（10/8） | 不被劫持 | 客户端超时（直连未劫持），转发端无新增 REDIR_GOT | RETURN 1 包/60B，REDIRECT 未新增 |
 | 3 DNS 接管 | 访问 `8.8.8.8:53` | DNAT 到 23453 | 假 DNS 端收到 `DNS-QUERY`（来自 198.18.0.2），客户端收到 `RP-DNS-OK` | DNAT(UDP53) 1 包/37B |
 
-TPROXY 规则本身也在容器内真实下发成功（`iptables -t mangle -A ... -j TPROXY ...` 通过），但 UDP 非 53 的双向转发需转发端 `IP_TRANSPARENT` socket 绑定原始目标，本脚本未覆盖该收发端细节，故 UDP 非 53 标为「规则已证下发、转发链路未端到端测」。
+TPROXY 规则现在有独立内核证据：脚本用 `iptables -t mangle -C ... -j TPROXY --on-port 23458 --tproxy-mark 0x1/0x1` 核对规则真实存在（缺失则 FAIL），并打印 mangle 计数器（`TPROXY ... mark 0x1/0x1`）。但 UDP 非 53 的双向转发需转发端 `IP_TRANSPARENT` socket 绑定原始目标，本脚本未覆盖该收发端细节，故 UDP 非 53 标为「规则已证下发、转发链路未端到端测」。bypass 集已改为与 `net.go bypassCIDRs(lan)` 一致（源码显式排除 `198.18.0.0/15`，追加实验 LAN `198.18.0.0/16`），不再测源码不会下发的策略。
 
 ## 证据与可复现
 

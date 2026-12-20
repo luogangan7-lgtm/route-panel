@@ -1109,7 +1109,7 @@ function observeState() {
   return {
     Code:"idle",Revision:3,Running:true,Ready:true,Known:true,Protocol:"router",Count:2,Selected:0,Local:true,HTTP:false,
     Observe:{
-      State:"observed", Version:"Mihomo v1.19.35", PID:321,
+      State:"observed", Version:"v1.19.35", PID:321,
       Mode:{State:"observed",Value:"rule"},
       Exit:{State:"observed",Group:"ENTRY",Now:"home:01",Kind:"selector"},
       Traffic:{State:"observed",UploadBPS:"1024",DownloadBPS:"2048"},
@@ -1133,6 +1133,7 @@ test("observed runtime shows only safe labels and never raw names or urls", asyn
   assert.equal(el("observeCard").hidden,false);
   const facts = flat(el("observeFacts"));
   assert.match(facts,/Mihomo v1\.19\.35/);
+  assert.match(facts,/模式.*rule/);
   assert.match(facts,/内核进程.*321/);
   assert.match(facts,/实际出口/);
   assert.match(facts,/home:01/);
