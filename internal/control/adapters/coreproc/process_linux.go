@@ -21,7 +21,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unsafe"
 )
 
 const (
@@ -233,62 +232,37 @@ func reclaimStale(root *os.File) {
 		}
 		child := os.NewFile(uintptr(fd), name)
 		info, err := child.Stat()
-		st, ok := infoSys(info)
-		if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 || !ok || st.Uid != uint32(os.Geteuid()) {
+		if err != nil {
 			child.Close()
 			continue
 		}
-		reclaimed := reclaimWorkspace(child)
+		st, own := info.Sys().(*syscall.Stat_t)
+		if info.IsDir() && info.Mode().Perm() == 0700 && own && st.Uid == uint32(os.Geteuid()) {
+			files, err := os.ReadDir(fdPath(child))
+			ok := err == nil
+			for _, f := range files {
+				fname := f.Name()
+				fi, lerr := os.Lstat(fdPath(child) + "/" + fname)
+				if !ok || lerr != nil || !fi.Mode().IsRegular() || (fname != "config.yaml" && fname != "image") {
+					ok = false
+					break
+				}
+				fst, _ := fi.Sys().(*syscall.Stat_t)
+				if fst == nil || fst.Uid != uint32(os.Geteuid()) ||
+					(fname == "config.yaml" && fi.Mode().Perm() != 0600) || (fname == "image" && fi.Mode().Perm() != 0500) ||
+					os.Remove(fdPath(child)+"/"+fname) != nil {
+					ok = false
+					break
+				}
+			}
+			child.Close()
+			if ok {
+				os.Remove(fdPath(root) + "/" + name)
+			}
+			continue
+		}
 		child.Close()
-		if reclaimed {
-			removeWorkspaceAt(int(root.Fd()), name)
-		}
 	}
-}
-
-func infoSys(info os.FileInfo) (*syscall.Stat_t, bool) {
-	if info == nil {
-		return nil, false
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	return st, ok
-}
-
-func reclaimWorkspace(child *os.File) bool {
-	entries, err := os.ReadDir(fdPath(child))
-	if err != nil {
-		return false
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if name != "config.yaml" && name != "image" {
-			return false
-		}
-		info, err := os.Lstat(fdPath(child) + "/" + name)
-		st, ok := infoSys(info)
-		if err != nil || !info.Mode().IsRegular() || !ok || st.Uid != uint32(os.Geteuid()) {
-			return false
-		}
-		if (name == "config.yaml" && info.Mode().Perm() != 0600) || (name == "image" && info.Mode().Perm() != 0500) {
-			return false
-		}
-	}
-	for _, entry := range entries {
-		if os.Remove(fdPath(child)+"/"+entry.Name()) != nil {
-			return false
-		}
-	}
-	return true
-}
-
-func removeWorkspaceAt(dirfd int, name string) bool {
-	ptr, err := syscall.BytePtrFromString(name)
-	if err != nil {
-		return false
-	}
-	const atRemoveDir = 0x200
-	_, _, errno := syscall.Syscall(syscall.SYS_UNLINKAT, uintptr(dirfd), uintptr(unsafe.Pointer(ptr)), atRemoveDir)
-	return errno == 0
 }
 
 func snapshot(s Spec, dir string) (*os.File, error) {
