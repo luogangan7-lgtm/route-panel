@@ -274,7 +274,7 @@ func reclaimWorkspace(child *os.File) bool {
 		}
 	}
 	for _, entry := range entries {
-		if os.Remove(fdPath(child) + "/" + entry.Name()) != nil {
+		if os.Remove(fdPath(child)+"/"+entry.Name()) != nil {
 			return false
 		}
 	}
