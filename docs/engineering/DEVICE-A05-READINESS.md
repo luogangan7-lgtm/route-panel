@@ -15,7 +15,7 @@
 | 交付包与页面预算 | `scripts/dev/verify`、`scripts/merlin/verify.py` | verify EXIT=0；配对包 `625924e3…`/2643086 B；页面 58274/65536 B |
 | 历史隔离验收 | issue #85 正文已勾选段落（#86/#91/#93/#95~#108 等） | ARMv7 客体冷启动、恢复/回退、RSS/临时盘读数等隔离样本已留存 |
 
-主线 CI 汇总回执：run `50602682777`（三 job 全 SUCCESS）；规则生成回执见 PR #182 run `50602417066`。
+主线 CI 汇总回执：run `50608072476`（main `f318735`）三 job 全 SUCCESS——takeover 四链 `TAKEOVER_RESULT=PASS`、ARMv7 `15`/`34` tests PASS、verify Node `92/92`；前一轮 run `50602682777`（`772872b`）同口径全绿；规则生成回执见 PR #182 run `50602417066`。
 
 ## 授权前必须逐项核实（#85 未勾选项，均需设备侧权限）
 

@@ -39,7 +39,14 @@
   - `scripts/dev/verify` **EXIT=0**（本机 darwin；日志 `/tmp/routepanel-verify.log`，SHA-256 `da838cdc0dc9275c143b30a5c8e4d9520d634170db42e3d1879344b753cf813e`）：`go test ./...` 全包 ok；Node **92/92**（`center.test.cjs` 32/32，含新增 4 项）；配对包 `0fb6cc187733fd33068760a4d0defc947b34943a4d18c794d8e380ebe3a00010` / 2648287 B；Merlin ARM包 `a97c8ffed280611cf1d323680949120477c3a1982a8c5fec237a572a13d448603`（见 verify 输出）；
   - 页面体积 **59416 B / 65536 B**，余量 6120 B（`center.page()` 实测）；
   - Linux（离线容器，`--network none`，GOOS=linux/amd64 交叉编译静态测试二进制）：`TestPanel*` **15/15 PASS**；`TestPanel|TestRouter` **34/34 PASS**（含新增 `TestPanelObserveMeasureFailure`）。
-- **E4 复核/trace**：本轮为作者自测 + 本地门禁；跨家族独立复核（E4）仍待另一模型/评审者完成，作者自测不充当 E4。CI 三 job 回执见下节（PR 运行后补）。
+- **E4 复核/trace**：作者自测 + 本地门禁 + 两轮 CI 回执（见下节）；跨家族独立复核（E4）仍待另一模型/评审者完成，作者自测不充当 E4。
+
+## CI 回执（GitHub Actions，三 job）
+
+- PR #183（head `1395946`）run `50607832403`：`verify` SUCCESS（Node **92/92** pass，fail 0；配对包 `0fb6cc187733fd33068760a4d0defc947b34943a4d18c794d8e380ebe3a00010` / 2648287 B）、`takeover (real kernel, isolated)` SUCCESS（`RULES_APPLIED=29`、`FORWARDER_READY=1`、`TPROXY_COUNTER_PKTS=1`、`REDIRECT_COUNTER_PKTS=1`、`TAKEOVER_RESULT=PASS` 四条链真实内核收发包）、`armv7 panel (offline QEMU)` SUCCESS（`ARMV7_CENTER_RESULT=PASS (15 tests)`、`ARMV7_BOTH_RESULT=PASS (34 tests)`）。
+- 合并提交：squash 至 main `f3187357be21e24ba1a990a8fa642d068e8cb7fe`（tree `7248a5e73b3ee51b22eafa42d4667c46fb8dc441`）。
+- main run `50608072476`：`verify` / `takeover (real kernel, isolated)` / `armv7 panel (offline QEMU)` 三 job 全 SUCCESS，日志含同一组 `TAKEOVER_RESULT=PASS`、`ARMV7_*_RESULT=PASS`、Node 92/92 与配对包指纹。
+- 判定口径：takeover job 以真实内核 + veth/netns + iptables/ipset + 四链客户端应答/计数器判定「是否接管流量」，任一链失败即 job 失败；本轮改动未触及规则生成，仅扩展只读观测与面板，CI 仍以该硬判定验收。
 
 ## 体积预算（硬约束 65536 B）
 

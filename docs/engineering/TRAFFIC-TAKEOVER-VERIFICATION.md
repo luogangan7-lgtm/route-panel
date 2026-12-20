@@ -62,6 +62,7 @@ Linux 正确值为 19；配合 `IP_RECVORIGDSTADDR=20` 取回原始目标回包�
 | `armv7 panel (offline QEMU)` | `GOARCH=arm GOARM=7` 交叉编译，无网络 arm/v7 容器执行 14 项 TestPanel + 33 项 TestPanel/TestRouter |
 
 关键回执：
+- PR #183 合入 main `f318735`（观测测速只读窗口）后 main run `50608072476` 三 job 全 SUCCESS：`TAKEOVER_RESULT=PASS`（四条链）、`ARMV7_CENTER_RESULT=PASS (15 tests)`、`ARMV7_BOTH_RESULT=PASS (34 tests)`、verify Node 92/92；PR run `50607832403` 同口径全绿。
 - PR #182 合入 main `772872b` 后 main run `50602682777`：`verify` / `takeover (四条链)` / `armv7 panel` 三 job 全 SUCCESS。PR #182 run `50602417066` 日志含 `规则来源: routernet.actions() 实测生成 29 条（golden 断言 PASS）`、`RULES_APPLIED=29`、`FORWARDER_READY=1`、`TPROXY_COUNTER_PKTS=1`、`REDIRECT_COUNTER_PKTS=1`、`TAKEOVER_RESULT=PASS`。
 - PR #181 合入 main `70eb446` 后 main run `50600547858` 三 job 全绿，含 `ARMV7_CENTER_RESULT=PASS (14 tests)`、`ARMV7_BOTH_RESULT=PASS (33 tests)`。
 - PR #181 CI run `50600287121`：三 job 全绿（此前 run `50599878052` 因 `qemu-user-static` 无安装候选失败，改用 Docker binfmt 后通过；失败即 FAIL job，无静默跳过）。
