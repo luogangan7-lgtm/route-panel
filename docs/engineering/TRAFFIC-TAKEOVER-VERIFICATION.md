@@ -6,7 +6,7 @@
 
 ## 一句话结论
 
-**CI 现在会实际判定「能否接管路由器流量」并给出总判定 `TAKEOVER_VERDICT=PASS/FAIL`：`takeover` job 在 GitHub-hosted `ubuntu-latest` 上跑两层真实内核判定——① 由 `routernet.actions()` 实测生成的 29 条规则（先经 `TestTakeoverActionsParity` golden 断言）四链端到端收发包 `TAKEOVER_RESULT=PASS`；② 生产 `routernet.New/Apply/Status/Cleanup` 经真实 `Exec` 操作内核，验证「未下发不接管 → Apply 后四类流量被接管 → Cleanup 后归还且无残留」`PRODUCTION_TAKEOVER_RESULT=PASS`。两层任一失败总判定即 FAIL。真实内核输出还暴露并修正了 3 处生产状态分类不一致（之前会让 `Status` 报 foreign、`Cleanup` 拒绝清理自己在真实内核下装的规则）。边界仍是隔离内核实证，不是华硕实机；A05 实机门槛属 L3 授权红线，未执行、不报兼容。**
+**CI 现在会实际判定「能否接管路由器流量」并给出总判定 `TAKEOVER_VERDICT=PASS/FAIL`：`takeover` job 在 GitHub-hosted `ubuntu-latest` 上跑三层真实内核判定——① 由 `routernet.actions()` 实测生成的 29 条规则（先经 `TestTakeoverActionsParity` golden 断言）四链端到端收发包 `TAKEOVER_RESULT=PASS`；② 生产 `routernet.New/Apply/Status/Cleanup` 经真实 `Exec` 操作内核，验证「未下发不接管 → Apply 后四类流量被接管 → Cleanup 后归还且无残留」`PRODUCTION_TAKEOVER_RESULT=PASS`；③ 生产 `coreconfig.Compile` 导出的路由模式配置交给固定版本真实内核 mihomo v1.19.35，经生产规则验证 LAN TCP/DNS/UDP 真正由 SOCKS5 节点出入、bypass 与接管前负对照、内核计数器命中并归还 `REALCORE_TAKEOVER_RESULT=PASS`。三层任一失败总判定即 FAIL。真实内核输出还暴露并修正了 3 处生产状态分类不一致（之前会让 `Status` 报 foreign、`Cleanup` 拒绝清理自己在真实内核下装的规则）以及 SOCKS5 节点默认不支持 UDP 的编译配置缺陷。边界仍是隔离内核实证，不是华硕实机；A05 实机门槛属 L3 授权红线，未执行、不报兼容。**
 
 ## 为什么原 CI 证明不了接管
 
@@ -69,6 +69,18 @@ Linux 正确值为 19；配合 `IP_RECVORIGDSTADDR=20` 取回原始目标回包�
 - **总判定**：`verify-takeover.sh` 仅在四链退出码 0 且 `TAKEOVER_RESULT=PASS`、适配器实验退出码 0 且 `KERNEL_TAKEOVER_RESULT=PASS` 时输出 `TAKEOVER_VERDICT=PASS`，否则非零退出并写 `GITHUB_STEP_SUMMARY`。
 - 本地 2026-12-20 实跑：`scripts/dev/verify-takeover.sh` 退出码 0，`TAKEOVER_RESULT=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`TAKEOVER_VERDICT=PASS`；全部 Go 单测与 `scripts/dev/verify` 通过（paired edition 2649037 B）。
 
+## 真实内核路由模式端到端判定（`REALCORE_TAKEOVER_RESULT`）
+
+前两层证明规则与适配器能操作真实内核，但转发端仍是 Python 假服务。第三层把**生产配置编译器 `coreconfig.Compile`（`-tags=routepanel_router`）导出的真实路由模式配置**交给固定版本的真实内核 mihomo v1.19.35，再由生产 `routernet` 规则接管 LAN 流量，证明编译产物、真实内核与 netfilter 规则能一起把 LAN TCP/DNS/UDP 送到所选 SOCKS5 节点并收回响应：
+
+- **配置来源**：`TestRouterRealCoreFixture` 校验并导出 profile（一个回环 `socks5` 节点 `127.0.0.1:19191`，显式 `udp: true`；`select` 池 `manual`；`DOMAIN,blocked.invalid,REJECT` + `MATCH,manual`；监听 `*:28741/28742`、`redir 23467`、`tproxy 23468`、DNS `10.99.0.1:23463` → `udp://127.0.0.1:5353`）。
+- **真实内核固定校验**：`mihomo-linux-amd64-v1.19.35.gz` SHA-256 `1230ba33f77f9da3a79583a4ebaacf12c4fb61884a4e9f178e96ced3f685f72a`（amd64）/ `mihomo-linux-arm64-v1.19.35.gz` SHA-256 `c905e5b269be631c0b0335ea23e26693d168f01ffc6bedcd818f6e7fa86fcf94`（arm64），按容器架构从官方 release 下载并校验；仅保存在 job 临时目录与一次性容器内。
+- **拓扑**：沿用 `client(10.99.0.2)@rpclient2 → veth → veth-r2(10.99.0.1/16)` 与 `8.8.8.8/32`、`10.200.0.1/32` 黑洞兜底；容器内合成 SOCKS5（CONNECT + UDP ASSOCIATE）与 DNS 解析器只监听回环。
+- **判定序列**：mihomo 就绪并核对 `-v` 版本 → 接管前负对照（`REALCORE_PRE_APPLY_NOT_TAKEOVER=PASS`：LAN 客户端 TCP 超时、SOCKS5 上游日志无命中）→ 生产 `routernet` Apply → LAN TCP `8.8.8.8:8080` 经 REDIRECT 到 mihomo 并由 SOCKS5 节点返回 `RP-REALCORE-CONNECT-OK`（上游日志 `CONNECT 8.8.8.8:8080`）→ LAN DNS 查询 `www.example.test` 经 DNAT 到 mihomo DNS（本地解析器收到查询并返回 `203.0.113.7`）→ LAN UDP 非 53 `8.8.8.8:9999` 经 TPROXY 到 mihomo，由 SOCKS5 UDP ASSOCIATE 返回 `RP-REALCORE-UDP-OK` 且源地址保持 `('8.8.8.8', 9999)` → bypass `10.200.0.1` TCP/UDP 均未被接管且上游无记录 → `routepanel_nat` REDIRECT/DNS 与 `routepanel_mangle` TPROXY 计数器均 >0 → 生产 Cleanup 后无残留并 `REALCORE_TAKEOVER_RESULT=PASS`。
+- **真实内核暴露的配置缺陷（已修）**：Mihomo 对 `socks5` 节点默认 `udp: false`，第一版编译产物下 LAN UDP 被内核报 `manual UDP is not supported` 并回落 DIRECT。`coreconfig` 现在在 `router` 模式下允许回环 `socks5` 节点显式 `"udp": true`（仅布尔 `true`，输出 `udp: true`）；`loopback`/version 1 和 `http` 节点仍拒绝该字段（`TestRouterLoopbackNodeUDPOptIn`）。修复后 UDP TPROXY 经 SOCKS5 节点成功。
+- **本地回执**：`scripts/dev/verify-takeover.sh` 退出码 0，`TAKEOVER_RESULT=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`REALCORE_TAKEOVER_RESULT=PASS`、`TAKEOVER_VERDICT=PASS`；mihomo 版本 `Mihomo Meta v1.19.35 linux arm64`；真实内核计数器 `redirect=1 dns=1 tproxy=1`。
+- **边界**：容器为隔离特权环境，合成节点与解析器均在回环；不代表真实订阅/出口吞吐或华硕实机验收（实机回执见 `REAL-DEVICE-AX82U-TAKEOVER.md`）。
+
 ## CI 接入与真实回执
 
 `.github/workflows/verify.yml` 现有三个 job（push + pull_request 均触发）：
@@ -76,7 +88,7 @@ Linux 正确值为 19；配合 `IP_RECVORIGDSTADDR=20` 取回原始目标回包�
 | job | 判定内容 |
 | --- | --- |
 | `verify` | `scripts/dev/verify` 全门禁（含 `TestTakeoverActionsParity` golden 断言） |
-| `takeover (real kernel, isolated)` | 四链真实内核收发包（`TAKEOVER_RESULT`）+ 生产 `New/Apply/Status/Cleanup` 内核生命周期与归还（`PRODUCTION_TAKEOVER_RESULT`），总判定 `TAKEOVER_VERDICT=PASS/FAIL` |
+| `takeover (real kernel, isolated)` | 三层真实内核判定：四链 `TAKEOVER_RESULT` + 生产 `New/Apply/Status/Cleanup` `PRODUCTION_TAKEOVER_RESULT` + 编译配置与固定真实内核 mihomo v1.19.35 端到端 `REALCORE_TAKEOVER_RESULT`，总判定 `TAKEOVER_VERDICT=PASS/FAIL` |
 | `armv7 panel (offline QEMU)` | `GOARCH=arm GOARM=7` 交叉编译，无网络 arm/v7 容器执行 14 项 TestPanel + 33 项 TestPanel/TestRouter |
 
 关键回执：

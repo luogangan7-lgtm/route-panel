@@ -177,7 +177,13 @@ func compileSourcesV2(value any, mixed, controller, redir, tproxy int, router, a
 			seen := map[string]bool{}
 			for j, item := range nodes {
 				n, _ := item.(object)
-				node, ok := compileNode(n, id, mixed, controller)
+				var node object
+				var ok bool
+				if router {
+					node, ok = compileRouterNode(n, id, mixed, controller)
+				} else {
+					node, ok = compileNode(n, id, mixed, controller)
+				}
 				if !ok || seen[n.text("name")] {
 					return nil, fmt.Errorf("invalid node at source index %d node index %d", i, j)
 				}
