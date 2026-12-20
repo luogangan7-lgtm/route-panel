@@ -1104,3 +1104,80 @@ test("expired and conflicting confirms stay disabled until a new preview", async
   assert.equal(next[1].Confirm,neu);
   assert.equal(next[0].Confirm,oldC);
 });
+
+function observeState() {
+  return {
+    Code:"idle",Revision:3,Running:true,Ready:true,Known:true,Protocol:"router",Count:2,Selected:0,Local:true,HTTP:false,
+    Observe:{
+      State:"observed", Version:"v1.19.35", PID:321,
+      Mode:{State:"observed",Value:"rule"},
+      Exit:{State:"observed",Group:"ENTRY",Now:"home:01",Kind:"selector"},
+      Traffic:{State:"observed",UploadBPS:"1024",DownloadBPS:"2048"},
+      Connections:{State:"observed",Total:7},
+      Groups:{State:"observed",Items:[
+        {ID:"ENTRY",Kind:"Selector",Members:2,Now:"home:01",NowState:"observed"},
+        {ID:"pool:hidden",Kind:"URLTest",Members:3,NowState:"unknown"}
+      ]},
+      Providers:{State:"observed",Items:[
+        {ID:"feed",Vehicle:"http",Status:"ready",Nodes:12,Health:[{ID:"feed:01",DelayMS:35,CheckedMS:1}]}
+      ]}
+    },
+    Events:[{At:1,Code:"start"},{At:2,Code:"delay"},{At:3,Code:"http://evil/secret"}]
+  };
+}
+
+test("observed runtime shows only safe labels and never raw names or urls", async () => {
+  const {el} = await session([observeState()]);
+  const urls = el.urls;
+  assert.equal(el("overview").hidden,false);
+  assert.equal(el("observeCard").hidden,false);
+  const facts = flat(el("observeFacts"));
+  assert.match(facts,/Mihomo v1\.19\.35/);
+  assert.match(facts,/模式.*rule/);
+  assert.match(facts,/内核进程.*321/);
+  assert.match(facts,/实际出口/);
+  assert.match(facts,/home:01/);
+  assert.match(facts,/\d+(\.\d+)? (KiB|MiB|B)\/s/);
+  assert.match(facts,/活跃连接.*7/);
+  assert.match(flat(el("observeEvents")),/启动/);
+  assert.match(flat(el("observeEvents")),/延迟/);
+  assert.equal(flat(el("observeEvents")).includes("evil"),false);
+  assert.equal(facts.includes("secret.example"),false);
+  assert.equal(facts.includes("token-value"),false);
+  assert.equal(urls.every(u=>u.startsWith("/")),true);
+});
+
+test("missing readings are unknown, never fabricated as zero", async () => {
+  const view = observeState();
+  view.Observe = {State:"unavailable",Traffic:{State:"unknown"},Connections:{State:"unknown"}};
+  const {el} = await session([view]);
+  const facts = flat(el("observeFacts"));
+  assert.match(facts,/下行.*未知/);
+  assert.match(facts,/上行.*未知/);
+  assert.match(facts,/活跃连接.*未知/);
+  assert.match(el("observeState").textContent,/未知/);
+});
+
+test("observe actions send whitelisted group and node labels only", async () => {
+  const {el,calls} = await session([observeState(), {...observeState(),Code:"selected"}]);
+  const buttons = () => el("observeActions").children;
+  const fire = text => { const b = buttons().find(x => x.textContent === text); assert.ok(b, "no observe button: " + text); return b.onclick(); };
+  await fire("延迟探测");
+  assert.equal(calls.at(-1).Action,"observe_delay");
+  assert.equal(calls.at(-1).ObserveNode,"feed:01");
+  await fire("自动优选");
+  assert.equal(calls.at(-1).Action,"observe_auto");
+  assert.equal(calls.at(-1).ObserveGroup,"ENTRY");
+  await fire("检查来源");
+  assert.equal(calls.at(-1).Action,"observe_refresh");
+  assert.equal(calls.at(-1).ObserveProvider,"feed");
+  await fire("带宽测速");
+  assert.equal(calls.at(-1).Action,"observe_measure");
+});
+
+test("observe card hidden when engine is stopped", async () => {
+  const view = observeState();
+  view.Running = false;
+  const {el} = await session([view]);
+  assert.equal(el("observeCard").hidden,true);
+});
