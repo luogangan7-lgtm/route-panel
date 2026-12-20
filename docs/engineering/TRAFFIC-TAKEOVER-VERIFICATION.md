@@ -1,7 +1,7 @@
 # 流量接管能力验证：CI 判定与隔离真实内核实证
 
 日期：2026-12-19（初版）/ 2026-12-20（CI 接入、四链闭环、规则由适配器生成）
-代码基准：main `70eb446`（PR #181 合入后）
+代码基准：main `772872b`（PR #182 合入后）
 关联：`internal/control/adapters/routernet/net.go`、`internal/control/adapters/routernet/takeover_actions_test.go`、`scripts/dev/verify`、`scripts/dev/verify-takeover.sh`、`scripts/dev/verify-armv7-panel.sh`、`.github/workflows/verify.yml`
 
 ## 一句话结论
@@ -62,7 +62,8 @@ Linux 正确值为 19；配合 `IP_RECVORIGDSTADDR=20` 取回原始目标回包�
 | `armv7 panel (offline QEMU)` | `GOARCH=arm GOARM=7` 交叉编译，无网络 arm/v7 容器执行 14 项 TestPanel + 33 项 TestPanel/TestRouter |
 
 关键回执：
-- PR #181 合入 main `70eb446` 后 main run `50600547858`：`verify` / `takeover (四条链)` / `armv7 panel` 三 job 全 SUCCESS。日志含 `RULES_APPLIED=29`、`TPROXY_COUNTER_PKTS=1`、`REDIRECT_COUNTER_PKTS=1`、`TAKEOVER_RESULT=PASS`、`ARMV7_CENTER_RESULT=PASS (14 tests)`、`ARMV7_BOTH_RESULT=PASS (33 tests)`。
+- PR #182 合入 main `772872b` 后 main run `50602682777`：`verify` / `takeover (四条链)` / `armv7 panel` 三 job 全 SUCCESS。PR #182 run `50602417066` 日志含 `规则来源: routernet.actions() 实测生成 29 条（golden 断言 PASS）`、`RULES_APPLIED=29`、`FORWARDER_READY=1`、`TPROXY_COUNTER_PKTS=1`、`REDIRECT_COUNTER_PKTS=1`、`TAKEOVER_RESULT=PASS`。
+- PR #181 合入 main `70eb446` 后 main run `50600547858` 三 job 全绿，含 `ARMV7_CENTER_RESULT=PASS (14 tests)`、`ARMV7_BOTH_RESULT=PASS (33 tests)`。
 - PR #181 CI run `50600287121`：三 job 全绿（此前 run `50599878052` 因 `qemu-user-static` 无安装候选失败，改用 Docker binfmt 后通过；失败即 FAIL job，无静默跳过）。
 - 四链版本：PR #180 合入 main `fee16d4`，main run `50598648821` takeover + verify SUCCESS。
 - 三链版本：PR #177/#178 合入 main `4b28ede`，main run `50595614945` SUCCESS。
