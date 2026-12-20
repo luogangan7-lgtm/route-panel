@@ -1,0 +1,391 @@
+package mihomo
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
+)
+
+const centerSentinel = "https://secret.invalid/hidden"
+const centerNode = "jp-private"
+const centerOther = "west-private"
+
+func centerFixture(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") == "" {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprint(w, `{"message":"Unauthorized"}`)
+		return
+	}
+	switch r.URL.Path {
+	case "/version":
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, version)
+	case "/configs":
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"mode":"rule","secret":%q,"external-controller":"192.0.2.1","url":%q}`, "secret.invalid", centerSentinel)
+	case "/providers/proxies":
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"providers":{
+			"src:home":{"name":"src:home","type":"Proxy","vehicleType":"HTTP","updatedAt":"2026-12-16T00:00:00Z","testUrl":%q,"subscriptionInfo":{"Upload":1,"Download":2},"proxies":[
+				{"name":%q,"type":"ss","password":"TOPSECRET-NODE","server":"192.0.2.9","extra":{"%s":{"alive":true}},"history":[{"time":"2026-12-16T00:00:01Z","delay":120}]},
+				{"name":%q,"type":"ss","password":"TOPSECRET-NODE","history":[]}
+			]},
+			"src:feed":{"name":"src:feed","type":"Proxy","vehicleType":"Inline","proxies":null},
+			"builtin":{"name":"builtin","type":"Proxy","vehicleType":"Compatible","proxies":[{"name":"DIRECT","type":"Direct"}]}
+		}}`, centerSentinel, centerNode, centerSentinel, centerOther)
+	case "/group":
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"proxies":[
+			{"name":"manual","type":"Selector","now":%q,"all":[%q,%q,"DIRECT"]},
+			{"name":"auto","type":"URLTest","now":%q,"all":[%q,%q]},
+			{"name":"ENTRY","type":"Selector","now":"auto","all":["auto","manual","DIRECT"]},
+			{"name":"pool:src:home","type":"Selector","now":%q,"all":[%q]}
+		]}`, centerNode, centerNode, centerOther, centerOther, centerNode, centerOther, centerNode, centerNode)
+	case "/traffic":
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintln(w, `{"up":10,"down":20,"upTotal":1,"downTotal":2}`)
+	case "/connections":
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"downloadTotal":1,"uploadTotal":2,"connections":[{"metadata":{"host":%q,"destinationIP":"203.0.113.5"},"chains":[%q]},{"id":"2"}]}`, centerSentinel, centerNode)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func assertPrivate(t *testing.T, label string, v any) {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, needle := range []string{centerSentinel, centerNode, centerOther, "TOPSECRET", "secret.invalid", "192.0.2.1", "203.0.113", "password", "gstatic", fixtureToken} {
+		if strings.Contains(text, needle) {
+			t.Fatalf("%s leaked %s in %s", label, needle, text)
+		}
+	}
+}
+
+func TestCenterRead(t *testing.T) {
+	client := local(t, centerFixture)
+	got := client.Center(t.Context())
+	assertPrivate(t, "status", got)
+	if got.State != domain.Observed || got.Version != "v1.19.35" || got.Mode == nil || got.Mode.Value != "rule" {
+		t.Fatalf("mode %#v", got.Mode)
+	}
+	if got.Traffic == nil || got.Traffic.UploadBPS != 10 || got.Traffic.DownloadBPS != 20 {
+		t.Fatalf("traffic %#v", got.Traffic)
+	}
+	if got.Connections == nil || got.Connections.Total == nil || *got.Connections.Total != 2 {
+		t.Fatalf("connections %#v", got.Connections)
+	}
+	if got.Exit == nil || got.Exit.State != domain.Observed || got.Exit.Kind != "node" || got.Exit.Now != "home:1" || got.Exit.Group != "auto" {
+		t.Fatalf("exit %#v", got.Exit)
+	}
+	var home, feed *domain.CenterProvider
+	for i := range got.Providers.Items {
+		switch got.Providers.Items[i].ID {
+		case "home":
+			home = &got.Providers.Items[i]
+		case "feed":
+			feed = &got.Providers.Items[i]
+		}
+	}
+	if home == nil || home.Status != "ready" || home.Vehicle != "HTTP" || home.Nodes == nil || *home.Nodes != 2 || home.UpdatedMS != time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC).UnixMilli() {
+		t.Fatalf("home %#v", home)
+	}
+	if home.Health[0].ID != "home:0" || home.Health[0].DelayMS == nil || *home.Health[0].DelayMS != 120 || home.Health[0].CheckedMS == 0 {
+		t.Fatalf("health %#v", home.Health)
+	}
+	if home.Health[1].ID != "home:1" || home.Health[1].DelayMS != nil {
+		t.Fatalf("missing delay must stay unknown %#v", home.Health[1])
+	}
+	if feed == nil || feed.Status != "missing" || feed.Nodes != nil || feed.Health != nil {
+		t.Fatalf("missing provider %#v", feed)
+	}
+	var entry domain.CenterGroup
+	for _, g := range got.Groups.Items {
+		if g.ID == "ENTRY" {
+			entry = g
+		}
+		if strings.Contains(g.ID, "pool") || strings.Contains(g.ID, ":") {
+			t.Fatalf("internal group published %s", g.ID)
+		}
+	}
+	if entry.Now != "auto" || entry.NowState != domain.Observed || entry.Kind != "Selector" || entry.Members != 3 {
+		t.Fatalf("entry %#v", entry)
+	}
+}
+
+func TestCenterPartialAndClosed(t *testing.T) {
+	t.Run("missing", func(t *testing.T) {
+		client := local(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/providers/proxies" {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"providers":null,"testUrl":"`+centerSentinel+`"}`)
+				return
+			}
+			if r.URL.Path == "/connections" {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{}`)
+				return
+			}
+			centerFixture(w, r)
+		})
+		got := client.Center(t.Context())
+		assertPrivate(t, "missing", got)
+		if got.State != domain.Observed || got.Mode.Value != "rule" || got.Providers.State != domain.Unknown || got.Providers.Reason != "invalid" {
+			t.Fatalf("providers %#v mode %#v", got.Providers, got.Mode)
+		}
+		if got.Connections.State == domain.Observed || got.Connections.Total != nil {
+			t.Fatalf("missing connections became zero %#v", got.Connections)
+		}
+	})
+	t.Run("null connections", func(t *testing.T) {
+		client := local(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/connections" {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"connections":null}`)
+				return
+			}
+			centerFixture(w, r)
+		})
+		got := client.Center(t.Context())
+		if got.Connections == nil || got.Connections.Total == nil || *got.Connections.Total != 0 || got.Connections.State != domain.Observed {
+			t.Fatalf("null list %#v", got.Connections)
+		}
+	})
+	t.Run("http", func(t *testing.T) {
+		client := local(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/connections" {
+				w.Header().Set("Content-Type", "application/json")
+				http.Error(w, centerSentinel, http.StatusInternalServerError)
+				return
+			}
+			centerFixture(w, r)
+		})
+		got := client.Center(t.Context())
+		assertPrivate(t, "http", got)
+		if got.State != domain.Observed || got.Connections.Reason != "http_status" || got.Mode.Value != "rule" {
+			t.Fatalf("partial http %#v", got.Connections)
+		}
+	})
+	t.Run("timeout", func(t *testing.T) {
+		client := local(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/configs" && r.Header.Get("Authorization") != "" {
+				<-r.Context().Done()
+				return
+			}
+			centerFixture(w, r)
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
+		defer cancel()
+		got := client.Center(ctx)
+		assertPrivate(t, "timeout", got)
+		if got.Version != "v1.19.35" || got.Mode == nil || got.Mode.State != domain.Unavailable || got.Mode.Reason != "timeout" || got.Mode.Value != "" {
+			t.Fatalf("timeout looked successful %#v", got.Mode)
+		}
+		if got.Providers != nil && got.Providers.State == domain.Observed {
+			t.Fatal("timed out provider list was observed")
+		}
+	})
+	t.Run("too large", func(t *testing.T) {
+		client := local(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/providers/proxies" && r.Header.Get("Authorization") != "" {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"providers":{"src:home":{"name":"src:home","type":"Proxy","vehicleType":"HTTP","leak":"`+centerSentinel+`","pad":"`)
+				fmt.Fprint(w, strings.Repeat("x", 512<<10))
+				fmt.Fprint(w, `"}}}`)
+				return
+			}
+			centerFixture(w, r)
+		})
+		got := client.Center(t.Context())
+		assertPrivate(t, "limit", got)
+		if got.State != domain.Observed || got.Providers == nil || got.Providers.Reason != "too_large" || got.Providers.Items != nil {
+			t.Fatalf("oversize %#v", got.Providers)
+		}
+	})
+	t.Run("unsupported mode", func(t *testing.T) {
+		client := local(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/configs" && r.Header.Get("Authorization") != "" {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"mode":"tun","secret":"secret.invalid"}`)
+				return
+			}
+			centerFixture(w, r)
+		})
+		got := client.Center(t.Context())
+		if got.Mode.State != domain.Unknown || got.Mode.Value != "" || got.Mode.Reason != "unsupported" {
+			t.Fatalf("mode %#v", got.Mode)
+		}
+	})
+}
+
+func TestCenterActions(t *testing.T) {
+	var mu sync.Mutex
+	var hits []string
+	client := local(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits = append(hits, r.Method+" "+r.RequestURI)
+		mu.Unlock()
+		if r.URL.Path == "/proxies/jp-private/delay" {
+			if r.URL.Query().Get("url") != centerProbe || r.URL.Query().Get("timeout") != "1500" {
+				t.Errorf("probe %s", r.URL.RawQuery)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"delay":42,"url":%q,"name":%q}`, centerSentinel, centerNode)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/healthcheck") {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method == http.MethodPut {
+			body, _ := io.ReadAll(io.LimitReader(r.Body, 2048))
+			mu.Lock()
+			hits = append(hits, "body:"+string(body))
+			mu.Unlock()
+			if strings.Contains(string(body), centerSentinel) {
+				t.Error("action forwarded a URL")
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		centerFixture(w, r)
+	})
+	if res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "measure"}); res.Code != "unavailable" || res.Reason != "not_measured" {
+		t.Fatal(res)
+	}
+	mu.Lock()
+	if len(hits) != 0 {
+		t.Fatal("measure dialed", hits)
+	}
+	mu.Unlock()
+	if res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "delay", Node: centerSentinel}); res.Code != "rejected" {
+		t.Fatal(res)
+	}
+	mu.Lock()
+	if len(hits) != 0 {
+		t.Fatal("invalid label dialed", hits)
+	}
+	mu.Unlock()
+	delay := client.CenterAct(t.Context(), domain.CenterOp{Kind: "delay", Node: "home:0"})
+	assertPrivate(t, "delay", delay)
+	if delay.Code != "ok" || delay.DelayMS == nil || *delay.DelayMS != 42 {
+		t.Fatalf("delay %#v", delay)
+	}
+	if res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "delay", Provider: "home"}); res.Code != "ok" {
+		t.Fatal(res)
+	}
+	if res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "refresh", Provider: "home"}); res.Code != "ok" {
+		t.Fatal(res)
+	}
+	if res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "refresh", Provider: "feed"}); res.Code != "rejected" {
+		t.Fatal("inline refresh", res)
+	}
+	if res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "select", Group: "manual", Node: "home:0"}); res.Code != "ok" {
+		t.Fatal(res)
+	}
+	if res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "select", Group: "ENTRY", Node: "nope"}); res.Code != "rejected" {
+		t.Fatal(res)
+	}
+	if res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "auto", Group: "ENTRY"}); res.Code != "ok" {
+		t.Fatal(res)
+	}
+	if res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "auto", Group: "manual"}); res.Code != "rejected" {
+		t.Fatal("manual has no single automatic member", res)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	joined := strings.Join(hits, "\n")
+	if !strings.Contains(joined, "GET /proxies/jp-private/delay?") || !strings.Contains(joined, "GET /providers/proxies/src:home/healthcheck") || !strings.Contains(joined, "PUT /providers/proxies/src:home") {
+		t.Fatal(joined)
+	}
+	if !strings.Contains(joined, `"name":"auto"`) || !strings.Contains(joined, `"name":"`+centerNode+`"`) {
+		t.Fatal("select target", joined)
+	}
+	if strings.Contains(joined, "PUT /proxies/"+centerSentinel) {
+		t.Fatal("unlisted target was sent")
+	}
+}
+
+func TestCenterDelayTimeout(t *testing.T) {
+	client := local(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/proxies/jp-private/delay" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusGatewayTimeout)
+			fmt.Fprintf(w, `{"message":%q}`, centerSentinel)
+			return
+		}
+		centerFixture(w, r)
+	})
+	res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "delay", Node: "home:0"})
+	assertPrivate(t, "delay timeout", res)
+	if res.Code != "timeout" || res.DelayMS != nil {
+		t.Fatalf("%#v", res)
+	}
+}
+
+func TestCenterCacheAndBusy(t *testing.T) {
+	at := time.Unix(1_700_000_000, 0)
+	hits := 0
+	client := local(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/configs" && r.Header.Get("Authorization") != "" {
+			hits++
+		}
+		centerFixture(w, r)
+	})
+	saved := memo(client)
+	saved.now = func() time.Time { return at }
+	saved.hold = time.Second
+	first := client.Center(t.Context())
+	second := client.Center(t.Context())
+	if first.AtMS != second.AtMS || hits != 1 {
+		t.Fatalf("cache miss hits %d", hits)
+	}
+	at = at.Add(time.Second)
+	third := client.Center(t.Context())
+	if third.AtMS == 0 || hits != 2 {
+		t.Fatalf("stale cache hits %d", hits)
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	blocked := local(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/configs" && r.Header.Get("Authorization") != "" {
+			once.Do(func() { close(started) })
+			<-release
+		}
+		centerFixture(w, r)
+	})
+	done := make(chan domain.CenterStatus, 1)
+	go func() { done <- blocked.Center(context.Background()) }()
+	<-started
+	quick, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	got := blocked.Center(quick)
+	cancel()
+	if got.Reason != "busy" {
+		t.Fatalf("overlapped status waited: %#v", got)
+	}
+	close(release)
+	<-done
+}
+
+func TestCenterLoopbackOnly(t *testing.T) {
+	client := local(t, centerFixture)
+	client.addr = "10.1.2.3:9"
+	if _, why := client.connect(context.Background()); why != "invalid" {
+		t.Fatal(why)
+	}
+}
