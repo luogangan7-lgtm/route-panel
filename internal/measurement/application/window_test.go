@@ -202,6 +202,31 @@ func TestFirstStopIsTerminal(t *testing.T) {
 	}
 }
 
+func TestStopAtDeadline(t *testing.T) {
+	deadline := 8 * sec
+	first := transfer(2*sec, 3*sec, "a", 10, 0, 10)
+	for _, reason := range []StopReason{Cancelled, ControlLost} {
+		for _, tc := range []struct {
+			name string
+			at   time.Duration
+			want StopReason
+		}{
+			{"before", deadline - time.Nanosecond, reason},
+			{"same", deadline, Expired},
+			{"after", deadline + time.Nanosecond, Expired},
+		} {
+			t.Run(string(reason)+" "+tc.name, func(t *testing.T) {
+				p := plan()
+				p.Deadline = deadline
+				r := account(t, p, []TransferEvent{first, {At: tc.at, Stop: reason}}, deadline+sec)
+				if r.Status != Stopped || r.Stop != tc.want || r.BitsPerSecond != nil || r.BudgetUsed != 10 {
+					t.Fatalf("at %s: %+v", tc.at, r)
+				}
+			})
+		}
+	}
+}
+
 func TestWideWindow(t *testing.T) {
 	p := plan()
 	p.Budget = math.MaxUint64
