@@ -70,17 +70,23 @@ func TestPanelObserve(t *testing.T) {
 	if s.code != "applied" {
 		t.Fatal("observe entered the confirm state", s.code)
 	}
+	measured := domain.Measure{State: domain.Observed, DownloadBPS: 25000, Bytes: 25000, Millis: 1000, Source: domain.MeasureSource, AtMS: 1700000000000}
+	fake.result = domain.CenterResult{Code: "ok", Measure: &measured}
 	measure, _ := s.request([]byte(`{"Action":"observe_measure"}`))
-	if strings.Contains(string(measure), "secret.invalid") || len(fake.acts) != 0 || p.draft == nil {
+	if strings.Contains(string(measure), "secret.invalid") || len(fake.acts) != 1 || fake.acts[0].Kind != "measure" || p.draft == nil {
 		t.Fatal("measure dialed or cleared state", string(measure))
 	}
 	var idle panelView
-	if json.Unmarshal(measure, &idle) != nil || idle.Code != "unavailable" {
+	if json.Unmarshal(measure, &idle) != nil || idle.Code != "measured" || idle.Measure == nil || idle.Measure.State != domain.Observed ||
+		idle.Measure.DownloadBPS != 25000 || idle.Measure.Bytes != 25000 || idle.Measure.Millis != 1000 || idle.Measure.Source != domain.MeasureSource ||
+		idle.Preview == nil || idle.Preview.Confirm != "keep" || s.code != "applied" {
 		t.Fatal("measure", string(measure))
 	}
+	assertNoSecret(t, string(measure))
 	p.draft = nil
+	fake.result = domain.CenterResult{Code: "ok", DelayMS: &delay}
 	selected, _ := s.request([]byte(`{"Action":"observe_select","ObserveGroup":"ENTRY","ObserveNode":"home:0","Revision":0}`))
-	if s.code != "applied" || len(fake.acts) != 1 || fake.acts[0].Kind != "select" || fake.acts[0].Node != "home:0" {
+	if s.code != "applied" || len(fake.acts) != 2 || fake.acts[1].Kind != "select" || fake.acts[1].Node != "home:0" {
 		t.Fatalf("act %#v code %s", fake.acts, s.code)
 	}
 	var view panelView
@@ -114,6 +120,35 @@ func TestPanelObserve(t *testing.T) {
 	info, err := os.Stat(filepath.Join(home, "events"))
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Fatal("event mode", info.Mode())
+	}
+}
+
+func TestPanelObserveMeasureFailure(t *testing.T) {
+	home := t.TempDir()
+	run := t.TempDir()
+	if os.Chmod(home, 0700) != nil || os.Chmod(run, 0700) != nil {
+		t.Fatal("private dirs")
+	}
+	for _, tc := range []struct{ result, code, reason string }{
+		{"canceled", "unavailable", "canceled"},
+		{"timeout", "timeout", "timeout"},
+		{"invalid", "invalid", "invalid"},
+	} {
+		fake := &fakeCenter{status: domain.CenterStatus{State: domain.Observed, Version: "v1.19.35"}}
+		failure := domain.MeasureFailure(tc.result)
+		fake.result = domain.CenterResult{Code: tc.result, Reason: tc.result, Measure: &failure}
+		p := &panel{ctx: context.Background(), files: center.Files{Home: home, Run: run}, centerTest: fake,
+			engine: func(r standalone.Request) (standalone.Reply, error) {
+				return standalone.Reply{Status: "ok", Running: true, Revision: 0, PID: 77}, nil
+			}}
+		s := service{p: p, code: "idle"}
+		raw, _ := s.request([]byte(`{"Action":"observe_measure","Revision":0}`))
+		assertNoSecret(t, string(raw))
+		var view panelView
+		if json.Unmarshal(raw, &view) != nil || view.Code != tc.code || view.Measure == nil || view.Measure.State == domain.Observed ||
+			view.Measure.Reason != tc.reason || view.Measure.DownloadBPS != 0 || view.Measure.Bytes != 0 || view.Measure.Millis != 0 || view.Measure.Source != "" {
+			t.Fatalf("%s: %s", tc.result, raw)
+		}
 	}
 }
 

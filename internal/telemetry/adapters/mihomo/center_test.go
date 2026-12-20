@@ -239,6 +239,11 @@ func TestCenterActions(t *testing.T) {
 		mu.Lock()
 		hits = append(hits, r.Method+" "+r.RequestURI)
 		mu.Unlock()
+		if r.URL.Path == "/traffic" && r.Header.Get("Authorization") != "" {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"up":100,"down":26000,"upTotal":500,"downTotal":1000}`+"\n"+`{"up":100,"down":25000,"upTotal":600,"downTotal":26000}`+"\n")
+			return
+		}
 		if r.URL.Path == "/proxies/jp-private/delay" {
 			if r.URL.Query().Get("url") != centerProbe || r.URL.Query().Get("timeout") != "1500" {
 				t.Errorf("probe %s", r.URL.RawQuery)
@@ -264,19 +269,40 @@ func TestCenterActions(t *testing.T) {
 		}
 		centerFixture(w, r)
 	})
-	if res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "measure"}); res.Code != "unavailable" || res.Reason != "not_measured" {
-		t.Fatal(res)
+	saved := memo(client)
+	var tick int64
+	base := time.Unix(1_700_000_000, 0)
+	saved.now = func() time.Time {
+		tick++
+		return base.Add(time.Duration(tick) * time.Second)
+	}
+	measured := client.CenterAct(t.Context(), domain.CenterOp{Kind: "measure"})
+	assertPrivate(t, "measure", measured)
+	if measured.Code != "ok" || measured.Measure == nil {
+		t.Fatal(measured)
+	}
+	m := measured.Measure
+	if m.State != domain.Observed || m.DownloadBPS != 25000 || m.Bytes != 25000 || m.Millis != 1000 || m.Source != "controller" || m.AtMS != base.Add(4*time.Second).UnixMilli() || m.DelayMS == nil || *m.DelayMS != 120 {
+		t.Fatalf("measure %#v", m)
 	}
 	mu.Lock()
-	if len(hits) != 0 {
-		t.Fatal("measure dialed", hits)
+	if len(hits) == 0 {
+		t.Fatal("measure read nothing")
 	}
+	for _, hit := range hits {
+		switch hit {
+		case "GET /version", "GET /configs", "GET /providers/proxies", "GET /group", "GET /traffic", "GET /connections":
+		default:
+			t.Fatalf("measure touched %q", hit)
+		}
+	}
+	before := len(hits)
 	mu.Unlock()
 	if res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "delay", Node: centerSentinel}); res.Code != "rejected" {
 		t.Fatal(res)
 	}
 	mu.Lock()
-	if len(hits) != 0 {
+	if len(hits) != before {
 		t.Fatal("invalid label dialed", hits)
 	}
 	mu.Unlock()
@@ -318,6 +344,83 @@ func TestCenterActions(t *testing.T) {
 	if strings.Contains(joined, "PUT /proxies/"+centerSentinel) {
 		t.Fatal("unlisted target was sent")
 	}
+}
+
+func TestCenterMeasureFailures(t *testing.T) {
+	streamAt := func(body string) func(http.ResponseWriter, *http.Request) {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/traffic" && r.Header.Get("Authorization") != "" {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, body)
+				return
+			}
+			centerFixture(w, r)
+		}
+	}
+	step := func(client *Client) time.Time {
+		saved := memo(client)
+		var tick int64
+		base := time.Unix(1_700_000_000, 0)
+		saved.now = func() time.Time {
+			tick++
+			return base.Add(time.Duration(tick) * time.Second)
+		}
+		return base
+	}
+	first := `{"up":1,"down":2,"upTotal":3,"downTotal":4}` + "\n"
+	up := `{"up":1,"down":2,"upTotal":4,"downTotal":9}` + "\n"
+	cases := []struct {
+		name, body, code, reason string
+		state                    domain.State
+	}{
+		{"closed after one line", first, "unavailable", "unavailable", domain.Unavailable},
+		{"malformed second line", first + "not json\n", "invalid", "invalid", domain.Unknown},
+		{"decreasing total", up + first, "invalid", "invalid", domain.Unknown},
+		{"missing totals", `{"up":1,"down":2}` + "\n" + `{"up":1,"down":2}` + "\n", "invalid", "invalid", domain.Unknown},
+		{"oversize line", strings.Repeat("x", 2048) + "\n", "too_large", "too_large", domain.Unknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := local(t, streamAt(tc.body))
+			step(client)
+			res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "measure"})
+			assertPrivate(t, tc.name, res)
+			m := res.Measure
+			if res.Code != tc.code || m == nil || m.State != tc.state || m.Reason != tc.reason || m.DownloadBPS != 0 || m.Bytes != 0 || m.Millis != 0 || m.Source != "" || m.AtMS != 0 || m.DelayMS != nil {
+				t.Fatalf("%s: %#v", tc.name, res)
+			}
+		})
+	}
+	t.Run("canceled", func(t *testing.T) {
+		var once sync.Once
+		started := make(chan struct{})
+		release := make(chan struct{})
+		client := local(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/traffic" && r.Header.Get("Authorization") != "" {
+				w.Header().Set("Content-Type", "application/json")
+				once.Do(func() { close(started) })
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+				return
+			}
+			centerFixture(w, r)
+		})
+		step(client)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan domain.CenterResult, 1)
+		go func() { done <- client.CenterAct(ctx, domain.CenterOp{Kind: "measure"}) }()
+		<-started
+		cancel()
+		res := <-done
+		close(release)
+		assertPrivate(t, "canceled", res)
+		m := res.Measure
+		if res.Code != "canceled" || m == nil || m.State != domain.Unavailable || m.Reason != "canceled" || m.DownloadBPS != 0 || m.Bytes != 0 || m.Millis != 0 || m.Source != "" || m.AtMS != 0 {
+			t.Fatalf("canceled: %#v", res)
+		}
+	})
 }
 
 func TestCenterDelayTimeout(t *testing.T) {

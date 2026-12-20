@@ -1181,3 +1181,59 @@ test("observe card hidden when engine is stopped", async () => {
   const {el} = await session([view]);
   assert.equal(el("observeCard").hidden,true);
 });
+
+test("measure result shows rate with unit, source, time and window", async () => {
+  const view = {...observeState(), Code:"measured", Measure:{State:"observed",DownloadBPS:"25000",Bytes:"25000",Millis:1000,DelayMS:35,Source:"controller",AtMS:1700000000000}};
+  const {el,calls} = await session([observeState(), view]);
+  const button = el("observeActions").children.find(x => x.textContent === "带宽测速");
+  assert.ok(button);
+  await button.onclick();
+  assert.equal(calls.at(-1).Action,"observe_measure");
+  const rows = el("observeFacts").children;
+  const rate = rows.find(r => r.textContent.startsWith("带宽测速"));
+  assert.ok(rate);
+  assert.equal(rate.textContent,"带宽测速24.4 KiB/s");
+  const win = rows.find(r => r.textContent.startsWith("测速窗口"));
+  assert.ok(win);
+  assert.match(win.textContent,/1000 ms · 25000 B · 控制器流量计数 · \d\d:\d\d:\d\d/);
+  const delay = rows.find(r => r.textContent.startsWith("测速时延迟"));
+  assert.equal(delay.textContent,"测速时延迟35 ms");
+  assert.match(el("note").textContent,/带宽测速完成/);
+  assert.equal(flat(el("observeFacts")).includes("://"),false);
+});
+
+test("measure failure and cancel stay unknown and never fabricate a rate", async () => {
+  for (const [reason,label] of [["canceled","已取消"],["timeout","超时"],["unavailable","暂不可用"],["denied","被拒绝"]]) {
+    const code = reason === "timeout" ? "timeout" : "unavailable";
+    const view = {...observeState(), Code:code, Measure:{State:["canceled","timeout","unavailable"].includes(reason)?"unavailable":"unknown",Reason:reason}};
+    const {el,calls} = await session([observeState(), view]);
+    await el("observeActions").children.find(x => x.textContent === "带宽测速").onclick();
+    assert.equal(calls.at(-1).Action,"observe_measure");
+    const row = el("observeFacts").children.find(r => r.textContent.startsWith("带宽测速"));
+    assert.ok(row,reason);
+    assert.equal(row.textContent,"带宽测速未知（"+label+"）",reason);
+    assert.equal(/\/s/.test(row.textContent),false,reason);
+    assert.equal(el("observeFacts").children.some(r => r.textContent.startsWith("测速窗口")),false,reason);
+    assert.equal(el("observeFacts").children.some(r => r.textContent.startsWith("测速时延迟")),false,reason);
+    assert.ok(el("note").textContent.length > 0, reason);
+  }
+});
+
+test("incomplete measure windows are unknown and never padded", async () => {
+  const view = {...observeState(), Code:"measured", Measure:{State:"observed",DownloadBPS:"25000",Bytes:"25000",Millis:0,Source:"controller",AtMS:0}};
+  const {el} = await session([observeState(), view]);
+  await el("observeActions").children.find(x => x.textContent === "带宽测速").onclick();
+  const rows = el("observeFacts").children;
+  const win = rows.find(r => r.textContent.startsWith("测速窗口"));
+  assert.ok(win);
+  assert.match(win.textContent,/未知时长 · 25000 B · 控制器流量计数 · 未知时间/);
+});
+
+test("measure event is labelled and unknown event codes stay hidden", async () => {
+  const view = observeState();
+  view.Events = [{At:1,Code:"measure"},{At:2,Code:"https://secret.invalid/private"}];
+  const {el} = await session([view]);
+  const events = flat(el("observeEvents"));
+  assert.match(events,/测速/);
+  assert.equal(events.includes("secret.invalid"),false);
+});

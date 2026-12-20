@@ -57,18 +57,70 @@ func TestEventCodeFiltersRawText(t *testing.T) {
 	if code, ok := EventCode("observe_delay", "delay_ok"); !ok || code != "delay" {
 		t.Fatal(code, ok)
 	}
-	if code, ok := EventCode("observe_measure", "unavailable"); ok || code != "" {
-		t.Fatal("measure recorded", code, ok)
+	if code, ok := EventCode("observe_measure", "measured"); !ok || code != "measure" {
+		t.Fatal(code, ok)
+	}
+	if code, ok := EventCode("observe_measure", "timeout"); !ok || code != "fail" {
+		t.Fatal("measure timeout event", code, ok)
+	}
+	if code, ok := EventCode("observe_measure", "canceled"); ok || code != "" {
+		t.Fatal("measure cancel recorded", code, ok)
 	}
 	for _, raw := range []string{"https://secret.invalid/path", "node-private", "dial tcp", ""} {
 		if code, ok := EventCode("apply", raw); ok || code != "" {
 			t.Fatalf("stored %q as %s", raw, code)
 		}
 	}
-	if !KnownEvent("fail") || KnownEvent("https://secret.invalid") {
+	if !KnownEvent("fail") || !KnownEvent("measure") || KnownEvent("https://secret.invalid") {
 		t.Fatal("event vocabulary")
 	}
 	if NotMeasured().State != Unavailable || NotMeasured().Reason != "not_measured" || NotMeasured().Value != nil {
 		t.Fatal("measurement must stay unavailable")
+	}
+}
+
+func TestMeasuredBounds(t *testing.T) {
+	delay := 42
+	got := Measured(25000, 1000, &delay, MeasureSource, 1700000000000)
+	if got.State != Observed || got.DownloadBPS != 25000 || got.Bytes != 25000 || got.Millis != 1000 || got.DelayMS == nil || *got.DelayMS != 42 || got.Source != "controller" || got.AtMS != 1700000000000 {
+		t.Fatalf("measured %#v", got)
+	}
+	zero := Measured(0, 1000, nil, MeasureSource, 1)
+	if zero.State != Observed || zero.DownloadBPS != 0 || zero.DelayMS != nil {
+		t.Fatalf("zero traffic is an observation %#v", zero)
+	}
+	badDelay := 60001
+	clipped := Measured(10, 5, &badDelay, MeasureSource, 1)
+	if clipped.State != Observed || clipped.DelayMS != nil {
+		t.Fatalf("out of range delay must be dropped %#v", clipped)
+	}
+	for _, bad := range []Measure{
+		Measured(1, 0, nil, MeasureSource, 1),
+		Measured(1, -1, nil, MeasureSource, 1),
+		Measured(1, 60001, nil, MeasureSource, 1),
+		Measured(1, 1000, nil, "https://secret.invalid", 1),
+		Measured(1, 1000, nil, "", 1),
+		Measured(1, 1000, nil, MeasureSource, 0),
+		Measured(uint64(1)<<33+1, 1000, nil, MeasureSource, 1),
+	} {
+		if bad.State != Unknown || bad.Reason != "invalid" || bad.DownloadBPS != 0 || bad.Bytes != 0 || bad.Millis != 0 {
+			t.Fatalf("accepted invalid sample %#v", bad)
+		}
+	}
+	for _, tc := range []struct {
+		reason string
+		state  State
+	}{
+		{"canceled", Unavailable},
+		{"timeout", Unavailable},
+		{"unavailable", Unavailable},
+		{"busy", Unavailable},
+		{"denied", Unknown},
+		{"invalid", Unknown},
+	} {
+		f := MeasureFailure(tc.reason)
+		if f.State != tc.state || f.Reason != tc.reason || f.DownloadBPS != 0 || f.Bytes != 0 || f.Millis != 0 || f.DelayMS != nil || f.Source != "" || f.AtMS != 0 {
+			t.Fatalf("failure %#v", f)
+		}
 	}
 }

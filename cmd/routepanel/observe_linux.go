@@ -97,12 +97,8 @@ func (p *panel) observeAct(c panelCommand) panelView {
 		p.remember(c.Action, "rejected")
 		return p.view("rejected")
 	}
-	if op.Kind == "measure" {
-		_ = domain.NotMeasured()
-		return p.view("unavailable")
-	}
 	_ = p.view("idle")
-	if p.draft != nil || p.router != nil {
+	if op.Kind != "measure" && (p.draft != nil || p.router != nil) {
 		p.remember(c.Action, "conflict")
 		return p.view("conflict")
 	}
@@ -120,13 +116,18 @@ func (p *panel) observeAct(c panelCommand) panelView {
 	if parent == nil {
 		parent = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(parent, 2500*time.Millisecond)
+	timeout := 2500 * time.Millisecond
+	if op.Kind == "measure" {
+		timeout = 3000 * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	res := api.CenterAct(ctx, op)
 	cancel()
 	code := observeCode(op.Kind, res.Code)
 	p.remember(c.Action, code)
 	v := p.view(code)
 	v.DelayMS = res.DelayMS
+	v.Measure = res.Measure
 	return v
 }
 
@@ -149,7 +150,7 @@ func observeKind(action string) string {
 
 func observeCode(kind, result string) string {
 	if result != "ok" {
-		if result == "" {
+		if result == "" || result == "canceled" {
 			return "unavailable"
 		}
 		return result
@@ -163,6 +164,8 @@ func observeCode(kind, result string) string {
 		return "selected"
 	case "auto":
 		return "auto_ok"
+	case "measure":
+		return "measured"
 	default:
 		return "unavailable"
 	}

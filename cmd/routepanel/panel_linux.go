@@ -65,6 +65,7 @@ type panelView struct {
 	Observe               *domain.CenterStatus `json:",omitempty"`
 	Events                []domain.CenterEvent `json:",omitempty"`
 	DelayMS               *int                 `json:",omitempty"`
+	Measure               *domain.Measure      `json:",omitempty"`
 }
 
 type pendingFeed struct {
