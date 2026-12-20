@@ -2,8 +2,9 @@
 # 真实流量接管隔离验证（不碰真实路由器/现网）
 #
 # 目的：回答「routernet 的规则能否真的接管路由器流量」，而不是用 mock 自证。
-# 做法：在特权 Linux 容器里用 routernet 源码（net.go 的 actions/natRules/mangleRules）
-#       下发的确切 iptables/ipset/ip 规则，建 veth + netns 模拟 LAN 客户端，
+# 做法：在特权 Linux 容器里执行由 routernet 源码 actions() 实测生成的
+#       iptables/ipset/ip 规则（TestTakeoverActionsParity 做 golden 断言），
+#       建 veth + netns 模拟 LAN 客户端，
 #       用真实内核 netfilter 验证四条链：
 #         1) TCP 外部目标 -> REDIRECT -> 假转发端（接管生效、双向通信）
 #         2) bypass 网段目标 -> RETURN -> 不被劫持（绕过生效）
@@ -24,8 +25,22 @@ WORK="$(mktemp -d)"
 trap 'docker rm -f "$CN" >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
 
 echo "=== 真实接管隔离验证 ==="
-echo "规则来源: internal/control/adapters/routernet/net.go (actions/natRules/mangleRules)"
 echo "工作目录: $WORK"
+
+# 从真实适配器 actions() 生成待下发规则，而非手工抄写 net.go。
+# golden 断言在 takeover_actions_test.go（先红后绿），规则文件作为数据校验后执行。
+if ! command -v go >/dev/null 2>&1; then
+  echo "NEED_GO: 生成规则需要 Go 工具链（CI job 由 setup-go 提供）" >&2
+  exit 1
+fi
+(cd "$ROOT" && GOWORK=off GOTOOLCHAIN=local RP_RULE_DUMP="$WORK/actions.txt" \
+  go test -count=1 -run '^TestTakeoverActionsParity$' ./internal/control/adapters/routernet) > "$WORK/parity.log" 2>&1 || {
+  cat "$WORK/parity.log" >&2
+  echo "RULE_PARITY=FAIL（适配器规则与隔离验证 golden 不一致）" >&2
+  exit 1
+}
+[ -s "$WORK/actions.txt" ] || { echo "RULE_DUMP=EMPTY" >&2; exit 1; }
+echo "规则来源: routernet.actions() 实测生成 $(wc -l < "$WORK/actions.txt" | tr -d ' ') 条（golden 断言 PASS）"
 
 # 准备容器（特权 + host 网络仅为获得 netfilter 能力）。
 # 注意：--network host 下规则落在 runner 的 host netns，不是容器独立 netns；
@@ -34,7 +49,7 @@ docker rm -f "$CN" >/dev/null 2>&1 || true
 docker run -d --name "$CN" --privileged --network host "$IMAGE" sleep infinity >/dev/null
 docker exec "$CN" sh -c 'apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq iptables ipset iproute2 python3 >/dev/null 2>&1'
 
-# 生成容器内实验脚本（规则逐字照抄 routernet 源码；参数集中在此处便于核对）
+# 生成容器内实验脚本（规则由 routernet.actions() 生成的 actions.txt 下发）
 cat > "$WORK/lab.sh" <<'LAB'
 #!/bin/bash
 set -u
@@ -49,6 +64,7 @@ cleanup() {
   iptables -t mangle -F $CHM 2>/dev/null; iptables -t mangle -X $CHM 2>/dev/null
   ip rule del fwmark 0x1/0x1 lookup 159 pref 15900 2>/dev/null
   ip route del local 0.0.0.0/0 dev lo table 159 2>/dev/null
+  ip route del blackhole $EXT_IP/32 2>/dev/null; ip route del blackhole $BYPASS_IP/32 2>/dev/null
   ipset destroy $BYPASS_SET 2>/dev/null
   ip netns del rpclient 2>/dev/null; ip link del veth-r 2>/dev/null
   pkill -f takeover_forwarder 2>/dev/null; pkill -f takeover_dns 2>/dev/null; pkill -f takeover_tproxy 2>/dev/null
@@ -65,25 +81,24 @@ ip netns exec rpclient ip addr add $CLIENTIP/16 dev veth-c
 ip netns exec rpclient ip link set veth-c up
 ip netns exec rpclient ip route add default via $LANIP
 
-echo "-- 下发 routepanel 规则（逐字对应源码）"
-ipset create $BYPASS_SET hash:net family inet comment
-# 与 net.go bypassCIDRs(lan) 一致：bypassNets 显式排除 198.18.0.0/15，再追加本实验 LAN /16。
-for c in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.168.0.0/16 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4 255.255.255.255/32 198.18.0.0/16; do
-  ipset add $BYPASS_SET $c comment routepanel
-done
-iptables -t nat -N $CHN
-iptables -w -t nat -A $CHN -p udp --dport 53 -m comment --comment routepanel -j DNAT --to-destination $LANIP:$DNS
-iptables -w -t nat -A $CHN -p tcp --dport 53 -m comment --comment routepanel -j DNAT --to-destination $LANIP:$DNS
-iptables -w -t nat -A $CHN -p tcp -m set --match-set $BYPASS_SET dst -m comment --comment routepanel -j RETURN
-iptables -w -t nat -A $CHN -p tcp -m comment --comment routepanel -j REDIRECT --to-ports $REDIR
-iptables -t mangle -N $CHM
-iptables -w -t mangle -A $CHM -m set --match-set $BYPASS_SET dst -m comment --comment routepanel -j RETURN
-iptables -w -t mangle -A $CHM -p udp --dport 53 -m comment --comment routepanel -j RETURN
-iptables -w -t mangle -A $CHM -p udp -m comment --comment routepanel -j TPROXY --on-port $TPROXY --tproxy-mark 0x1/0x1
-ip route add local 0.0.0.0/0 dev lo table 159
-ip rule add fwmark 0x1/0x1 lookup 159 pref 15900
-iptables -w -t nat -A PREROUTING -i $IFACE -m comment --comment routepanel -j $CHN
-iptables -w -t mangle -A PREROUTING -i $IFACE -m comment --comment routepanel -j $CHM
+# 规则缺失时也不得把测试目标外发到真实网络（host netns 上加黑洞路由兜底）
+ip route add blackhole $EXT_IP/32 2>/dev/null || true
+ip route add blackhole $BYPASS_IP/32 2>/dev/null || true
+echo "-- 下发 routepanel 规则（由 routernet.actions() 生成，golden 断言已过）"
+RULES=/tmp/routepanel_actions.txt
+[ -s "$RULES" ] || { echo "RULES_MISSING"; exit 1; }
+N=0
+while IFS= read -r line; do
+  case "$line" in ''|'#'*) continue;; esac
+  # 规则文件按数据处理：字符白名单 + 逐 argv 执行，不做 eval
+  echo "$line" | grep -qE '^[a-zA-Z0-9_./:=,+-]+( [a-zA-Z0-9_./:=,+-]+)*$' || {
+    echo "UNSAFE_RULE: $line"; exit 1; }
+  set -- $line
+  "$@" || { echo "RULE_FAILED: $line"; exit 1; }
+  N=$((N+1))
+done < "$RULES"
+echo "RULES_APPLIED=$N"
+[ "$N" -eq 29 ] || { echo "RULE_COUNT_UNEXPECTED=$N"; exit 1; }
 
 cat > /tmp/takeover_forwarder.py <<'PY'
 import socket, threading, time
@@ -178,7 +193,14 @@ PY
 python3 /tmp/takeover_forwarder.py & FPID=$!
 python3 /tmp/takeover_dns.py & DPID=$!
 python3 /tmp/takeover_tproxy.py & TPID=$!
-sleep 1
+# 等待转发端就绪，避免 sleep 竞态造成假失败
+READY=0
+for i in $(seq 1 40); do
+  grep -q ALL_READY /tmp/takeover_forwarder.log 2>/dev/null && { READY=1; break; }
+  sleep 0.1
+done
+[ "$READY" = 1 ] || { echo "FORWARDER_NOT_READY"; exit 1; }
+echo "FORWARDER_READY=1"
 
 FAIL=0
 echo "-- 测试1 TCP 接管: $EXT_IP:8080 应被 REDIRECT 到转发端"
@@ -203,6 +225,7 @@ echo "-- 测试4 UDP 非53 透明代理: $EXT_IP:9999 应 TPROXY 到 23458 并�
 R4=$(ip netns exec rpclient python3 /tmp/takeover_tproxy_client.py "$EXT_IP" 9999)
 echo "   $R4"
 echo "$R4" | grep -q "RP-TPROXY-UDP-OK" || FAIL=1
+echo "$R4" | grep -q "FROM: ('8.8.8.8', 9999)" || { echo "   TPROXY 回包源地址不是原始目标"; FAIL=1; }
 echo "   forwarder: $(grep -E 'ORIG:|REPLIED_FROM:' /tmp/takeover_tproxy.log | tr '\n' ' ')"
 grep -q "ORIG:('8.8.8.8', 9999)" /tmp/takeover_tproxy.log || FAIL=1
 
@@ -215,12 +238,22 @@ iptables -t mangle -C $CHM -p udp -m comment --comment routepanel -j TPROXY --on
   echo "TPROXY_RULE=MISSING（内核未安装 TPROXY 规则，判定失败）"
   FAIL=1
 }
+# 断言真实内核计数器命中，而不是只打印计数器
+TPROXY_LINE=$(iptables -t mangle -L $CHM -n -v | grep TPROXY || true)
+set -- $TPROXY_LINE; TPROXY_PKTS=${1:-0}
+echo "TPROXY_COUNTER_PKTS=$TPROXY_PKTS"
+[ "$TPROXY_PKTS" -gt 0 ] || { echo "TPROXY_COUNTER=ZERO（规则未真实命中）"; FAIL=1; }
+REDIRECT_LINE=$(iptables -t nat -L $CHN -n -v | grep REDIRECT || true)
+set -- $REDIRECT_LINE; REDIRECT_PKTS=${1:-0}
+echo "REDIRECT_COUNTER_PKTS=$REDIRECT_PKTS"
+[ "$REDIRECT_PKTS" -gt 0 ] || { echo "REDIRECT_COUNTER=ZERO（规则未真实命中）"; FAIL=1; }
 
 kill $FPID $DPID $TPID 2>/dev/null || true
 if [ "$FAIL" = 0 ]; then echo "TAKEOVER_RESULT=PASS"; else echo "TAKEOVER_RESULT=FAIL"; fi
 exit $FAIL
 LAB
 docker cp "$WORK/lab.sh" "$CN:/tmp/lab.sh"
+docker cp "$WORK/actions.txt" "$CN:/tmp/routepanel_actions.txt"
 
 # 捕获容器退出码（set -eu 下不能直接让 docker exec 失败提前退出，否则拿不到结果摘要）
 set +e
@@ -238,7 +271,7 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "## 真实流量接管隔离验证"
     echo ""
     echo "- 判定：**$RESULT** (exit=$RC)"
-    echo "- 规则来源：routernet/net.go 的 actions/natRules/mangleRules"
+    echo "- 规则来源：routernet.actions() 实测生成 29 条（TestTakeoverActionsParity golden 断言通过）"
     echo "- 四条链：TCP REDIRECT / bypass RETURN / UDP53 DNAT / UDP 非53 TPROXY（原始目标回包）"
     echo "- 边界：隔离内核实证，非华硕 A05 实机交付门槛"
   } >> "$GITHUB_STEP_SUMMARY"
