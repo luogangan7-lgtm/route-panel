@@ -53,13 +53,18 @@
     pollController(run);
   }
 
+  function loginPage(text) {
+    return /<(html|body|title|h1)>\s*(?:log ?in|登录)\s*<\/\1>/i.test(text);
+  }
+
   // The firmware can return an HTML login form with HTTP 200. Require this
   // build's protected page, not a public catalogue response, before signing.
+  // Only an explicit login page is "login"; other HTML is not treated as passed.
   async function signedIn(signal) {
     const r = await fetch("/Module_routepanel.asp", {
       credentials: "same-origin", redirect: "error", cache:"no-store", signal, headers:{Range:"bytes=0-511"}
     });
-    if (!r.ok || !r.body) return false;
+    if (!r.ok || !r.body) return "unconfirmed";
     const tag = document.querySelector('meta[http-equiv="Content-Security-Policy"]').content;
     const reader = r.body.getReader(), decoder = new TextDecoder();
     let start = "", left = 512;
@@ -69,10 +74,10 @@
         if (done) break;
         start += decoder.decode(value.subarray(0,left),{stream:true});
         left -= value.length;
-        if (start.includes(tag)) return true;
+        if (start.includes(tag)) return "ok";
       }
-      return false;
     } finally { await reader.cancel(); }
+    return loginPage(start) ? "login" : "unconfirmed";
   }
 
   async function rpc(signal, grant) {
@@ -91,7 +96,7 @@
     if (r.status===401 || r.status===403) return "denied";
     check(r.ok && r.body);
     const text = await boundedText(r,48*1024);
-    if (text.trimStart().startsWith("<")) return "login";
+    if (text.trimStart().startsWith("<")) return loginPage(text) ? "login" : "unconfirmed";
     const data = JSON.parse(text);
     check(!data.error && (data.id == null || String(data.id)===String(id)));
     check(typeof data.result==="string" && data.result.startsWith("rp1."));
@@ -153,16 +158,17 @@
 
   async function reply(signal) {
     if (tailnet) return privateRead(signal);
-    if (!await signedIn(signal)) return "login";
+    const pageState = await signedIn(signal);
+    if (pageState !== "ok") return pageState;
     const prepared = await rpc(signal,null);
-    if (["viewer","denied","login","locked"].includes(prepared)) return prepared;
+    if (["viewer","denied","login","locked","unconfirmed"].includes(prepared)) return prepared;
     check(prepared==="ready");
     const r = await fetch("/user/routepanel-check.asp", {
       credentials: "same-origin", redirect: "error", cache:"no-store", signal
     });
     check(r.ok && r.body);
     const page = await boundedText(r,512);
-    if (page.trimStart().startsWith("<") && /<(html|body|title|h1)>\s*(?:log ?in|登录)\s*<\/\1>/i.test(page)) return "login";
+    if (page.trimStart().startsWith("<") && loginPage(page)) return "login";
     check(/^rp2\.\d{10}\.[0-9a-f]{32}\n(?:rp2\.\d{10}\.[0-9a-f]{32}\n)?$/.test(page));
     return rpc(signal,page.slice(0,47));
   }
@@ -177,6 +183,7 @@
       if (id!==run || document.hidden) return;
       if (message==="locked") return lock("读取已锁定","当前版本未开放内核读数。无需重新登录或更换查看凭证。");
       if (message==="login") return lock("需登录","请在华硕后台重新登录，再打开 RoutePanel。");
+      if (message==="unconfirmed") return lock("授权未确认","已停止读取。请检查后台连接后重新选择查看凭证。");
       if (message==="viewer") return lock("查看凭证未通过",tailnet ? "请核对并重新选择本机的查看凭证。" : "请核对所选凭证及路由器与浏览器的时间。");
       if (message==="denied") return lock("读取被拒绝",tailnet ? "请确认当前私网账号和内核授权。已停止读取。" : "请检查后台会话和内核读取授权。不会自动重试。");
       const endRead = tailnet ? lock : stop;
