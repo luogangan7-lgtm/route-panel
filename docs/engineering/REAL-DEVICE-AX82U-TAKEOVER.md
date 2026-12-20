@@ -1,0 +1,98 @@
+# 真机实测：RT-AX82U V2 路由模式流量接管（脱敏）
+
+日期：2026-12-20　代码基准：main `1de5f93`（树 `7e32cba2`，含 PR #186 两处修复）；观测修复验证基准：main `8b3e978`（PR #187 合入后）
+设备：ASUS RT-AX82U V2，固件 `3004.388.10_2`，软件中心 `1.9.67`，内核 `4.19.183`（ARMv7）
+安装包：由 `1de5f93` 树构建的 `routepanel.tar.gz`（SHA-256 `f46b7b1693ff72c84a8e1f84b27d37a0c15941a2dac64ade9a8695b7cfbfd4d8`，2650570 B）；观测修复复测用 `8b3e978` 构建包（`8a7e9f179a60067110c15466358b4289976a5d2e157f1ee3c90b637ad947769e`，2651483 B）
+说明：本文只记录实测结果与脱敏读数；不包含设备地址、账号口令、订阅链接、节点名或完整出口地址。测试用诊断包仅存于本机临时目录，未入库。
+
+## 一句话结论
+
+在真实华硕固件上， RoutePanel 路由模式**实际接管了 LAN 终端流量并还原了旁路与停止清理**：LAN 客户端 TCP 经 `routepanel_nat` REDIRECT 到本机 23457 并由所选节点出网；UDP 53 经 DNAT 到 192.168.50.1:23453 得到有效 DNS 应答；UDP 非 53 经 `routepanel_mangle` TPROXY 到 23458 并按原始目标回包收到真实应答；bypass 目标未被劫持；停止服务后规则全部清除、LAN 恢复直连；再次启动服务后重新接管。期间发现并修复 3 个真实环境缺陷（通配监听就绪、旧固件 iptables 无 `-w`、运行观测配置路径）。
+
+## 测试拓扑与方法
+
+- 固件内 `veth`/`macvlan`/`ipvlan`/`netns` 不可用（`modprobe veth` 不存在、`ip netns add` ENOENT）；存在 `/dev/net/tun` 与 `tun` 模块。
+- 因此用独立 ARMv7 探针程序在路由器上创建 TAP 设备（`rptap0`，`IFF_TAP|IFF_NO_PI`），`ip link set rptap0 master br0 up` 接入 LAN 桥，在用户态构造 ARP/TCP/UDP 帧，以虚构 LAN 客户端（IP `192.168.50.250`、固定测试 MAC、源端口固定）向路由器 LAN 侧发包并回收应答；测试结束删除 TAP，无残留。
+- 对照组：路由器本机直连公网探测得到运营商出口（脱敏 `222.244.232.x`，sha256 前 16 位 `728d6a78b1d3cffe`）；经本机 28741 代理端口探测得到节点出口（脱敏 `35.212.143.x`，`d64ec95317e2aad0`）；两者不同，可据此判定 LAN 流量是否经过代理。
+- 路由模式配置（版本 2，订阅与节点信息省略）：`allow-lan: true`、`bind-address: "*"`、DNS 启用、`redir 23457`、`tproxy 23458`、mixed `28741`、controller `127.0.0.1:28742`、DNS 监听 `192.168.50.1:23453`、不自动开机。
+- NVRAM 前置：原值 `fc_disable=0`、`bwdpi_enable=`（空）、`ctf_disable=`（空）、`wrs_protect_enable=0`、`qos_enable=0`。为通过适配器冲突检查，测试期间改为 `fc_disable=1`、`bwdpi_enable=0` 并 `nvram commit`。还原命令见文末。
+
+## 真实流量证据（全部来自设备安装日志与 iptables 计数器）
+
+### 1. TCP：nat REDIRECT 接管并走节点出口
+
+- LAN TAP 客户端对 `icanhazip.com:80` 完成 TCP 三次握手与 HTTP GET，收到出口 IP 脱敏 `35.212.143.x`，哈希 `d64ec95317e2aad0`，与经 28741 代理探测的节点出口一致，不同于运营商直连出口。
+- 同次运行 `routepanel_nat` 规则计数：`REDIRECT tcp ... redir ports 23457` 从 `0 0` 增至 `1 40`（SYN 包命中）；停止后同客户端直连出口变回 `222.244.232.x`（`728d6a78b1d3cffe`，见第 5 节）。
+
+### 2. DNS：nat DNAT UDP/53 接管
+
+- LAN TAP 客户端向 `192.168.50.1:53` 发送 `www.baidu.com` A 查询。
+- 应答 `DNS53_OK resp_len=116 id_match=true rcode=0 qd=1 an=4 hash=6cfa7b46c84b src=192.168.50.x`（源地址保持 192.168.50.1:53）。
+- `routepanel_nat`：`DNAT udp ... udp dpt:53 /* routepanel */ to:192.168.50.1:23453` 计数 `0 0` → `1 59`；`routepanel_mangle` 的 bypass RETURN 因目的为 LAN 地址命中 +1。
+
+### 3. UDP 非 53：mangle TPROXY 接管并透明回包
+
+- LAN TAP 客户端向 `162.159.200.123:123` 发送 48 字节 NTP 客户端请求（冷路径发送两次）。
+- 收到真实 NTP 应答：`UDP123_OK resp_len=48 src=162.159.200.x dst_port=53123 mode=4 hash=8da6b4ca9aa6 sent=2 frames=4`，源 IP/端口保持原始目标 `162.159.200.123:123`。
+- `routepanel_mangle`：`TPROXY udp ... TPROXY redirect 0.0.0.0:23458 mark 0x1/0x1` 计数 `0 0` → `2 152`（两次请求均进 TPROXY 链，单包 76 B）。
+
+### 4. bypass 负对照：TCP/UDP 均未被劫持
+
+- LAN TAP 客户端向 `10.200.0.1` 同时发送 UDP（端口 9999）与 TCP SYN（端口 8080）。
+- 结果：`BYPASS_DONE target=10.200.0.x udp_sent=true tcp_sent=true udp_resp=0 tcp_resp=0 frames=2`（无应答、未重定向）。
+- 计数器：`routepanel_nat` 的 bypass `RETURN tcp` `0 0` → `1 40`，同链 `REDIRECT` 保持 `1 40` 不增；`routepanel_mangle` 的 bypass `RETURN all` `64/16787` → `66/16868`（+2 包），同链 `TPROXY` 保持 `2 152` 不增。TCP 与 UDP 都走了 bypass 分支，没有进入 REDIRECT/TPROXY。
+
+### 5. 停止服务：清理与恢复直连（负对照）
+
+- 页面点击「停止服务」→ 页面显示「代理已停止。已确认配置仍保留，没有改成直连。」「内核已停止 / 未接管」，按钮变「启动服务」。
+- 安装诊断包核对设备：`iptables -t nat -L routepanel_nat` 与 `-t mangle -L routepanel_mangle` 均返回 `No chain/target/match by that name`；`ipset list -n` 无 `routepanel*`；`ip rule show` 无 fwmark 159 规则；`ip route show table 159` 为空；进程列表中无核心进程（仅 manager panel）。
+- 同客户端 LAN TAP HTTP 探测：`LAN_HTTP_OK exit_masked=222.244.232.x hash=728d6a78b1d3cffe frames=11` —— 回到运营商直连出口，证明停止后 LAN 不再被接管。
+
+### 6. 再次启动：规则重建与重新接管
+
+- 再次点击「启动服务」→ 页面显示「路由器模式运行中 / 内核运行中 / 已记录套用」，内核进程 PID `32609`。
+- `routepanel_nat`/`routepanel_mangle` 链、bypass ipset、fwmark 规则恢复；LAN TAP 探测再次得到节点出口 `35.212.143.x` 哈希 `d64ec95317e2aad0`（`LAN_HTTP_OK ... frames=7`）。
+- `rptap0` 探针设备运行后自动销毁（`Device "rptap0" does not exist.`）。
+
+## 真机暴露并修复的生产缺陷
+
+| 现象 | 根因 | 修复与回执 |
+| --- | --- | --- |
+| 首次确认切换路由模式后约 24 秒回退，提示「新配置未生效，已恢复上一个版本」 | `coreproc.ready` 只认 `127.0.0.1:28741`，但 `allow-lan + bind *` 下 mixed 监听 `[::]:28741`，10 秒就绪超时 | PR #186（`64b8e9e`）：`ownsMixed` 接受 127.0.0.1 / 0.0.0.0 / [::] 三种监听且要求 inode 属于子进程；先红测试 `TestWildcardMixedReadiness` 后绿 |
+| 就绪修复后切换报 `network_unavailable` | 旧固件 iptables v1.4.15 不支持 `-w`（`unknown option "-w"`），适配器所有带 `-w` 命令失败 | PR #186（`86a3e0e`）：首次探测 `iptables -w -t nat -S`，不支持则去掉 `-w` 执行；`TestWithoutWaitFlag` |
+| 运行观测始终「控制器暂不可读」 | coreproc 将 `config.yaml` 写在 `engine/<even\|odd>/core-<rand>/`，观测只读 `engine/<stage>/config.yaml` | PR #187：`centerConfigPath` 按 `/proc/<pid>/fd/4` 定位工作区并回退唯一 `core-*` 目录，保留私有文件校验；新增 `TestPanelControllerWorkspaceLayout`；合入 main `8b3e978` 后部署真机验证，观测恢复可读（见第 7 节） |
+
+## 7. 观测修复部署与真机回读（main `8b3e978`）
+
+- 卸载旧包：日志「RoutePanel 已卸载」，释放 2500KB，jffs 剩余 29408KB。
+- 离线安装 `8b3e978` 包（2.5M）：`RoutePanel 0.4.0 已安装`、占用 2492KB、jffs 剩余 26916KB；配对保留（页面显示「已配对」，配置版本 2 保留）。
+- 重新放置内核缓存（摘要 `d25c93042cbb908e84b48a02eb048fd134954d275b79fbe60d1da726614c8a68`，21064406 B）后启动服务：页面显示「路由器模式运行中 / 内核运行中 / 已记录套用」，内核进程 3366。
+- 运行观测由「控制器暂不可读」变为「只读快照 · 缺读数显示未知。」，实际读到：内核 `Mihomo v1.19.35`、模式 `rule`、实际出口 `sub:0`、策略组 `GLOBAL→DIRECT、pool→sub:0`、来源 `p0`/`sub` 就绪、最近延迟（节点名以 `sub:N` 脱敏，如 `sub:0 908 ms`）；下行/上行/活跃连接仍显示「未知」（页面明确不补造读数）。
+- 同版本再次核实 LAN 接管仍生效：`routepanel_nat`/`routepanel_mangle` 链存在，LAN TAP HTTP 探测出口 `35.212.143.x`/`d64ec95317e2aad0`（`frames=7`），`engine/even/core-1636424777` 存在。
+- 最后再次停止服务并还原 NVRAM（见文末），设备回到未接管状态（`fc_disable=0`、`bwdpi_enable=` 空、`ctf_disable=` 空、`wrs_protect_enable=0`、`qos_enable=0`；nat/mangle 链不存在、无 routepanel ipset）。
+
+## CI 回执
+
+- main `1de5f93`（合并 PR #186）run `50617649334` 三 job 全 SUCCESS：`TAKEOVER_RESULT=PASS`、`PRE_APPLY_NOT_TAKEOVER=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`KERNEL_TAKEOVER_RESULT=PASS`、`TAKEOVER_VERDICT=PASS`、`KERNEL_TPROXY_COUNTER_PKTS=1`、`KERNEL_REDIRECT_COUNTER_PKTS=1`、`ARMV7_CENTER_RESULT=PASS (16 tests)`、`ARMV7_BOTH_RESULT=PASS (35 tests)`。
+- PR #186 检查 run（verify / takeover / armv7 panel / GitGuardian）全 SUCCESS。
+- main `8b3e978`（合并 PR #187）run `50618777968` 三 job（verify / takeover / armv7 panel）全 SUCCESS；PR #187 检查全 SUCCESS。
+
+## 未做与 UNKNOWN（不把本次实测外推）
+
+- 未做重启路由器后的持久化/开机自启验证（当前配置为「不自动开机」）；未做断电/崩溃恢复演练。
+- 未做 IPv6 流量验证（配置固定 `ipv6: false`）。
+- 未做吞吐/CPU/RSS/长时间稳定性/主动带宽测速；未做 DNS 泄漏、WebRTC 检测；未做独立浏览器直达/视频播放对照。
+- 未验证多终端并发与不同操作系统真实终端；本次 LAN 客户端为 TAP 用户态构造帧。
+- 未恢复既有配对备份 `/jffs/routepanel-center.pre-pair-reset`（保留在设备上）；当前配对为本次重装后的浏览器。
+- 节点订阅信息、出口地址、设备管理与登录信息不在文档与仓库中出现。
+
+## 现场还原（设备侧，已执行）
+
+1. 页面点击「停止服务」，确认显示「内核已停止 / 未接管」。
+2. 已还原 NVRAM 原值并提交，设备回读：`fc_disable=[0]`、`bwdpi_enable=[]`、`ctf_disable=[]`、`wrs_protect_enable=[0]`、`qos_enable=[0]`；nat/mangle 链返回 `No chain/target/match by that name`、无 `routepanel` ipset：
+   ```sh
+   nvram set fc_disable=0
+   nvram set bwdpi_enable=
+   nvram commit
+   ```
+3. 设备当前保留：RoutePanel 0.4.0（`8b3e978` 构建）已安装并保持原配对（服务停止、不自动开机）；内核缓存 `engine/mihomo-v1.19.35.gz` 保留；备份目录 `/jffs/routepanel-center.pre-pair-reset` 未改动。
