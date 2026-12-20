@@ -38,7 +38,12 @@
 
 ## CI 回执
 
-（PR 运行与合并后 main 运行回执在提交后补充，见下节。）
+- PR #185（head `59020d6b`）三 job 全 SUCCESS：run `50611441028`（`verify`、`takeover (real kernel, isolated)`、`armv7 panel (offline QEMU)`），以及同 head 的 push run `50611424022` 三 job 全 SUCCESS。
+- 合并后 main `3ecddfa2da844a020ec0a08b703410fdde221a24`（2026-12-20T10:10:42Z 合并）push run `50611714448` 三 job 全 SUCCESS：
+  - `verify`（job `156169333306`）：Node **92/92** pass、fail 0；Go 全包通过；配对包 `019ecef70d251037b0eedd2b5648fe92bd24b6053aa320716c743a558cfbd2f0` / **2649612 B**；Merlin ARM 包 `a8a1b6b9be775c00c278b0fb37ad12e9f2565769189fbf14e2e217605245423e` / 849895 B；页面与所有固定指纹通过。
+  - `takeover (real kernel, isolated)`（job `156169333258`）：`TAKEOVER_RESULT=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`KERNEL_TAKEOVER_RESULT=PASS`、`PRE_APPLY_NOT_TAKEOVER=PASS`，最终 `TAKEOVER_VERDICT=PASS`。
+  - `armv7 panel (offline QEMU)`（job `156169333038`）：`ARMV7_BOTH_RESULT=PASS (35 tests)`，退出码 0。
+- 回执来源：GitHub Actions API / `gh run view`（2026-12-20 本机复核）。
 
 ## 局限与 WAITING_APPROVAL（未越 L3 红线）
 
