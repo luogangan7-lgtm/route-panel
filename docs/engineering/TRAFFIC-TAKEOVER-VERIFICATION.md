@@ -54,6 +54,7 @@ TPROXY 规则现在有独立内核证据：脚本用 `iptables -t mangle -C ... 
   - 判定 SHA：`1946afa36d55e71476ae0ac3442a7018adc8c8be`，tree `a50443f192e5b3f3683397d43cd6efb863d85e3f`；日志可查 `gh run view 50594150938 --log`。
 - 复现：任一次 push/PR 到该分支；或本地 `scripts/dev/verify-takeover.sh`（需 Docker + `--privileged`）。
 - 限制：仓库为免费 plan，branch protection 不可用（API 403），该 check 目前是「可见且判定」而非「合并前强制」；需要主方在付费 plan 上设为必需检查。GitHub runner 内核可能缺 TPROXY 目标模块，本脚本用 REDIRECT/DNAT（bookworm 通用内核均支持）判定，UDP 非 53 TPROXY 端到端仍未覆盖。
+- 合入 main 后回执：PR #178（后端 #173）与 PR #177（前端 #174 + 本 CI job + 契约修复 + 保真修正）均 squash 合并；main `4b28ede0f5c268ddca184d971ed7ede28ac6cd89`，tree `3d3d9621d559c62ac455b82cd0741593c51607ef`（与本地合并树一致）。main 推送 run `50595614945`：`takeover` job `156118866400` SUCCESS、`verify` job `156118866661` SUCCESS，日志含 `TCP_RECV: RP-TAKEOVER-OK` / `DNS_RECV: RP-DNS-OK` / `TPROXY ... mark 0x1/0x1` / `TAKEOVER_RESULT=PASS`。合并前合并树本地复核：`scripts/dev/verify` EXIT=0、配对包 `625924e3…`/2643086 B，`verify-takeover.sh` EXIT=0。
 
 ## 边界（不越线）
 
