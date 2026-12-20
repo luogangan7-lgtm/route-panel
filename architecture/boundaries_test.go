@@ -172,7 +172,7 @@ func TestArchitecture(t *testing.T) {
 			if strings.HasPrefix(n, "docs/") && slices.Contains([]string{".md", ".json", ".png"}, path.Ext(n)) {
 				return nil
 			}
-			if slices.Contains([]string{"README.md", "AGENTS.md", ".gitignore", "go.mod", "go.sum", "scripts/dev/verify", "scripts/dev/asus-map.cjs", ".github/workflows/verify.yml"}, n) {
+			if slices.Contains([]string{"README.md", "AGENTS.md", ".gitignore", "go.mod", "go.sum", "scripts/dev/verify", "scripts/dev/verify-takeover.sh", "scripts/dev/asus-map.cjs", ".github/workflows/verify.yml"}, n) {
 				return nil
 			}
 			if p := strings.Split(n, "/"); len(p) == 3 && p[0] == "internal" && slices.Contains(contexts, p[1]) && p[2] == "CONTRACT.md" {
