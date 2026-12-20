@@ -533,6 +533,69 @@ test("the experimental viewer drops authorization and stops on a locked or uncon
   });
 });
 
+test("the experimental viewer separates explicit login pages from unknown page or RPC states", async t => {
+  const {readFileSync} = require("node:fs");
+  const {runInNewContext} = require("node:vm");
+  const source = ["readings.js","live.js"].map(name=>readFileSync(__dirname+"/"+name,"utf8")).join("\n");
+  for (const [entry, expected, login] of [
+    ["login","需登录",true], ["html","授权未确认",false],
+    ["empty","授权未确认",false], ["status","授权未确认",false],
+    ["rpc-html","授权未确认",false], ["rpc-empty","授权未确认",false],
+    ["rpc-status","授权未确认",false], ["rpc-login","需登录",true]
+  ]) await t.test(entry, async () => {
+    const calls = [], timers = new Map(), choose = {}, file = {files:[
+      {name:"test.rpkey", size:48, arrayBuffer:async () => new ArrayBuffer(48)}
+    ]};
+    let label, explanation;
+    const window = {addEventListener() {}};
+    window.top = window;
+    const page = () => {
+      if (entry==="login") return new Response("<html>login</html>");
+      if (entry==="html") return new Response("<html>maintenance</html>");
+      if (entry==="empty") return new Response(null,{status:200});
+      if (entry==="status") return new Response("<html>login</html>",{status:503});
+      return new Response("test-csp");
+    };
+    const context = {
+      raw:{live:true},window, location:{protocol:"https:",pathname:"/Module_routepanel.asp"},
+      document:{querySelector:()=>({append() {}, content:"test-csp"}), addEventListener() {}},
+      node:()=>({}), el:id=>id==="choose" ? choose : file, current:null,
+      render() {}, notice(text) { explanation=text; }, status(_, text) { label = text; },
+      setTimeout(fn, ms) { timers.set(ms,fn); return ms; }, clearTimeout:ms=>timers.delete(ms),
+      AbortController, TextDecoder, TextEncoder, atob,
+      crypto:{getRandomValues:a=>a, subtle:{importKey:async()=>({}), sign:async()=>new ArrayBuffer(64)}},
+      async fetch(url, options) {
+        if (url==="/Module_routepanel.asp") return page();
+        if (url==="/user/routepanel-check.asp") return new Response("rp2.1234567890."+"a".repeat(32)+"\n");
+        const {id,params:[step]} = JSON.parse(options.body);
+        calls.push(step);
+        if (step==="sample") {
+          if (entry==="rpc-html") return new Response("<html>unavailable</html>");
+          if (entry==="rpc-empty") return new Response(null,{status:200});
+          if (entry==="rpc-status") return new Response("{}",{status:500});
+          if (entry==="rpc-login") return new Response("<title>登录</title>");
+        }
+        const data = {...partialInventory(), bootId:"a".repeat(24), evidenceAtMs:Date.now()};
+        const value = step==="prepare" ? "ready" : btoa(lines(data));
+        return Response.json({id,result:"rp1."+value});
+      }
+    };
+    runInNewContext(source,context);
+    await file.onchange();
+    await new Promise(setImmediate);
+    assert.equal(label,expected);
+    assert.equal(context.current,null);
+    assert.deepEqual([...timers.keys()],[]);
+    assert.equal(choose.textContent,"选择查看凭证");
+    if (login) assert.match(explanation,/重新登录/);
+    else {
+      assert.match(explanation,/后台连接.*重新选择查看凭证/);
+      assert.doesNotMatch(explanation,/登录/);
+    }
+    assert.deepEqual(calls,entry.startsWith("rpc-") ? ["prepare","sample"] : []);
+  });
+});
+
 test("private view signs one read for this origin and stops when either check fails", async t => {
   const {readFileSync} = require("node:fs");
   const {runInNewContext} = require("node:vm");
