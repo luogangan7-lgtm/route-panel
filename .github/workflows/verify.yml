@@ -19,3 +19,17 @@ jobs:
           cache: false
       - run: git rev-parse HEAD HEAD^{tree}
       - run: scripts/dev/verify
+
+  takeover:
+    name: takeover (real kernel, isolated)
+    # ubuntu-latest 是完整 VM（非单 CPU 容器 job），支持 --privileged 容器与 ip netns。
+    # 该 job 真实下发 routernet 的 iptables/ipset/ip rule 并收发包，判定能否接管流量。
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: git rev-parse HEAD HEAD^{tree}
+      - name: 真实流量接管隔离验证（三条链）
+        run: scripts/dev/verify-takeover.sh

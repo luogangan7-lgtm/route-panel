@@ -12,6 +12,8 @@
 # 前置：本机有 Docker 且能运行 --privileged 容器（Linux 内核需支持 TPROXY/REDIRECT/DNAT）。
 # 约束：所有规则与目标 IP 都在隔离容器内；不读取或修改家庭路由器、订阅、SSH。
 # 注：本验证证明「隔离环境真实内核接管机制」，不等同 A05 华硕实机交付门槛。
+# CI：由 .github/workflows/verify.yml 的 takeover job 在 GitHub-hosted ubuntu-latest 上执行；
+#     ubuntu-latest 是完整 VM（passwordless sudo），支持 --privileged 容器与 netns。
 set -eu
 
 IMAGE="${RP_TAKEOVER_IMAGE:-debian:bookworm-slim}"
@@ -152,5 +154,25 @@ exit $FAIL
 LAB
 docker cp "$WORK/lab.sh" "$CN:/tmp/lab.sh"
 
-docker exec "$CN" bash /tmp/lab.sh
-echo "=== 验证结束（退出码 $?；0=三条链全部真实接管成功）==="
+# 捕获容器退出码（set -eu 下不能直接让 docker exec 失败提前退出，否则拿不到结果摘要）
+set +e
+docker exec "$CN" bash /tmp/lab.sh > "$WORK/lab.log" 2>&1
+RC=$?
+set -e
+cat "$WORK/lab.log"
+echo "=== 验证结束（退出码 ${RC}；0=三条链全部真实接管成功）==="
+
+RESULT=$(sed -n 's/^TAKEOVER_RESULT=//p' "$WORK/lab.log" | tail -n 1)
+[ -n "$RESULT" ] || RESULT=UNKNOWN
+echo "TAKEOVER_RESULT=$RESULT"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  {
+    echo "## 真实流量接管隔离验证"
+    echo ""
+    echo "- 判定：**$RESULT** (exit=$RC)"
+    echo "- 规则来源：routernet/net.go 的 actions/natRules/mangleRules"
+    echo "- 三条链：TCP REDIRECT / bypass RETURN / UDP53 DNAT，真实内核 netns 收发"
+    echo "- 边界：隔离内核实证，非华硕 A05 实机交付门槛"
+  } >> "$GITHUB_STEP_SUMMARY"
+fi
+exit "$RC"
