@@ -1092,6 +1092,26 @@ func TestOpenTreeFromFilesystemRoot(t *testing.T) {
 	}
 }
 
+func TestWithoutWaitFlag(t *testing.T) {
+	orig := []string{"iptables", "-w", "-t", "nat", "-S"}
+	got := withoutWaitFlag(orig)
+	if !slices.Equal(got, []string{"iptables", "-t", "nat", "-S"}) {
+		t.Fatalf("unexpected rewritten argv %q", got)
+	}
+	if !slices.Equal(orig, []string{"iptables", "-w", "-t", "nat", "-S"}) {
+		t.Fatal("input argv was mutated")
+	}
+	for _, keep := range [][]string{
+		{"iptables", "-t", "nat", "-S"},
+		{"ipset", "list", "-n"},
+		{"ip", "rule", "show"},
+	} {
+		if out := withoutWaitFlag(keep); !slices.Equal(out, keep) {
+			t.Fatalf("argv changed unexpectedly: %q -> %q", keep, out)
+		}
+	}
+}
+
 func TestExecArgv(t *testing.T) {
 	cmd, err := newCommand(context.Background(), []string{"iptables", "-w", "-t", "nat", "-S"})
 	if err != nil {

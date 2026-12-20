@@ -8,6 +8,8 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+	"sync"
+	"time"
 )
 
 // Exec runs argv with exec.CommandContext. It does not invoke a shell.
@@ -15,7 +17,41 @@ func Exec() Runner { return execRunner{} }
 
 type execRunner struct{}
 
+// Older firmware iptables (v1.4.15 on RT-AX82U) rejects the -w wait flag with
+// "unknown option -w". Probe once per process and drop only that flag when the
+// installed binary does not support it; rule args stay byte-for-byte the same.
+var (
+	waitProbe sync.Once
+	waitOK    bool
+)
+
+func iptablesWaitSupported() bool {
+	waitProbe.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		cmd, err := newCommand(ctx, []string{"iptables", "-w", "-t", "nat", "-S"})
+		if err != nil {
+			return
+		}
+		cmd.Stdout = io.Discard
+		waitOK = cmd.Run() == nil
+	})
+	return waitOK
+}
+
+func withoutWaitFlag(argv []string) []string {
+	if len(argv) > 1 && argv[0] == "iptables" && argv[1] == "-w" {
+		next := make([]string, 0, len(argv)-1)
+		next = append(next, argv[0])
+		return append(next, argv[2:]...)
+	}
+	return argv
+}
+
 func (execRunner) Run(ctx context.Context, argv []string) ([]byte, error) {
+	if len(argv) > 1 && argv[0] == "iptables" && argv[1] == "-w" && !iptablesWaitSupported() {
+		argv = withoutWaitFlag(argv)
+	}
 	cmd, err := newCommand(ctx, argv)
 	if err != nil {
 		return nil, err
