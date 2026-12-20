@@ -17,6 +17,7 @@ import (
 const centerSentinel = "https://secret.invalid/hidden"
 const centerNode = "jp-private"
 const centerOther = "west-private"
+const centerPassword = "secret.invalid-placeholder"
 
 func centerFixture(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Authorization") == "" {
@@ -36,12 +37,12 @@ func centerFixture(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"providers":{
 			"src:home":{"name":"src:home","type":"Proxy","vehicleType":"HTTP","updatedAt":"2026-12-16T00:00:00Z","testUrl":%q,"subscriptionInfo":{"Upload":1,"Download":2},"proxies":[
-				{"name":%q,"type":"ss","password":"SENTINEL-NODE-DO-NOT-USE","server":"192.0.2.9","extra":{"%s":{"alive":true}},"history":[{"time":"2026-12-16T00:00:01Z","delay":120}]},
-				{"name":%q,"type":"ss","password":"SENTINEL-NODE-DO-NOT-USE","history":[]}
+				{"name":%q,"type":"ss","password":%q,"server":"192.0.2.9","extra":{"%s":{"alive":true}},"history":[{"time":"2026-12-16T00:00:01Z","delay":120}]},
+				{"name":%q,"type":"ss","password":%q,"history":[]}
 			]},
 			"src:feed":{"name":"src:feed","type":"Proxy","vehicleType":"Inline","proxies":null},
 			"builtin":{"name":"builtin","type":"Proxy","vehicleType":"Compatible","proxies":[{"name":"DIRECT","type":"Direct"}]}
-		}}`, centerSentinel, centerNode, centerSentinel, centerOther)
+		}}`, centerSentinel, centerNode, centerPassword, centerSentinel, centerOther, centerPassword)
 	case "/group":
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"proxies":[
@@ -68,7 +69,7 @@ func assertPrivate(t *testing.T, label string, v any) {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	for _, needle := range []string{centerSentinel, centerNode, centerOther, "SENTINEL", "secret.invalid", "192.0.2.1", "203.0.113", "password", "gstatic", fixtureToken} {
+	for _, needle := range []string{centerSentinel, centerNode, centerOther, centerPassword, "secret.invalid", "192.0.2.1", "203.0.113", "password", "gstatic", fixtureToken} {
 		if strings.Contains(text, needle) {
 			t.Fatalf("%s leaked %s in %s", label, needle, text)
 		}
