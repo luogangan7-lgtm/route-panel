@@ -603,3 +603,31 @@ func TestAnyTLSProviderRestrictions(t *testing.T) {
 		}
 	}
 }
+
+func TestCandidateRealityAndUUIDPreflight(t *testing.T) {
+	const uuid = "12345678-0000-0000-0000-012345678912"
+	const key = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop0"
+	reality := func(name, id, pub, short string) string {
+		return fmt.Sprintf("{name: %s, type: vless, server: 8.8.4.4, port: 443, uuid: %s, tls: true, sni: r.example.org, flow: xtls-rprx-vision, reality-opts: {public-key: %s, short-id: '%s'}}", name, id, pub, short)
+	}
+	raw := "proxies:\n" +
+		"  - {name: Good, type: hysteria2, server: 8.8.4.4, port: 443, password: fixture}\n" +
+		"  - " + reality("BadKey", uuid, "bad", "01ab") + "\n" +
+		"  - " + reality("BadShort", uuid, key, "zz") + "\n" +
+		"  - " + reality("LongShort", uuid, key, "0123456789abcdef0") + "\n" +
+		"  - " + reality("BadUUID", "bad", key, "01ab") + "\n" +
+		"  - {name: NumericSNI, type: vless, server: 8.8.4.4, port: 443, uuid: " + uuid + ", tls: true, sni: '1.2.3.4'}\n" +
+		"  - " + reality("GoodReality", uuid, key, "01ab") + "\n"
+	doc, err := ImportFeed(application.SourceRevision{Source: "travel", Revision: 1}, []byte(raw))
+	if err != nil || doc == nil || len(doc.nodes) != 2 || doc.Excluded() != 5 || doc.Protocol(0) != "hysteria2" || doc.Protocol(1) != "vless" {
+		t.Fatalf("candidate preflight did not exclude inapplicable protocol parameters: %+v %v", doc, err)
+	}
+	reading, err := doc.ReadSubscription("travel")
+	if err != nil || len(reading.Catalog.Nodes) != 2 {
+		t.Fatal("excluded candidates entered the catalog", err)
+	}
+	item, err := doc.PrivateNode(t.Context(), 1)
+	if err != nil || !strings.Contains(string(item), `"publicKey":"`+key+`"`) || !strings.Contains(string(item), `"shortId":"01ab"`) {
+		t.Fatalf("valid reality node lost: %s %v", item, err)
+	}
+}
