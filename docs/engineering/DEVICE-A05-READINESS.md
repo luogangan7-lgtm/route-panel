@@ -1,6 +1,6 @@
 # 实机 A05 / #85 授权前就绪清单（WAITING_APPROVAL）
 
-日期：2026-12-20Z　代码基准：main `772872b`
+日期：2026-12-20Z　代码基准：main `8c47dda`
 状态：**WAITING_APPROVAL**。本文件只做前置核对与授权清单，不变更任何真实设备、不切换现网、不启用服务、不发布。
 
 ## 已完成的隔离侧前置（有 CI/本地回执）
@@ -10,13 +10,13 @@
 | 规则是否真能接管流量 | `.github/workflows/verify.yml` `takeover` job；`docs/engineering/TRAFFIC-TAKEOVER-VERIFICATION.md` | 四链 PASS（TCP REDIRECT / bypass RETURN / UDP53 DNAT / UDP 非53 TPROXY 原始目标回包），规则由 `routernet.actions()` 生成且 golden 断言通过；总判定 `TAKEOVER_VERDICT=PASS` |
 | 生产适配器真实内核对账与归还 | `kernel_takeover_test.go`、`kernel_format_test.go`、`verify-takeover.sh` | 生产 `New/Apply/Status/Cleanup` 经真实 `Exec`：Apply 前不接管 → Apply 后四类流量接管 → Cleanup 后归还且无残留；修复真实内核 `ipset`/`iptables -S`/`ip link` 与旧分类不一致（此前会导致 `Status=foreign`、`Cleanup` 拒绝清理） |
 | 生产规则生成与隔离规则一致性 | `internal/control/adapters/routernet/takeover_actions_test.go` | `TestTakeoverActionsParity` 29 条 golden 断言，`verify` job 每跑必验 |
-| ARMv7 面板离线端到端 | `scripts/dev/verify-armv7-panel.sh`、`armv7 panel (offline QEMU)` job | 14 项 TestPanel + 33 项 TestPanel/TestRouter，无网络 arm/v7 容器全 PASS |
+| ARMv7 面板离线端到端 | `scripts/dev/verify-armv7-panel.sh`、`armv7 panel (offline QEMU)` job | 15 项 TestPanel + 34 项 TestPanel/TestRouter，无网络 arm/v7 容器全 PASS |
 | 观测前后端契约 | `docs/engineering/OBSERVE-INTEGRATION-174-173.md`；card173/card174 证据目录 | 三处错配已修（先红后绿），#173/#174 验收关闭 |
 | 观测量化测速隔离闭环 | `docs/engineering/OBSERVE-MEASURE-ISOLATED.md` | `observe_measure` 只读回环 `/traffic` 窗口 + 最新健康延迟，失败/取消零值不伪造；不发起主动下载（真实路径带宽实测仍属 L3 授权） |
 | 交付包与页面预算 | `scripts/dev/verify`、`scripts/merlin/verify.py` | verify EXIT=0；配对包 `625924e3…`/2643086 B；页面 58274/65536 B |
 | 历史隔离验收 | issue #85 正文已勾选段落（#86/#91/#93/#95~#108 等） | ARMv7 客体冷启动、恢复/回退、RSS/临时盘读数等隔离样本已留存 |
 
-主线 CI 汇总回执：run `50608072476`（main `f318735`）三 job 全 SUCCESS——takeover 四链 `TAKEOVER_RESULT=PASS`、ARMv7 `15`/`34` tests PASS、verify Node `92/92`；前一轮 run `50602682777`（`772872b`）同口径全绿；规则生成回执见 PR #182 run `50602417066`。
+主线 CI 汇总回执：run `50610149761`（main `8c47dda`，PR #184）三 job 全 SUCCESS——`TAKEOVER_VERDICT=PASS`（四链 `TAKEOVER_RESULT=PASS` + 生产适配器 `PRODUCTION_TAKEOVER_RESULT=PASS` + `KERNEL_TAKEOVER_RESULT=PASS`）、ARMv7 `15`/`34` tests PASS、verify Node `92/92` fail 0、paired edition 2649037 B；PR 回执 run `50609904022` / `50609887660`。前一轮 run `50608072476`（`f318735`）同口径全绿；规则生成回执见 PR #182 run `50602417066`。
 
 ## 授权前必须逐项核实（#85 未勾选项，均需设备侧权限）
 

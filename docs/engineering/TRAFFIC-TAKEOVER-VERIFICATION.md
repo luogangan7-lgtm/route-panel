@@ -1,7 +1,7 @@
 # 流量接管能力验证：CI 判定与隔离真实内核实证
 
 日期：2026-12-19（初版）/ 2026-12-20（CI 接入、四链闭环、规则由适配器生成；新增生产适配器内核生命周期判定与真实内核格式修正）
-代码基准：main `3984209`（本卡合入前）
+代码基准：main `8c47dda`（PR #184 合入后）
 关联：`internal/control/adapters/routernet/net.go`、`internal/control/adapters/routernet/takeover_actions_test.go`、`internal/control/adapters/routernet/kernel_takeover_test.go`、`internal/control/adapters/routernet/kernel_format_test.go`、`scripts/dev/verify`、`scripts/dev/verify-takeover.sh`、`scripts/dev/verify-armv7-panel.sh`、`.github/workflows/verify.yml`
 
 ## 一句话结论
@@ -80,6 +80,7 @@ Linux 正确值为 19；配合 `IP_RECVORIGDSTADDR=20` 取回原始目标回包�
 | `armv7 panel (offline QEMU)` | `GOARCH=arm GOARM=7` 交叉编译，无网络 arm/v7 容器执行 14 项 TestPanel + 33 项 TestPanel/TestRouter |
 
 关键回执：
+- **PR #184 合入 main `8c47dda` 后 main run `50610149761` 三 job 全 SUCCESS**：takeover 输出 `TAKEOVER_VERDICT=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`KERNEL_TAKEOVER_RESULT=PASS`、`PRE_APPLY_NOT_TAKEOVER=PASS`、四链 `TAKEOVER_RESULT=PASS`，`KERNEL_TPROXY_COUNTER_PKTS=1`、`KERNEL_REDIRECT_COUNTER_PKTS=1`；ARMv7 `ARMV7_CENTER_RESULT=PASS (15 tests)`、`ARMV7_BOTH_RESULT=PASS (34 tests)`；verify Node `92/92` fail 0、paired edition 2649037 B。PR run `50609904022` / `50609887660` 同口径三 job PASS。
 - PR #183 合入 main `f318735`（观测测速只读窗口）后 main run `50608072476` 三 job 全 SUCCESS：`TAKEOVER_RESULT=PASS`（四条链）、`ARMV7_CENTER_RESULT=PASS (15 tests)`、`ARMV7_BOTH_RESULT=PASS (34 tests)`、verify Node 92/92；PR run `50607832403` 同口径全绿。
 - PR #182 合入 main `772872b` 后 main run `50602682777`：`verify` / `takeover (四条链)` / `armv7 panel` 三 job 全 SUCCESS。PR #182 run `50602417066` 日志含 `规则来源: routernet.actions() 实测生成 29 条（golden 断言 PASS）`、`RULES_APPLIED=29`、`FORWARDER_READY=1`、`TPROXY_COUNTER_PKTS=1`、`REDIRECT_COUNTER_PKTS=1`、`TAKEOVER_RESULT=PASS`。
 - PR #181 合入 main `70eb446` 后 main run `50600547858` 三 job 全绿，含 `ARMV7_CENTER_RESULT=PASS (14 tests)`、`ARMV7_BOTH_RESULT=PASS (33 tests)`。
