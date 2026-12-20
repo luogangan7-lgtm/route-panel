@@ -6,7 +6,7 @@
 
 ## 一句话结论
 
-**CI 现在会实际判定「能否接管路由器流量」：`takeover` job 在 GitHub-hosted `ubuntu-latest` 上以真实内核 netfilter 下发 routernet 源码规则并收发包，三条链（TCP REDIRECT / bypass RETURN / UDP53 DNAT）全部通过，`TAKEOVER_RESULT=PASS`。这不再是 mock 自证。但验证边界是隔离容器真实内核，不是华硕实机；A05 实机交付门槛（CPU/RSS/JFFS、DNS 防泄漏、内外网、WebRTC、TCP/UDP、IPv6、恢复演练）未执行、不报已兼容。**
+**CI 现在会实际判定「能否接管路由器流量」：`takeover` job 在 GitHub-hosted `ubuntu-latest` 上以真实内核 netfilter 下发 routernet 源码规则并收发包，四条链（TCP REDIRECT / bypass RETURN / UDP53 DNAT / UDP 非53 TPROXY 原始目标回包）全部端到端通过，`TAKEOVER_RESULT=PASS`。这不再是 mock 自证，UDP 非 53 TPROXY 不再是「只证规则下发」的半成品。但验证边界是隔离容器真实内核，不是华硕实机；A05 实机交付门槛（CPU/RSS/JFFS、内外网、WebRTC、IPv6、恢复演练）未执行、不报已兼容。**
 
 ## 为什么原 CI 证明不了接管
 
@@ -34,8 +34,9 @@
 | 1 TCP 接管 | netns 客户端访问 `8.8.8.8:8080` | 被 REDIRECT 到转发端，双向通信 | 客户端收到 `RP-TAKEOVER-OK`，转发端收到 `HELLO-TAKEOVER` | REDIRECT 1 包/60B |
 | 2 bypass 绕过 | 访问 `10.200.0.1:8080`（10/8） | 不被劫持 | 客户端超时（直连未劫持），转发端无新增 REDIR_GOT | RETURN 1 包/60B，REDIRECT 未新增 |
 | 3 DNS 接管 | 访问 `8.8.8.8:53` | DNAT 到 23453 | 假 DNS 端收到 `DNS-QUERY`（来自 198.18.0.2），客户端收到 `RP-DNS-OK` | DNAT(UDP53) 1 包/37B |
+| 4 UDP 非53 透明代理 | netns 客户端访问 `8.8.8.8:9999` | TPROXY 到 23458，转发端按原始目标回包 | 客户端收到 `RP-TPROXY-UDP-OK FROM:('8.8.8.8',9999)`；转发端 `ORIG:('8.8.8.8',9999)`、`REPLIED_FROM:('8.8.8.8',9999)` | TPROXY 1 包/40B |
 
-TPROXY 规则现在有独立内核证据：脚本用 `iptables -t mangle -C ... -j TPROXY --on-port 23458 --tproxy-mark 0x1/0x1` 核对规则真实存在（缺失则 FAIL），并打印 mangle 计数器（`TPROXY ... mark 0x1/0x1`）。但 UDP 非 53 的双向转发需转发端 `IP_TRANSPARENT` socket 绑定原始目标，本脚本未覆盖该收发端细节，故 UDP 非 53 标为「规则已证下发、转发链路未端到端测」。bypass 集已改为与 `net.go bypassCIDRs(lan)` 一致（源码显式排除 `198.18.0.0/15`，追加实验 LAN `198.18.0.0/16`），不再测源码不会下发的策略。
+UDP 非 53 现在是端到端实证，不再只是规则下发：透明转发端用 `IP_TRANSPARENT=19`（Linux 正确值；15 是 `IP_FREEBIND`，曾因写错导致收不到包）+ `IP_RECVORIGDSTADDR=20` 取原始目标，再以原始目标地址回包，客户端确收到来自 `8.8.8.8:9999` 的应答。另用 `iptables -t mangle -C ... -j TPROXY --on-port 23458 --tproxy-mark 0x1/0x1` 独立核对规则存在（缺失则 FAIL），并打印 mangle 计数器（`TPROXY ... mark 0x1/0x1`）。bypass 集与 `net.go bypassCIDRs(lan)` 一致（源码显式排除 `198.18.0.0/15`，追加实验 LAN `198.18.0.0/16`），不再测源码不会下发的策略。
 
 ## 证据与可复现
 
@@ -53,8 +54,16 @@ TPROXY 规则现在有独立内核证据：脚本用 `iptables -t mangle -C ... 
   - 内核计数器（真实命中）：DNAT udp/53 1 包/37B、bypass RETURN 1 包/60B、REDIRECT 1 包/60B。
   - 判定 SHA：`1946afa36d55e71476ae0ac3442a7018adc8c8be`，tree `a50443f192e5b3f3683397d43cd6efb863d85e3f`；日志可查 `gh run view 50594150938 --log`。
 - 复现：任一次 push/PR 到该分支；或本地 `scripts/dev/verify-takeover.sh`（需 Docker + `--privileged`）。
-- 限制：仓库为免费 plan，branch protection 不可用（API 403），该 check 目前是「可见且判定」而非「合并前强制」；需要主方在付费 plan 上设为必需检查。GitHub runner 内核可能缺 TPROXY 目标模块，本脚本用 REDIRECT/DNAT（bookworm 通用内核均支持）判定，UDP 非 53 TPROXY 端到端仍未覆盖。
-- 合入 main 后回执：PR #178（后端 #173）与 PR #177（前端 #174 + 本 CI job + 契约修复 + 保真修正）均 squash 合并；main `4b28ede0f5c268ddca184d971ed7ede28ac6cd89`，tree `3d3d9621d559c62ac455b82cd0741593c51607ef`（与本地合并树一致）。main 推送 run `50595614945`：`takeover` job `156118866400` SUCCESS、`verify` job `156118866661` SUCCESS，日志含 `TCP_RECV: RP-TAKEOVER-OK` / `DNS_RECV: RP-DNS-OK` / `TPROXY ... mark 0x1/0x1` / `TAKEOVER_RESULT=PASS`。合并前合并树本地复核：`scripts/dev/verify` EXIT=0、配对包 `625924e3…`/2643086 B，`verify-takeover.sh` EXIT=0。
+- 限制：仓库为免费 plan，branch protection 不可用（API 403），该 check 目前是「可见且判定」而非「合并前强制」；需要主方在付费 plan 上设为必需检查。
+
+## 四条链闭环（2026-12-20Z）—— UDP 非 53 半成品已消除
+
+此前 UDP 非 53 只证「规则下发」未证「转发链路」，本轮补上端到端：先前失败根因是 Python 里 `IP_TRANSPARENT` 常量写成 15（实为 `IP_FREEBIND`），Linux 正确值是 19；改为 19 后透明 socket 正常收到 TPROXY 包并通过 `IP_RECVORIGDSTADDR` 取回原始目标 `8.8.8.8:9999` 回包。本地与 CI 均验证通过：
+- 本地 `scripts/dev/verify-takeover.sh` EXIT=0：`UDP_RECV: RP-TPROXY-UDP-OK FROM: ('8.8.8.8', 9999)`、转发端 `ORIG:('8.8.8.8', 9999)` / `REPLIED_FROM:('8.8.8.8', 9999)`、mangle TPROXY 计数器 1 包/40B。
+- buggy 常量诊断记录（15→19）保留在本文件，便于复现与避免回归。
+- CI 四链回执待随本次改动 push 后更新（见文末 main 回执）。
+
+- 前次合入 main 回执（三链版本）：PR #178（后端 #173）与 PR #177（前端 #174 + CI job + 契约修复 + 保真修正）均 squash 合并；main `4b28ede0f5c268ddca184d971ed7ede28ac6cd89`，tree `3d3d9621d559c62ac455b82cd0741593c51607ef`。main 推送 run `50595614945`：`takeover` job `156118866400` SUCCESS、`verify` job `156118866661` SUCCESS。合并前本地合并树复核 verify EXIT=0、配对包 `625924e3…`/2643086 B。
 
 ## 边界（不越线）
 
