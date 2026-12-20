@@ -22,7 +22,7 @@ import (
 
 func assertClean(t *testing.T, label, text string) {
 	t.Helper()
-	for _, needle := range []string{"TOPSECRET", "hidden.example", "203.0.113.50", "iptables"} {
+	for _, needle := range []string{"SENTINEL", "hidden.example", "203.0.113.50", "iptables"} {
 		if strings.Contains(text, needle) {
 			t.Fatalf("%s leaked %s", label, needle)
 		}
@@ -42,7 +42,7 @@ func richRouter(httpURL string, allow, boot bool) []byte {
 		flags += `"boot":true,`
 	}
 	return []byte(fmt.Sprintf(`{%s"sources":[{"id":"home","type":"inline","nodes":[%s]},{"id":"feed","type":"http","url":%q,"interval":3600}],"pools":[{"id":"manual","type":"select","sources":["home","feed"]},{"id":"auto","type":"url-test","sources":["feed"],"interval":600,"tolerance":50,"timeout":5000}],"groups":[{"id":"ENTRY","type":"select","proxies":["auto","manual","DIRECT"]}],"ruleProviders":[{"id":"ads","behavior":"domain","format":"mrs","url":"https://127.0.0.1/rules.mrs","interval":3600}],"rules":[{"type":"RULE-SET","value":"ads","target":"REJECT"},{"type":"DOMAIN-SUFFIX","value":"example.org","target":"manual"}],"fallback":"ENTRY","listen":{"allowLan":false,"bindAddress":"127.0.0.1","redirPort":17990,"tproxyPort":17991,"tun":false},"dns":{"enable":true,"listen":"127.0.0.1:23453","defaultNameserver":["203.0.113.50"],"nameserver":["203.0.113.50"]}}`,
-		flags, routerNode("n1", "TOPSECRET-NODE"), httpURL))
+		flags, routerNode("n1", "SENTINEL-NODE-DO-NOT-USE"), httpURL))
 }
 
 type memEngine struct {
@@ -154,7 +154,7 @@ func (n *memNet) Apply(_ context.Context, plan networkPlan) error {
 	n.calls = append(n.calls, "apply")
 	n.plans = append(n.plans, plan)
 	if n.reject("apply") {
-		return fmt.Errorf("iptables: TOPSECRET")
+		return fmt.Errorf("iptables: SENTINEL-DO-NOT-USE")
 	}
 	return nil
 }
@@ -162,7 +162,7 @@ func (n *memNet) Apply(_ context.Context, plan networkPlan) error {
 func (n *memNet) Cleanup(context.Context) error {
 	n.calls = append(n.calls, "cleanup")
 	if n.reject("cleanup") {
-		return fmt.Errorf("iptables: TOPSECRET: %w", errNetworkUnavailable)
+		return fmt.Errorf("iptables: SENTINEL-DO-NOT-USE: %w", errNetworkUnavailable)
 	}
 	return nil
 }
@@ -170,7 +170,7 @@ func (n *memNet) Cleanup(context.Context) error {
 func (n *memNet) SetBoot(context.Context, bool) error {
 	n.calls = append(n.calls, "boot")
 	if n.reject("boot") {
-		return fmt.Errorf("jffs write TOPSECRET")
+		return fmt.Errorf("jffs write SENTINEL-DO-NOT-USE")
 	}
 	return nil
 }
@@ -198,7 +198,7 @@ func previewRouter(t *testing.T, p *panel, doc []byte, allow bool, rev uint64) s
 }
 
 func TestRouterCompileAndView(t *testing.T) {
-	doc := richRouter("https://127.0.0.1/sub?token=TOPSECRET-URL", false, false)
+	doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, false)
 	profile, pub, boot, code := prepareRouter(doc, false)
 	if code != "" || boot || pub.HTTP || !pub.DNS || pub.Fallback != "ENTRY" || len(pub.Sources) != 2 || len(pub.Pools) != 2 || pub.Rules != 2 {
 		t.Fatalf("compile %s boot %v http %v", code, boot, pub.HTTP)
@@ -215,7 +215,7 @@ func TestRouterCompileAndView(t *testing.T) {
 	raw, _ := json.Marshal(pub)
 	assertClean(t, "summary", string(raw))
 	bundle, err := coreconfig.Compile(profile, strings.Repeat("ab", 32))
-	if err != nil || !bytes.Contains(bundle.Config, []byte("203.0.113.50")) || !bytes.Contains(bundle.Config, []byte("TOPSECRET-NODE")) {
+	if err != nil || !bytes.Contains(bundle.Config, []byte("203.0.113.50")) || !bytes.Contains(bundle.Config, []byte("SENTINEL-NODE-DO-NOT-USE")) {
 		t.Fatal("version 2 profile did not keep dns or the node secret")
 	}
 	for _, bad := range []struct{ name, old, next, want string }{
@@ -232,7 +232,7 @@ func TestRouterCompileAndView(t *testing.T) {
 }
 
 func TestRouterHTTPConsent(t *testing.T) {
-	secret := "http://hidden.example/feed?token=TOPSECRET-HTTP"
+	secret := "http://hidden.example/feed?token=SENTINEL-HTTP-DO-NOT-USE"
 	doc := richRouter(secret, false, false)
 	for _, allowCmd := range []bool{false, true} {
 		_, _, _, code := prepareRouter(doc, allowCmd)
@@ -251,7 +251,7 @@ func TestRouterHTTPConsent(t *testing.T) {
 	}
 	raw, _ := json.Marshal(pub)
 	assertClean(t, "http summary", string(raw))
-	if !bytes.Contains(profile, []byte("TOPSECRET-HTTP")) {
+	if !bytes.Contains(profile, []byte("SENTINEL-HTTP-DO-NOT-USE")) {
 		t.Fatal("private profile dropped the consented URL")
 	}
 	p := testPanel(t, &memEngine{}, nil)
@@ -267,7 +267,7 @@ func TestRouterLifecycle(t *testing.T) {
 	eng := &memEngine{}
 	net := &memNet{}
 	p := testPanel(t, eng, net)
-	doc := richRouter("https://127.0.0.1/sub?token=TOPSECRET-URL", false, false)
+	doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, false)
 	confirm := previewRouter(t, p, doc, false, 0)
 	if p.execute(panelCommand{Action: "router_apply", Confirm: "other", Revision: 0}) != "expired" || p.router == nil {
 		t.Fatal("other confirm")
@@ -299,10 +299,10 @@ func TestRouterLifecycle(t *testing.T) {
 	}
 	info, err := os.Stat(filepath.Join(p.files.Home, "router"))
 	body, rerr := os.ReadFile(filepath.Join(p.files.Home, "router"))
-	if err != nil || rerr != nil || info.Mode().Perm() != 0600 || !bytes.Contains(body, []byte("TOPSECRET-NODE")) || !bytes.Contains(body, []byte("TOPSECRET-URL")) {
+	if err != nil || rerr != nil || info.Mode().Perm() != 0600 || !bytes.Contains(body, []byte("SENTINEL-NODE-DO-NOT-USE")) || !bytes.Contains(body, []byte("SENTINEL-URL-DO-NOT-USE")) {
 		t.Fatal("private router file")
 	}
-	second := richRouter("https://127.0.0.1/sub?token=TOPSECRET-URL", false, false)
+	second := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, false)
 	second = bytes.Replace(second, []byte(`"tolerance":50`), []byte(`"tolerance":80`), 1)
 	confirm = previewRouter(t, p, second, false, 1)
 	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 1}); code != "applied" || eng.rev != 2 {
@@ -340,7 +340,7 @@ func TestRouterNetworkFailure(t *testing.T) {
 	eng := &memEngine{}
 	net := &memNet{fail: "apply"}
 	p := testPanel(t, eng, net)
-	doc := richRouter("https://127.0.0.1/sub?token=TOPSECRET-URL", false, false)
+	doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, false)
 	confirm := previewRouter(t, p, doc, false, 0)
 	code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0})
 	if code != "network_failed" || eng.running || eng.calls[len(eng.calls)-1] != "stop" {
@@ -368,7 +368,7 @@ func TestRouterBoot(t *testing.T) {
 	eng := &memEngine{}
 	net := &memNet{}
 	p := testPanel(t, eng, net)
-	doc := richRouter("https://127.0.0.1/sub?token=TOPSECRET-URL", false, true)
+	doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, true)
 	confirm := previewRouter(t, p, doc, false, 0)
 	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" || strings.Join(net.calls, ",") != "cleanup,apply,boot" {
 		t.Fatal(code, net.calls)
@@ -452,7 +452,7 @@ func saw(calls []string, action string) bool {
 }
 
 func TestRouterFailureReclaim(t *testing.T) {
-	doc := richRouter("https://127.0.0.1/sub?token=TOPSECRET-URL", false, false)
+	doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, false)
 	eng := &memEngine{}
 	net := &memNet{}
 	p := testPanel(t, eng, net)
@@ -473,7 +473,7 @@ func TestRouterFailureReclaim(t *testing.T) {
 	assertClean(t, "cleanup failure", code)
 
 	net.fail, net.calls, eng.calls = "", nil, nil
-	eng.resumeErr = fmt.Errorf("resume TOPSECRET token=hidden.example")
+	eng.resumeErr = fmt.Errorf("resume SENTINEL-DO-NOT-USE token=hidden.example")
 	code = p.execute(panelCommand{Action: "router_start", Revision: eng.rev})
 	if code != "engine_failed" || eng.running || !saw(eng.calls, "stop") || !saw(net.calls, "cleanup") {
 		t.Fatal("resume", code, eng.running, eng.calls, net.calls)
@@ -518,7 +518,7 @@ func TestRouterFailureReclaim(t *testing.T) {
 			resumed = true
 		}
 		if r.Action == "status" && resumed {
-			return standalone.Reply{}, fmt.Errorf("inspect TOPSECRET token=hidden.example")
+			return standalone.Reply{}, fmt.Errorf("inspect SENTINEL-DO-NOT-USE token=hidden.example")
 		}
 		return original(r)
 	}
@@ -583,7 +583,7 @@ func TestRouterRestoresV1(t *testing.T) {
 	eng := &memEngine{rev: 1, change: "v1change", running: true, current: []byte(`{"version":1}`)}
 	net := &memNet{fail: "apply"}
 	p := testPanel(t, eng, net)
-	saved := center.Source{Change: "v1change", Link: "https://hidden.example/keep?token=TOPSECRET"}
+	saved := center.Source{Change: "v1change", Link: "https://hidden.example/keep?token=SENTINEL-DO-NOT-USE"}
 	if p.files.StageSource("", saved) != nil {
 		t.Fatal("stage v1")
 	}
@@ -606,7 +606,7 @@ func TestRouterRestoresV1(t *testing.T) {
 func TestRouterConfirmBound(t *testing.T) {
 	eng := &memEngine{}
 	p := testPanel(t, eng, &memNet{})
-	doc := richRouter("https://127.0.0.1/sub?token=TOPSECRET-URL", false, false)
+	doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, false)
 	confirm := previewRouter(t, p, doc, false, 0)
 	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 3}); code != "conflict" || eng.rev != 0 || saw(eng.calls, "apply") {
 		t.Fatal("command revision", code, eng.rev, eng.calls)
@@ -643,7 +643,7 @@ func TestRouterConfirmBound(t *testing.T) {
 func TestRouterBusyDoesNotApply(t *testing.T) {
 	eng := &memEngine{}
 	p := testPanel(t, eng, &memNet{})
-	doc := richRouter("https://127.0.0.1/sub?token=TOPSECRET-URL", false, false)
+	doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, false)
 	confirm := previewRouter(t, p, doc, false, 0)
 	eng.gate = make(chan struct{})
 	s := &service{p: p}

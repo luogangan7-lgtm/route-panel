@@ -4,10 +4,11 @@
 # 目的：回答「routernet 的规则能否真的接管路由器流量」，而不是用 mock 自证。
 # 做法：在特权 Linux 容器里用 routernet 源码（net.go 的 actions/natRules/mangleRules）
 #       下发的确切 iptables/ipset/ip 规则，建 veth + netns 模拟 LAN 客户端，
-#       用真实内核 netfilter 验证三条链：
+#       用真实内核 netfilter 验证四条链：
 #         1) TCP 外部目标 -> REDIRECT -> 假转发端（接管生效、双向通信）
 #         2) bypass 网段目标 -> RETURN -> 不被劫持（绕过生效）
 #         3) UDP 53 -> DNAT -> 假 DNS 端（DNS 接管生效）
+#         4) UDP 非 53 -> TPROXY -> 透明转发端按原始目标回包（透明代理双向链路生效）
 #
 # 前置：本机有 Docker 且能运行 --privileged 容器（Linux 内核需支持 TPROXY/REDIRECT/DNAT）。
 # 约束：所有规则与目标 IP 都在隔离容器内；不读取或修改家庭路由器、订阅、SSH。
@@ -50,7 +51,7 @@ cleanup() {
   ip route del local 0.0.0.0/0 dev lo table 159 2>/dev/null
   ipset destroy $BYPASS_SET 2>/dev/null
   ip netns del rpclient 2>/dev/null; ip link del veth-r 2>/dev/null
-  pkill -f takeover_forwarder 2>/dev/null; pkill -f takeover_dns 2>/dev/null
+  pkill -f takeover_forwarder 2>/dev/null; pkill -f takeover_dns 2>/dev/null; pkill -f takeover_tproxy 2>/dev/null
 }
 trap cleanup EXIT
 cleanup
@@ -108,6 +109,55 @@ try:
     d,a=s.recvfrom(1024); open("/tmp/takeover_dns.log","w").write("DNS_GOT:"+repr(d[:20])+" FROM:"+str(a)); s.sendto(b"RP-DNS-OK",a)
 except Exception as e: open("/tmp/takeover_dns.log","w").write("DNS_ERR:"+str(e))
 PY
+# UDP 非 53 透明转发端：IP_TRANSPARENT=19（Linux，15 是 IP_FREEBIND，勿混），
+# 用 IP_RECVORIGDSTADDR 取原始目标，再以原始目标地址回包，证明 TPROXY 双向链路。
+cat > /tmp/takeover_tproxy.py <<'PY'
+import socket, struct, time
+IP_TRANSPARENT = 19
+IP_RECVORIGDSTADDR = 20
+LOG = "/tmp/takeover_tproxy.log"; open(LOG, "w").close()
+def log(s):
+    with open(LOG, "a") as f: f.write(s + "\n")
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.setsockopt(socket.SOL_IP, IP_TRANSPARENT, 1)
+s.setsockopt(socket.SOL_IP, IP_RECVORIGDSTADDR, 1)
+s.bind(("0.0.0.0", 23458))
+log("READY")
+end = time.time() + 12
+while time.time() < end:
+    s.settimeout(0.5)
+    try:
+        d, anc, fl, a = s.recvmsg(1024, 1024)
+    except socket.timeout:
+        continue
+    except Exception as e:
+        log("ERR:" + repr(e)); break
+    orig = None
+    for lv, ct, cd in anc:
+        if lv == socket.SOL_IP and ct == IP_RECVORIGDSTADDR and len(cd) >= 8:
+            orig = (socket.inet_ntoa(cd[4:8]), struct.unpack("!H", cd[2:4])[0])
+    log("GOT:" + repr(d[:20]) + " FROM:" + str(a) + " ORIG:" + str(orig))
+    if orig:
+        r = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        r.setsockopt(socket.SOL_IP, IP_TRANSPARENT, 1)
+        r.bind(orig)
+        r.sendto(b"RP-TPROXY-UDP-OK", a)
+        log("REPLIED_FROM:" + str(orig))
+    break
+PY
+cat > /tmp/takeover_tproxy_client.py <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(4)
+try:
+    s.sendto(b"HELLO-TPROXY", (sys.argv[1], int(sys.argv[2])))
+    d, a = s.recvfrom(100)
+    print("UDP_RECV:", d.decode().strip(), "FROM:", str(a))
+except Exception as e:
+    print("UDP_ERR:", type(e).__name__)
+finally:
+    s.close()
+PY
 cat > /tmp/takeover_tcp_client.py <<'PY'
 import socket,sys
 s=socket.socket(); s.settimeout(4)
@@ -127,6 +177,7 @@ PY
 
 python3 /tmp/takeover_forwarder.py & FPID=$!
 python3 /tmp/takeover_dns.py & DPID=$!
+python3 /tmp/takeover_tproxy.py & TPID=$!
 sleep 1
 
 FAIL=0
@@ -148,6 +199,13 @@ R3=$(ip netns exec rpclient python3 /tmp/takeover_dns_client.py)
 echo "   $R3"
 echo "$R3" | grep -q "RP-DNS-OK" || FAIL=1
 
+echo "-- 测试4 UDP 非53 透明代理: $EXT_IP:9999 应 TPROXY 到 23458 并按原始目标回包"
+R4=$(ip netns exec rpclient python3 /tmp/takeover_tproxy_client.py "$EXT_IP" 9999)
+echo "   $R4"
+echo "$R4" | grep -q "RP-TPROXY-UDP-OK" || FAIL=1
+echo "   forwarder: $(grep -E 'ORIG:|REPLIED_FROM:' /tmp/takeover_tproxy.log | tr '\n' ' ')"
+grep -q "ORIG:('8.8.8.8', 9999)" /tmp/takeover_tproxy.log || FAIL=1
+
 echo "-- 计数器（真实内核命中）"
 iptables -t nat -L $CHN -n -v | sed -n '1,6p'
 echo "-- mangle 计数器（TPROXY 规则真实下发证据）"
@@ -158,7 +216,7 @@ iptables -t mangle -C $CHM -p udp -m comment --comment routepanel -j TPROXY --on
   FAIL=1
 }
 
-kill $FPID $DPID 2>/dev/null || true
+kill $FPID $DPID $TPID 2>/dev/null || true
 if [ "$FAIL" = 0 ]; then echo "TAKEOVER_RESULT=PASS"; else echo "TAKEOVER_RESULT=FAIL"; fi
 exit $FAIL
 LAB
@@ -170,7 +228,7 @@ docker exec "$CN" bash /tmp/lab.sh > "$WORK/lab.log" 2>&1
 RC=$?
 set -e
 cat "$WORK/lab.log"
-echo "=== 验证结束（退出码 ${RC}；0=三条链全部真实接管成功）==="
+echo "=== 验证结束（退出码 ${RC}；0=四条链全部真实接管成功）==="
 
 RESULT=$(sed -n 's/^TAKEOVER_RESULT=//p' "$WORK/lab.log" | tail -n 1)
 [ -n "$RESULT" ] || RESULT=UNKNOWN
@@ -181,7 +239,7 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo ""
     echo "- 判定：**$RESULT** (exit=$RC)"
     echo "- 规则来源：routernet/net.go 的 actions/natRules/mangleRules"
-    echo "- 三条链：TCP REDIRECT / bypass RETURN / UDP53 DNAT，真实内核 netns 收发"
+    echo "- 四条链：TCP REDIRECT / bypass RETURN / UDP53 DNAT / UDP 非53 TPROXY（原始目标回包）"
     echo "- 边界：隔离内核实证，非华硕 A05 实机交付门槛"
   } >> "$GITHUB_STEP_SUMMARY"
 fi
