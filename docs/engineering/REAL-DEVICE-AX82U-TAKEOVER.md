@@ -119,6 +119,7 @@
 - **修复**：`scripts/merlin/package.py` 用 Go `-overlay` 把 Go 1.26/1.27 的 `crypto/internal/entropy.ScratchBuffer` 从 32 MiB 缩到 1 MiB（`GOFIPS140=off` 不去掉该 BSS）；`scripts/merlin/verify.py` 增加可写 PT_LOAD ≤ 4 MiB 断言。manager 可写段 34,056,888 → 1,551,032 B。真机包 SHA-256 `59ff361b…`，manager `8a63f91c…`（2657963 B）。安装时另发现 Linux 4.19 严格 overcommit 的 `user_reserve_kbytes` 扣除（Go 32-bit arena 预留使 total_vm≈770 MB）；临时 `user_reserve_kbytes=1024` 后安装成功并已恢复 15459。
 - **第三层（02:16–02:20 PST）**：真实 ego lite 浏览器复测发现 BSS 修复后「重新核对状态」仍失败（3 秒超时 → 待核对）：Go 32-bit arena 预占（512 MiB + 258 MiB 元数据）使 total_vm≈770 MB → overcommit 扣满 user_reserve 15459 kB → rpc manager(4 MiB) 与冷启动 panel(8.5 MB) 不能共存。overlay 仅对 center manager 把 32-bit `arenaSizes` 置空；build4（sha `d1ebaab8…`，manager `6cbe99…`）安装并整机 reboot 后，默认 sysctl 15459 下页面直接显示「已配对 / 网络总览 / 内核已停止」，panel VSZ 527 MB→16,060 kB。
 - **边界**：重启后未自动启动内核/接管流量；已用真实浏览器完成加密 status RPC（页面网络总览），未做重启后的四链流量复测；升级安装时 sysctl 1024 仍是现场临时改动（已恢复 15459）。详见 [ARMv7-GO-FIPS-OVERCOMMIT.md](ARMv7-GO-FIPS-OVERCOMMIT.md)。
+- **重启后「启动服务」失败（02:25–02:42 PST）**：两次 start 均结束于 events `Code:"fail"`（02:31:49 / 02:39:38，页面「内核准备失败」，engine_failed）。下载了 21,064,406 B 的 `mihomo-v1.19.35.gz` 到 tmpfs 后 `Committed_AS` 达 249,492 kB（CommitLimit 254,704，allowed≈239,245）→ mihomo 32-bit arena 预占无法分配；sysctl 1024 后 committed 249,844 → 余 3.8MB，status 也再次超时。删 21MB 缓存 + 恢复 15459 后状态读取恢复。详见文档第四层。
 
 ## CI 回执
 

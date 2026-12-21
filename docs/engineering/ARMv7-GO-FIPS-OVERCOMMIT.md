@@ -146,12 +146,29 @@ Go 32-bit `runtime.mallocinit`（`src/runtime/malloc.go`）会 `sysReserve`：
   manager sha256 `6cbe994dc06de0af1cf783d2d2be329535f5ac4499f5338e34146602964a6a9b`（writable 1,551,032 B）。
 - 本地 `scripts/dev/verify` EXIT=0：standalone digest 不变 `d800c2e1…`；cold upgrade 8388608 B free；
   center digest `d1ebaab8…`。
+## 第四层（2026-12-21 02:25–02:42 PST）：重启后「启动服务」仍 engine_failed
+
+第三层修复后，重启后页面状态读取正常。随后在页面点了「启动服务」(start)：
+
+- 页面进入处理中（operation 7c25c64d… / 之后一次新的 operation），/_api call 返回 working；轮询 status。
+  下载 `engine/mihomo-v1.19.35.gz`（21,064,406 B，02:39 出现；下载约 2–6 分钟），随后 engine 出现 even/odd 目录。
+- 之后 events 新增两条 `{"Code":"fail"}`：**02:31:49** 与 **02:39:38**；页面显示
+  「内核准备失败。请检查路由器可用内存和下载连接，稍后重试。」（`engine_failed`）。
+- 失败时 `Committed_AS 249,492 kB`（CommitLimit 254,704）→ 默认 user_reserve_kbytes=15459 时
+  allowed≈239,245 kB 已被超过 → mihomo（Go 32-bit，**同样的 arena 预占**）起不来。
+  把 user_reserve_kbytes 设 1024（allowed 253,680）后 committed 249,844 → 仅余 3.8MB，
+  连 status RPC 也再次超时（页面「待核对」），未能验证能否起。
+- 删掉 21MB 的 tmpfs 缓存、恢复 15459 后 committed 229,768 → 页面状态读取恢复正常
+  （已配对 / 内核已停止 / 内核准备失败提示）。
+- 结论：**重启后启动内核未通过**。21MB core 缓存在 tmpfs 里按 shmem 计入 commit，加上 mihomo 的
+  32-bit arena 预占，默认预算下起不来；coreproc 不捕获 mihomo stderr（无直接 OOM 文本；以上是
+  Commit/allow 数值与失败时点一致）。修复方向（缓存不落 tmpfs、放宽/自动化 overcommit 预算等）未定。
 ## 边界与未做
 
 - 重启后没有验证「自动启动内核/流量接管」：本次只验证插件注册/配置/配对保留与
   页面 RPC 能重新启动 manager；内核必须由用户启动（与当前「不自动开机」配置一致）。
 - 第三层修复后已用真实浏览器（ego lite）完成加密 status RPC，页面显示「已配对 / 网络总览」；
-  未做重启后的启动内核/四链路真实流量复测。
+  重启后「启动服务」已尝试两次均 engine_failed（见第四层），未做四链流量复测。
 - 升级安装时的 `user_reserve_kbytes` 仍是现场手工临时改动（安装时 1024，装后 15459；重启后默认 15459）；
   代码里尚无自动化，默认 sysctl 下靠 arena overlay 工作。
 - IPv6、DNS/WebRTC、多终端并发、吞吐长稳等仍为 UNKNOWN。
