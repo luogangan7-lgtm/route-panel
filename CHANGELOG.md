@@ -38,6 +38,7 @@
 ### 已知限制（仍为 UNKNOWN）
 
 - 开机自启（当前配置「不自动开机」；整机重启后注册/配置/配对保留、页面路径可启动 manager 已实测）。
+- 整机重启后「启动服务」：两次实测 engine_failed（21MB tmpfs core 缓存 + mihomo 32-bit arena 预占耗尽 strict overcommit 预算）；重启后状态读取正常。
 - IPv6 流量。
 - DNS/WebRTC 防泄漏。
 - 多终端并发与真实浏览器/视频对照。
