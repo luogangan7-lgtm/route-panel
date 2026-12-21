@@ -191,6 +191,7 @@ LAN 接口、地址和掩码来自 NVRAM，测试可以注入。地址必须是 
 | `router_source_add` | 从当前已确认路由器文档追加一个 HTTP 来源：`SourceID`、`SourceURL`、`SourceInterval`（300–86400），可选 `SourcePools`（追加到这些池的成员）与 `AllowHTTP`。随后走同一个 `preview` 确认号流程，页面不需要重建整份文档（网址不回显） |
 | `router_source_remove` | 从当前文档移除 `SourceID` 指定的来源，并从引用它的池成员里删掉（会把池清空时返回 `router_pool`）；同样进入预览确认流程 |
 | `router_memory_fix` | 仅在 `engine_memory` 后使用：把 `/proc/sys/vm/overcommit_memory` 写成 `1`（已为 1 时不写）并直接重试 `router_start`；写入失败返回 `precondition_failed` |
+| `router_conflict_fix` | 仅在 `network_conflict` 后使用：把 nvram `wrs_protect_enable=0`、`qos_enable=0`、`bwdpi_enable=0`、`fc_disable=1`（ctf_disable 为 0 时改 1）并 `nvram commit`，然后直接重试 `router_start`；nvram 失败返回 `precondition_failed` |
 | `status` | 原视图；符合条件时带 `Router`。内核在运行且能读到本机控制器时另带 `Observe`，有记录时带 `Events`。页面据此显示模式、来源、池、规则、DNS、监听、版本、boot 和 applied，并保留本机回环与回退入口 |
 
 `router_source_add` / `router_source_remove` 先读回当前已确认的 `RouterRecord.Profile`（含不回显的 URL），仅在内存里合并来源/池成员，再走 `prepareRouter` 的同一套编译校验与预览/确认号/回退语义。`AllowHTTP` 时会把 `allowInsecureHTTP` 设为 true 后一并校验；没有勾选时明文地址返回 `http_denied`。
@@ -237,3 +238,6 @@ LAN 接口、地址和掩码来自 NVRAM，测试可以注入。地址必须是 
 
 
 `router_memory_fix` 只做 `vm.overcommit_memory=1` 这一项前置信（页面对 `engine_memory` 显示「自动调整内存并重试」按钮）；它不改 nvram 冲突项，`network_conflict` 仍需用户按提示处理。
+
+
+`router_conflict_fix` 会真实关闭 AiProtection/QoS/流量分析/流量缓存等冲突功能（nvram 持久化）——只由页面的「关闭冲突功能并重试」按钮调用，不自动执行。

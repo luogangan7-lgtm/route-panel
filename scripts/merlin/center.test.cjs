@@ -1299,3 +1299,14 @@ test("engine_memory offers automatic memory fix and calls router_memory_fix", as
   await el("prep").onclick();
   assert.equal(calls.at(-1).Action,"router_memory_fix");
 });
+
+test("network_conflict offers automatic conflict fix", async () => {
+  const stopped = routerState({Running:false,Ready:false,Router:{Applied:false}});
+  const conflict = routerState({Code:"network_conflict",Running:false,Ready:false,Router:{Applied:false}});
+  const {el,calls} = await session([stopped,conflict]);
+  assert.equal(el("conflictfix").hidden,true);
+  await el("toggle").onclick();
+  assert.equal(el("conflictfix").hidden,false);
+  await el("conflictfix").onclick();
+  assert.equal(calls.at(-1).Action,"router_conflict_fix");
+});

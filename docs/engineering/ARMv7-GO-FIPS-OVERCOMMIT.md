@@ -235,3 +235,6 @@ RLIMIT_AS 让 sysReserve 失败回退；但 300MB 仍允许 258MB 元数据 → 
 - IPv6、DNS/WebRTC、多终端并发、吞吐长稳等仍为 UNKNOWN。
 
 `engine_memory` 之后页面还有「自动调整内存并重试」按钮 → `router_memory_fix`：把 /proc/sys/vm/overcommit_memory 写成 1 后直接重试 router_start（写失败返回 precondition_failed）。写入只影响本次启动（重启后回到固件值）。
+
+
+`network_conflict` 后页面还新增「关闭冲突功能并重试」按钮 → `router_conflict_fix`：设 nvram `wrs_protect_enable=0, qos_enable=0, bwdpi_enable=0, fc_disable=1`（ctf_disable 0→1）并 commit，然后重试 router_start（nvram 失败 → precondition_failed）。

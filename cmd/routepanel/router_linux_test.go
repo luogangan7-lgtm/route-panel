@@ -1034,3 +1034,56 @@ func TestRouterMemoryFixAction(t *testing.T) {
 		t.Fatalf("write failure = %s", code)
 	}
 }
+
+func TestRouterConflictFixAction(t *testing.T) {
+	eng := &memEngine{}
+	net := &memNet{}
+	p := testPanel(t, eng, net)
+	doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, false)
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	if code := p.execute(panelCommand{Action: "router_stop", Revision: 1}); code != "stopped" {
+		t.Fatal(code)
+	}
+	old := nvramExec
+	defer func() { nvramExec = old }()
+	vals := map[string]string{"wrs_protect_enable": "0", "qos_enable": "0", "bwdpi_enable": "", "fc_disable": "0", "ctf_disable": ""}
+	var calls []string
+	nvramExec = func(args ...string) (string, error) {
+		calls = append(calls, strings.Join(args, " "))
+		switch args[0] {
+		case "get":
+			return vals[args[1]], nil
+		case "set":
+			kv := strings.SplitN(args[1], "=", 2)
+			vals[kv[0]] = kv[1]
+			return "", nil
+		case "commit":
+			return "", nil
+		}
+		return "", fmt.Errorf("unexpected")
+	}
+	if code := p.execute(panelCommand{Action: "router_conflict_fix", Revision: 1}); code != "started" {
+		t.Fatalf("conflict fix start = %s", code)
+	}
+	if vals["bwdpi_enable"] != "0" || vals["fc_disable"] != "1" || vals["wrs_protect_enable"] != "0" || vals["qos_enable"] != "0" {
+		t.Fatalf("nvram values %v", vals)
+	}
+	if !strings.Contains(strings.Join(calls, "|"), "commit") {
+		t.Fatal("nvram commit not called")
+	}
+	if code := p.execute(panelCommand{Action: "router_stop", Revision: 1}); code != "stopped" {
+		t.Fatal(code)
+	}
+	nvramExec = func(args ...string) (string, error) {
+		if args[0] == "get" {
+			return vals[args[1]], nil
+		}
+		return "", fmt.Errorf("denied")
+	}
+	if code := p.execute(panelCommand{Action: "router_conflict_fix", Revision: 1}); code != "precondition_failed" {
+		t.Fatalf("conflict fix write failure = %s", code)
+	}
+}
