@@ -23,7 +23,7 @@
 | A8 | 订阅更新（检查更新/预览差异/确认） | 未做；目前只有 add/remove | 需后端 router_source_update |
 | A9 | 从链接添加规则（F1/F2） | 未做 | 需后端 |
 | A10 | 4 个新设计 PV/SM/PRM/PRC 落回页面 | 未做 | PRM/PRC 的按钮行为已有（router_memory_fix/router_conflict_fix），页面文案还没对齐 Figma |
-| A11 | 内部字段名裸露（来源 ID / 节点池 ID / fallback / defaultNameserver） | 未做 | 等页面改版一起改文案 |
+| A11 | 内部字段名裸露（来源 ID / 节点池 ID / fallback / defaultNameserver） | **部分**：来源/节点池/策略组/规则集改为「名称」，间隔标签中文，路由配置加导语；DNS 字段仍是英文 | 剩下 DNS 高级项待做 |
 
 ## B. 核心功能未做（来自 #157/#160/#161 与文档）
 
@@ -75,3 +75,9 @@
 - 页面构建 65472 / 65536 B（预算只剩 64 B）；`scripts/dev/verify` EXIT=0（TMPDIR=/private/tmp 与 Go PATH）。
 
 - **新暴露（2026-12-21 06:55）**：卸载重装清掉 engine 缓存 → 重装后点启动卡在「首次准备内核」最长 12 分钟（本次 kill manager + 手工放回 mihomo gz 恢复）。待补：升级保留 engine / 页面可取消或重试。
+
+
+### Phase 2 进展（本轮）
+- center.js 用 terser 5.51.4 再压缩 362 B → 页面 65110 B；随后文案清理后 65324 / 65536 B（余 212 B）。
+- 路由配置文案去技术化：来源 ID→来源名称、池 ID→节点池名称、策略组 ID→策略组名称、规则集 ID→规则集名称、间隔标签改中文、加第一句导语、「DNS 与监听（高级）」。
+- center.test.cjs 43/43、verify EXIT=0。

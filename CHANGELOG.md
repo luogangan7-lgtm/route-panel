@@ -8,6 +8,7 @@
 
 ### 新增
 
+- **Phase 2 文案清理**：路由配置里的「来源 ID / 池 ID / 策略组 ID / 规则集 ID」改为「名称」，间隔标签中文，加入门导语；center.js terser 再压缩；页面 65324/65536 B，43/43 tests，verify EXIT=0。
 - **六页导航 UI（Phase 1）**：顶部导航改为 网络总览 / 订阅池 / 订阅管理 / 分流规则 / 带宽实测 / 隐私检查；新增 4 个只读页面（池/来源、规则/规则集/策略组/兜底、运行观测观测值与带宽测速、隐私检查的事实项），并保留编辑路由配置入口；`center.test.cjs` 43/43、verify EXIT=0；页面 65472/65536 B。
 - UI 缺口分析（docs/design/UI-GAP-ANALYSIS.md）+ 4 个新 Figma 设计 Frame（PV 隐私检查 59:251、SM 订阅链接管理 59:322、PRM 内存承诺 59:405、PRC 冲突功能 59:458）；项目推进总览 docs/engineering/PROJECT-PROGRESS-2026-12-21.md。
 
