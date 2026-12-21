@@ -17,14 +17,18 @@ import (
 )
 
 type fakeCenter struct {
-	status domain.CenterStatus
-	result domain.CenterResult
-	acts   []domain.CenterOp
-	reads  int
+	status   domain.CenterStatus
+	result   domain.CenterResult
+	acts     []domain.CenterOp
+	reads    int
+	deadline time.Time
 }
 
-func (f *fakeCenter) CenterWide(context.Context) domain.CenterStatus {
+func (f *fakeCenter) CenterWide(ctx context.Context) domain.CenterStatus {
 	f.reads++
+	if d, ok := ctx.Deadline(); ok {
+		f.deadline = d
+	}
 	return f.status
 }
 
@@ -293,5 +297,30 @@ func TestPanelControllerWorkspaceLayout(t *testing.T) {
 	}
 	if got := centerConfigPath(work, "odd", 0); got != "" {
 		t.Fatalf("followed non-directory workspace %q", got)
+	}
+}
+
+// TestPanelObserveWideDeadline keeps the caller context long enough for the
+// software-center status reader to cover one real traffic stream frame.
+func TestPanelObserveWideDeadline(t *testing.T) {
+	home := t.TempDir()
+	run := t.TempDir()
+	if os.Chmod(home, 0700) != nil || os.Chmod(run, 0700) != nil {
+		t.Fatal("private dirs")
+	}
+	fake := &fakeCenter{status: domain.CenterStatus{State: domain.Observed, Version: "v1.19.35"}}
+	p := &panel{
+		ctx: context.Background(), files: center.Files{Home: home, Run: run}, centerTest: fake,
+		engine: func(r standalone.Request) (standalone.Reply, error) {
+			return standalone.Reply{Status: "ok", Running: true, Revision: 0, PID: 77}, nil
+		},
+	}
+	s := service{p: p, code: "applied"}
+	if out, _ := s.request([]byte(`{"Action":"status"}`)); len(out) == 0 {
+		t.Fatal("status returned nothing")
+	}
+	remaining := time.Until(fake.deadline)
+	if fake.deadline.IsZero() || remaining < 1500*time.Millisecond || remaining > 2000*time.Millisecond {
+		t.Fatalf("status deadline too short for a traffic frame: %s", remaining)
 	}
 }
