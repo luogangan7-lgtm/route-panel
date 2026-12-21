@@ -50,7 +50,7 @@
 | C4 | ~~>2 终端并发~~ **已证**：3 个 TAP 客户端并发（3/3） |
 | C5 | DoH/DoT/DoQ、WebRTC |
 | C6 | 启用 IPv6 的配置下验证 |
-| C7 | 卸载残留 / 升级含旧包的空间余量 |
+| C7 | **部分已证**：卸载后仅留 config + engine cache（new by design）；无散落 scripts/bin；jffs free 26420KB；重装成功。升级旧包余量待做 |
 | C8 | nvram 前置长期取值策略 |
 | C9 | 多时段/多节点吞吐 |
 
