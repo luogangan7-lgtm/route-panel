@@ -121,6 +121,7 @@
 - **边界**：重启后未自动启动内核/接管流量；已用真实浏览器完成加密 status RPC（页面网络总览），未做重启后的四链流量复测；升级安装时 sysctl 1024 仍是现场临时改动（已恢复 15459）。详见 [ARMv7-GO-FIPS-OVERCOMMIT.md](ARMv7-GO-FIPS-OVERCOMMIT.md)。
 - **重启后「启动服务」失败（02:25–02:42 PST）**：两次 start 均结束于 events `Code:"fail"`（02:31:49 / 02:39:38，页面「内核准备失败」，engine_failed）。下载了 21,064,406 B 的 `mihomo-v1.19.35.gz` 到 tmpfs 后 `Committed_AS` 达 249,492 kB（CommitLimit 254,704，allowed≈239,245）→ mihomo 32-bit arena 预占无法分配；sysctl 1024 后 committed 249,844 → 余 3.8MB，status 也再次超时。删 21MB 缓存 + 恢复 15459 后状态读取恢复。详见文档第四层。
 - **第四层续（02:49–03:02 PST）——重启后启动服务跑通（需系统放宽）**：`ulimit -v 250000` 对 Go hello 有效但单独不够（coreproc 解压 56MB image 仍计 commit）；`vm.overcommit_memory=1` 后引擎能起，但需 nvram 前置 `bwdpi_enable=0, fc_disable=1`（否则 network_unavailable）。满足后点「启动服务」→「路由器模式运行中 / 内核运行中 / 已记录套用」，events network 02:55:52 → start 02:57:25，mangle 链 / ipset / ip rule 15900 在。点停止 → 归还清空，Committed_AS 187,200。随后恢复 nvram 原值 + overcommit=2；默认下再启仍 engine_failed。
+- **重启后四链 TAP 复测（03:07–03:08 PST）**：在 overcommit=1 + nvram 前置下（先启动成功）——TCP `LAN_HTTP_OK exit_masked=35.212.143.x hash=d64ec95317e2aad0 frames=6`（同轮 direct 对照 222.244.232.x/728d6a78b1d3cffe）；DNS53_OK；UDP123_OK；BYPASS_DONE；计数 REDIRECT 3/160、DNAT udp53 2/140、TPROXY 5/288。停止→清理→恢复原值。
 
 ## CI 回执
 
