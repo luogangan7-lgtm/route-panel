@@ -14,6 +14,10 @@
 - 观测只读带宽测速窗口（#183）：`observe_measure` 只读回环 `/traffic` 窗口，不发起主动下载。
 - 接管规则改由 `routernet.actions()` 生成并加 golden 断言（#182）；UDP 非 53 TPROXY 端到端判定补齐第四链（#180）。
 
+### 真机验证
+
+- 10 分钟 idle 常驻资源采样（build5，overcommit=1 + nvram 前置）：VmRSS 42.6MB / VmHWM 46.2MB、Threads 7–8、444 USER_HZ ticks/600s（≈0.74% 单核）、Committed_AS 297–302MB、MemAvailable 186–187MB 稳定；结束仍运行，停止后清理还原。
+
 ### 修复
 
 - 路由模式通配监听就绪判定与旧固件 iptables `-w` 兼容（#186，真机实测）。

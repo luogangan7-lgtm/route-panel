@@ -124,6 +124,15 @@
 - **重启后四链 TAP 复测（03:07–03:08 PST）**：在 overcommit=1 + nvram 前置下（先启动成功）——TCP `LAN_HTTP_OK exit_masked=35.212.143.x hash=d64ec95317e2aad0 frames=6`（同轮 direct 对照 222.244.232.x/728d6a78b1d3cffe）；DNS53_OK；UDP123_OK；BYPASS_DONE；计数 REDIRECT 3/160、DNAT udp53 2/140、TPROXY 5/288。停止→清理→恢复原值。
 - **build5 真机复验 network_conflict（03:32–03:42 PST）**：安装 main `d675e06` 包（`1fa7b285…`，2,658,083 B，manager sha `5dd63288…`）。overcommit=1 且 nvram 原值（bwdpi_enable 空）→ 启动服务 → 页面显示「路由器有冲突功能未关闭或状态未知（AiProtection / QoS / 流量分析 / 硬件加速）。没有改成直连。请关闭后重试。」（新 `network_conflict` 文案，旧版为 network_unavailable 的「未接线」）；设 `bwdpi_enable=0, fc_disable=1` → 启动成功（内核运行中）→ 停止 → 清理/还原。本轮 router 侧 GitHub 下载很慢（3 分钟仅 0.7MB），改为浏览器上传已锁定的 21,064,406 B gz（sha `d25c9304…`）到 engine 后启动。
 
+## 10 分钟常驻资源采样（2026-12-21 03:49–04:00 PST）
+
+- 条件：build5（main `4a21223`），overcommit=1 + nvram 前置（bwdpi_enable=0, fc_disable=1），缓存启动。
+- 每 10 秒采样，58 点 / 600s（uptime 4567→5168）；核心进程为 `/proc/self/fd/3 -d /proc/self/fd/4 -f /proc/self/fd/4/config.yaml`（PID 4344）。
+- VmRSS 42,596→42,680 kB（min 41,616，max 46,240）；VmHWM 46,240 kB；Threads 7→8；utime+stime 107→551 = 444 USER_HZ ticks / 600s ≈ 4.44s CPU ≈ 0.74% 单核。
+- Committed_AS 297,012–301,880 kB；MemAvailable 185,996–187,356 kB。
+- 采样结束时服务仍运行、无新 fail 事件；随后停止→清理→还原（nvram 原值 / overcommit=2 / user_reserve=15459，Committed_AS 186,904）。
+- 边界：idle 负载，无持续吞吐；未做主动带宽测速。
+
 ## CI 回执
 
 - main `1de5f93`（合并 PR #186）run `50617649334` 三 job 全 SUCCESS：`TAKEOVER_RESULT=PASS`、`PRE_APPLY_NOT_TAKEOVER=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`KERNEL_TAKEOVER_RESULT=PASS`、`TAKEOVER_VERDICT=PASS`、`KERNEL_TPROXY_COUNTER_PKTS=1`、`KERNEL_REDIRECT_COUNTER_PKTS=1`、`ARMV7_CENTER_RESULT=PASS (16 tests)`、`ARMV7_BOTH_RESULT=PASS (35 tests)`。
@@ -136,7 +145,7 @@
 
 - 整机重启后注册/配置/配对保留与页面 RPC 可启动 manager 已做（2026-12-21）；未验证开机自启（当前配置为「不自动开机」）；未做断电/崩溃恢复演练。
 - 未做 IPv6 流量验证（配置固定 `ipv6: false`）。
-- 未做吞吐/CPU/RSS/长时间稳定性/主动带宽测速；未做 DNS 泄漏、WebRTC 检测；未做独立浏览器直达/视频播放对照。
+- 已做 10 分钟 idle 资源采样（2026-12-21：RSS 42.6MB / VmHWM 46.2MB、约 0.74% 单核、线程 7–8）；未做持续吞吐 / 主动带宽测速 / 长于 10 分钟的稳定性；未做 DNS 泄漏、WebRTC 检测；未做独立浏览器直达/视频播放对照。
 - 未验证多终端并发与不同操作系统真实终端；本次 LAN 客户端为 TAP 用户态构造帧。
 - 未恢复既有配对备份 `/jffs/routepanel-center.pre-pair-reset`（保留在设备上）；当前配对为本次重装后的浏览器。
 - 节点订阅信息、出口地址、设备管理与登录信息不在文档与仓库中出现。
