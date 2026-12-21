@@ -23,7 +23,7 @@ import (
 // centerAPI is the loopback controller seam. Tests substitute it; production
 // builds it from the private core config and never puts the secret on the view.
 type centerAPI interface {
-	Center(context.Context) domain.CenterStatus
+	CenterWide(context.Context) domain.CenterStatus
 	CenterAct(context.Context, domain.CenterOp) domain.CenterResult
 }
 
@@ -59,8 +59,10 @@ func (p *panel) attachRuntime(v *panelView, r standalone.Reply) {
 		if parent == nil {
 			parent = context.Background()
 		}
-		ctx, cancel := context.WithTimeout(parent, 500*time.Millisecond)
-		st = api.Center(ctx)
+		// A status read waits for one Mihomo /traffic stream frame (~1s), so the
+		// caller context must outlast the adapter's read budget.
+		ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+		st = api.CenterWide(ctx)
 		cancel()
 		st.PID = r.PID
 	}

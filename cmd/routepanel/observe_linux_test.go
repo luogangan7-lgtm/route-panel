@@ -23,7 +23,7 @@ type fakeCenter struct {
 	reads  int
 }
 
-func (f *fakeCenter) Center(context.Context) domain.CenterStatus {
+func (f *fakeCenter) CenterWide(context.Context) domain.CenterStatus {
 	f.reads++
 	return f.status
 }
