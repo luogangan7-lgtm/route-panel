@@ -46,3 +46,8 @@
 - [CENTER.md](../engineering/CENTER.md)
 - [DEVICE-A05-READINESS.md](../engineering/DEVICE-A05-READINESS.md)
 - [UI-GAP-ANALYSIS.md](../design/UI-GAP-ANALYSIS.md)
+
+
+## 收口更新（2026-12-21 晚）
+- 最新 main b022793；build12 真机烟测通过。
+- 全项目缺口收口：docs/engineering/GAP-CLOSURE-2026-12-21.md；剩余开放项在 GAP-REGISTER。
