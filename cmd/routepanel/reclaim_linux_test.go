@@ -38,8 +38,10 @@ func fakeProc(t *testing.T, procs map[int][2]string) (string, func()) {
 		if coreNames[filepath.Base(argv0)] {
 			targetName = filepath.Base(argv0)
 		}
+		// Multiple entries may share the same neutral target; keep it writable
+		// so a second WriteFile does not fail with permission denied.
 		target := filepath.Join(root, targetName)
-		if err := os.WriteFile(target, []byte("elf"), 0500); err != nil {
+		if err := os.WriteFile(target, []byte("elf"), 0644); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Symlink(target, filepath.Join(dir, "exe")); err != nil {
