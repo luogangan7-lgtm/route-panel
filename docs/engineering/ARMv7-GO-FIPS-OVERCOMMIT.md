@@ -163,6 +163,47 @@ Go 32-bit `runtime.mallocinit`（`src/runtime/malloc.go`）会 `sysReserve`：
 - 结论：**重启后启动内核未通过**。21MB core 缓存在 tmpfs 里按 shmem 计入 commit，加上 mihomo 的
   32-bit arena 预占，默认预算下起不来；coreproc 不捕获 mihomo stderr（无直接 OOM 文本；以上是
   Commit/allow 数值与失败时点一致）。修复方向（缓存不落 tmpfs、放宽/自动化 overcommit 预算等）未定。
+## 第四层续（2026-12-21 02:49–03:02 PST）：sysctl + nvram 前置跑通重启后「启动服务」
+
+### RLIMIT_AS 实测（Go 1.26 hello）
+
+把此前 Go 1.26.11 armv7 hello（无 overlay）放到 /tmp/gohello-test：无 limit → RC=2
+`runtime: out of memory`；`ulimit -v 250000` → GOHELLO_OK；`ulimit -v 200000` → GOHELLO_OK；
+`ulimit -v 300000` → RC=2 OOM。32-bit arena 预留（~258MB 元数据 + 512MB arena）可以用
+RLIMIT_AS 让 sysReserve 失败回退；但 300MB 仍允许 258MB 元数据 → 仍扣满 user_reserve。
+
+### panel 在 RLIMIT_AS=250000 下重启 + 缓存 core
+
+- 用 `ulimit -v 250000; ... manager panel` 重启 panel（PID 11715，VSZ 16,060 kB）→ status 正常。
+- wget 直下 `mihomo-v1.19.35.gz`（21,064,406 B；sha256 `d25c9304…` 匹配）置于 engine/（0400）。
+- 点「启动服务」→ 数秒内 fail（events 02:54:49）。原因：`coreproc.GzipImage.open` 把 21MB gz 解压成
+  `image` 56,164,478 B（tmpfs shmem，仍计入 Committed_AS）→ commit 仍爆；RLIMIT_AS 只管单进程
+  地址空间，管不到 shmem。
+
+### vm.overcommit_memory=1 → 越过引擎 → 遇 nvram 前置
+
+- `echo 1 > /proc/sys/vm/overcommit_memory` → 点「启动服务」→ 不再是 engine_failed，而是
+  「路由器网络尚未接线。没有改成直连。请核对已确认配置。」（network_unavailable）。
+- nvram 回读：`wrs_protect_enable=0`、`qos_enable=0`、**`bwdpi_enable=""`**、`fc_disable=0`、
+  `ctf_disable=""`。`routernet.evalConflicts` 要求 wrs/qos/bwdpi ∈{0,1}（bwdpi 空 → ErrUnknown →
+  mapNet → network_unavailable），且加速项需关（fc_disable=1 或 ctf_disable=1）。
+- `nvram set bwdpi_enable=0; nvram set fc_disable=1; nvram commit` 后再点「启动服务」：**成功**。
+  页面「路由器模式运行中 / 内核运行中 / 已记录套用」；events：network 02:55:52 → start 02:57:25；
+  `iptables -t mangle -S` 有 routepanel_mangle、ipset routepanel_bypass、ip rule 15900；
+  Committed_AS 296,524（overcommit=1）。
+- 点「停止服务」：页面「代理已停止。已确认配置仍保留，没有改成直连。」；无 mihomo、无链、无 ipset、
+  无 rule；Committed_AS 187,200。
+- 现场还原：nvram `bwdpi_enable=` / `fc_disable=0`，`vm.overcommit_memory=2`，user_reserve_kbytes=15459。
+- 随后在 overcommit=2、Committed_AS 186,716 下再点启动 → 仍 engine_failed（02:58:42）。
+  56MB image 再加进来仍顶穿。
+
+### 结论（重启后启动服务的前提）
+
+- 默认 `vm.overcommit_memory=2`：engine_failed，无法启动。
+- 放宽 `vm.overcommit_memory=1` 后：内核能起；但需 nvram 前置 `bwdpi_enable=0, fc_disable=1`
+  （否则 network_unavailable）。
+- RLIMIT_AS 单独不足：coreproc 解压的 56MB image（tmpfs shmem）仍计 commit。
+- 以上均为现场手工临时改动，**未自动化**；未做四链 TAP 流量复测；未验证 overcommit=1 下长期运行。
 ## 边界与未做
 
 - 重启后没有验证「自动启动内核/流量接管」：本次只验证插件注册/配置/配对保留与

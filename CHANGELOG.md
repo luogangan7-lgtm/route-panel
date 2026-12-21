@@ -38,7 +38,7 @@
 ### 已知限制（仍为 UNKNOWN）
 
 - 开机自启（当前配置「不自动开机」；整机重启后注册/配置/配对保留、页面路径可启动 manager 已实测）。
-- 整机重启后「启动服务」：两次实测 engine_failed（21MB tmpfs core 缓存 + mihomo 32-bit arena 预占耗尽 strict overcommit 预算）；重启后状态读取正常。
+- 整机重启后「启动服务」：两次实测 engine_failed（21MB tmpfs core 缓存 + mihomo 32-bit arena 预占耗尽 strict overcommit 预算）；重启后状态读取正常。后续：`vm.overcommit_memory=1` + nvram 前置（`bwdpi_enable=0, fc_disable=1`） + `ulimit -v` panel 后「启动服务」成功（页面内核运行中，events network→start），停止归还后恢复现场；默认 overcommit=2 仍失败。
 - IPv6 流量。
 - DNS/WebRTC 防泄漏。
 - 多终端并发与真实浏览器/视频对照。
