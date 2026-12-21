@@ -582,3 +582,17 @@ func sawArgv(calls [][]string, a, b string) bool {
 	}
 	return false
 }
+
+func TestConflictSettingsGetActionableCode(t *testing.T) {
+	for _, failure := range []*routernet.Failure{
+		{Kind: routernet.ErrUnknown, Step: "conflict"},
+		{Kind: routernet.ErrConflict, Step: "conflict"},
+	} {
+		if got := networkCode(mapNet(failure)); got != "network_conflict" {
+			t.Fatalf("conflict settings mapped to %q, want network_conflict", got)
+		}
+	}
+	if got := networkCode(mapNet(&routernet.Failure{Kind: routernet.ErrUnknown, Step: "iptables"})); got != "network_unavailable" {
+		t.Fatalf("other unknown failure = %q", got)
+	}
+}

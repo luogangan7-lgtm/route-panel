@@ -49,6 +49,7 @@ type networkPlan struct {
 }
 
 var errNetworkUnavailable = errors.New("network_unavailable")
+var errNetworkConflict = errors.New("network_conflict")
 
 type routerDraft struct {
 	profile  json.RawMessage
@@ -152,6 +153,9 @@ func (p *panel) holdCore(initial bool) bool {
 }
 
 func networkCode(err error) string {
+	if errors.Is(err, errNetworkConflict) {
+		return "network_conflict"
+	}
 	if errors.Is(err, errNetworkUnavailable) {
 		return "network_unavailable"
 	}

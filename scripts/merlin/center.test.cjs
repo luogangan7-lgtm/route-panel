@@ -1237,3 +1237,17 @@ test("measure event is labelled and unknown event codes stay hidden", async () =
   assert.match(events,/测速/);
   assert.equal(events.includes("secret.invalid"),false);
 });
+
+test("network_conflict explains conflicting router settings without claiming takeover", async () => {
+  const stopped = routerState({Running:false,Ready:false,Router:{Applied:false}});
+  const conflict = routerState({Code:"network_conflict",Running:false,Ready:false,Router:{Applied:false,Sources:[{ID:"kept",Type:"http"}]}});
+  const {el,calls} = await session([stopped,conflict]);
+  assert.equal(el("toggle").textContent,"启动服务");
+  await el("toggle").onclick();
+  assert.equal(calls.at(-1).Action,"router_start");
+  assert.match(el("note").textContent,/冲突/);
+  assert.match(el("note").textContent,/没有改成直连/);
+  assert.equal(el("note").textContent.includes("已接管"),false);
+  assert.equal(el("lan").textContent,"未接管");
+  assert.match(el("routerSources").textContent,/kept · http · 订阅/);
+});
