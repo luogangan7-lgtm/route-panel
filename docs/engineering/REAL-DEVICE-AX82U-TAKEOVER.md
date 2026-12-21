@@ -192,6 +192,19 @@
 - 随后停止 → 无 mihomo/链/ipset/rule → 还原 nvram 原值（bwdpi_enable=、fc_disable=0）、overcommit=2、user_reserve=15459（Committed_AS 238,652）。
 - 边界：一键会真实改 nvram 并持久化（关闭 AiProtection/QoS/流量分析/流量缓存等），仅由按钮触发。
 
+## 整套 E2E 单线真机复测（2026-12-21 06:12–06:15 PST，build9 `67927cd`）
+
+用用户提供的订阅链接走完一条用户路径（URL 不写入文档）：起始：已配对 / 内核已停止 / 版本 4（单来源 sub）/ overcommit=2 / user_reserve=15459 / nvram 原值。
+
+1. 点「启动服务」→ `engine_memory` 文案 + 「自动调整内存并重试」→ 点击 → overcommit=1 → `network_conflict` 文案 + 「关闭冲突功能并重试」→ 点击 → nvram `bwdpi_enable=0, fc_disable=1` → **运行中**。
+2. 订阅管理 → 路由器模式 · 订阅链接：录入该 URL 为来源 `e2e`（interval 3600、加入 `pool`、允许明文）→ 路由预览「来源 sub · e2e；节点池 pool · select · sub e2e」→ 确认切换 → **版本 5**。
+3. TAP 四链复测：TCP `LAN_HTTP_OK exit_masked=35.212.143.x hash=d64ec95317e2aad0 frames=6`；`DNS53_OK` 116/an4；`UDP123_OK`；`BYPASS_DONE`。计数 DNAT udp53 1/59、REDIRECT tcp 1/40、TPROXY 2/152、bypass RETURN 3/140。
+4. 订阅管理 → 删除 e2e → 预览 → 确认切换 → **版本 6**（回到单来源 sub）。
+5. 停止 → 无 mihomo/链/ipset/rule → 还原 nvram 原值、overcommit=2、user_reserve=15459（Committed_AS 240,436）。
+6. events：fail 06:12:53 → network 06:13:10 → start 06:13:27 → preview 06:13:44 → apply 06:13:57 → preview 06:14:47 → apply 06:14:58 → stop 06:15:05。
+
+边界：`e2e` 来源复用了原有 `sub` 的同一条 URL（未测试第二条不同内容的订阅）；TAP 仍为用户态构造帧。
+
 ## CI 回执
 
 - main `1de5f93`（合并 PR #186）run `50617649334` 三 job 全 SUCCESS：`TAKEOVER_RESULT=PASS`、`PRE_APPLY_NOT_TAKEOVER=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`KERNEL_TAKEOVER_RESULT=PASS`、`TAKEOVER_VERDICT=PASS`、`KERNEL_TPROXY_COUNTER_PKTS=1`、`KERNEL_REDIRECT_COUNTER_PKTS=1`、`ARMV7_CENTER_RESULT=PASS (16 tests)`、`ARMV7_BOTH_RESULT=PASS (35 tests)`。

@@ -18,6 +18,8 @@
 
 ### 真机验证
 
+- 整套 E2E（build9，06:12–06:15）：启动前置一键（engine_memory→内存修复→network_conflict→冲突修复）→ 录入用户订阅链接为来源 e2e（版本 5）→ 四链 TAP 通过 → 删除 e2e（版本 6）→ 停止还原。
+
 - build9 真机验证 router_conflict_fix（main 67927cd，f31fc05a…）：engine_memory → 内存一键 → network_conflict → 「关闭冲突功能并重试」→ nvram 回读 bwdpi=0/fc_disable=1 → 启动成功；停止后还原。
 
 - build8 真机验证 router_memory_fix（main 589457e，d5ef35d2…）：engine_memory → 「自动调整内存并重试」→ overcommit=1 → 重试启动 → network_conflict → 设 nvram 前置 → 运行中；停止后还原。
