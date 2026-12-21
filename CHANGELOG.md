@@ -21,6 +21,7 @@
 
 ### 真机验证
 
+- **build10 六页导航真机实测**（main 1506dc6，2668515 B，sha baf87b12…）：卸载→重装→页面六导航 → 启动前置 chain → 带宽实测观测读数（Mihomo v1.19.35/PID 12058/rule/sub:0）→ TAP 四链通过 → 停止还原。详见 docs/engineering/BUILD10-SIX-PAGE-DEVICE-TEST.md。
 - 整套 E2E（build9，06:12–06:15）：启动前置一键（engine_memory→内存修复→network_conflict→冲突修复）→ 录入用户订阅链接为来源 e2e（版本 5）→ 四链 TAP 通过 → 删除 e2e（版本 6）→ 停止还原。
 
 - build9 真机验证 router_conflict_fix（main 67927cd，f31fc05a…）：engine_memory → 内存一键 → network_conflict → 「关闭冲突功能并重试」→ nvram 回读 bwdpi=0/fc_disable=1 → 启动成功；停止后还原。
