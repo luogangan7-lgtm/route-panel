@@ -17,7 +17,7 @@ root = source.parents[1]
 _overlays = []
 
 
-def armv7_env(base):
+def armv7_env(base, arena=False):
     # Go 1.26/1.27 leaves a 32 MiB FIPS entropy scratch buffer in .noptrbss.
     # Strict-overcommit routers charge it at exec and refuse to start a binary
     # that worked before reboot (golang/go#81505). The device build never
@@ -44,8 +44,31 @@ def armv7_env(base):
     patched = Path(overlay.name) / "entropy.go"
     patched.write_text(text.replace(kind, "type ScratchBuffer [1 << 20]byte", 1).replace(
         mask, "idx := (lcgState >> 6) & (1<<20 - 1)", 1))
+    replacements = {str(entropy): str(patched)}
+    if arena:
+        # Go's 32-bit mallocinit also pre-reserves a 512 MiB arena and ~258 MiB
+        # of arena metadata. Those PROT_NONE mappings are not committed, but
+        # Linux's strict overcommit subtracts min(mm->total_vm/32,
+        # user_reserve_kbytes) from the allowed commit; at 770 MiB total_vm
+        # that is the whole 15459 kB user reserve and the next manager's
+        # first 4 MiB heap arena no longer fits. Skipping the optional
+        # up-front heap reservation makes sysAlloc use the same on-demand
+        # arenaHints path as 64-bit Go. Only the center manager needs it:
+        # the standalone package has no room for one more 4 KiB block.
+        malloc = goroot / "src/runtime/malloc.go"
+        malloc_text = malloc.read_text()
+        arena_block = ("\t\tarenaSizes := []uintptr{\n"
+                       "\t\t\t512 << 20,\n"
+                       "\t\t\t256 << 20,\n"
+                       "\t\t\t128 << 20,\n"
+                       "\t\t}\n")
+        if arena_block not in malloc_text:
+            raise RuntimeError("unsupported Go 32-bit arena reservation layout; refusing to patch")
+        patched_malloc = Path(overlay.name) / "malloc.go"
+        patched_malloc.write_text(malloc_text.replace(arena_block, "\t\tarenaSizes := []uintptr{}\n", 1))
+        replacements[str(malloc)] = str(patched_malloc)
     spec = Path(overlay.name) / "overlay.json"
-    spec.write_text(json.dumps({"Replace": {str(entropy): str(patched)}}))
+    spec.write_text(json.dumps({"Replace": replacements}))
     if any(c.isspace() for c in str(spec)):
         raise RuntimeError("overlay path must not contain whitespace")
     _overlays.append(overlay)
@@ -53,8 +76,11 @@ def armv7_env(base):
     return base
 
 
-env = armv7_env({**os.environ, "GOTOOLCHAIN": "local", "GOWORK": "off", "CGO_ENABLED": "0"})
+_device_env = {"GOTOOLCHAIN": "local", "GOWORK": "off", "CGO_ENABLED": "0"}
+env = armv7_env({**os.environ, **_device_env})
+center_env = armv7_env({**os.environ, **_device_env}, arena=True)
 env.pop("ROUTEPANEL_MIHOMO_TOKEN", None)
+center_env.pop("ROUTEPANEL_MIHOMO_TOKEN", None)
 
 
 def digest(data):

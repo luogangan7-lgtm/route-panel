@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-from package import archive, digest, env, installers, root, source
+from package import archive, center_env, digest, env, installers, root, source
 
 
 def page():
@@ -32,7 +32,7 @@ def build():
         subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-mod=readonly",
                         "-gcflags=all=-l", "-gcflags=encoding/json=", "-tags=routepanel_center,nethttpomithttp2,routepanel_router",
                         "-ldflags=-s -w", "-o", binary, "./cmd/routepanel"],
-                       cwd=root, env={**env, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7"}, check=True)
+                       cwd=root, env={**center_env, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7"}, check=True)
         manager = binary.read_bytes()
     packed = archive({"manager": manager}, "routepanel-center")
     loader = (source / "center-loader.sh").read_text().replace("@MANAGER@", digest(manager))

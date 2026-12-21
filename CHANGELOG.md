@@ -28,6 +28,7 @@
 - 软件中心观测并行读取并避免失败帧缓存（#198）。
 - 软件中心 memo 回收改用可注入时钟，避免空闲条目滞留（#199）。
 - ARMv7 设备构建用 Go `-overlay` 把 FIPS entropy `ScratchBuffer` 从 32 MiB 缩到 1 MiB，并在 `verify.py` 增加可写 PT_LOAD ≤ 4 MiB 断言，修复严格 overcommit 路由器整机重启后 manager OOM 无法启动（真机实测）。详见 `docs/engineering/ARMv7-GO-FIPS-OVERCOMMIT.md`。
+- 再去掉 center manager 的 Go 32-bit 512 MiB arena 预占（仅 `center_env` 的 overlay），修复整机重启后真实浏览器 status RPC 仍 OOM（真机实测；panel VSZ 527 MB→16,060 kB）。
 
 ### 真机实测
 
