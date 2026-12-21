@@ -55,3 +55,29 @@
 5. **订阅池、分流规则、带宽实测**：功能缺口最大，需后端先补数据/动作；Figma 已有现成设计（N、R、B 系列）。
 
 所有新增设计仅存在于 Figma；未改 HTML/JS 实现。当前实现的 `source ID`/`节点池` 等内部措辞在实现迭代时按设计改成人话。
+
+---
+
+## 复核更新（2026-12-21 深夜 · UI 点击跳动收口）
+
+> 上文「现状」写于六页落地前，已过时。以本段实时复核为准。
+
+**检视方式（本轮直接证据）**：`ego-browser` TaskSpace `rp-figma-probe` 打开 Figma 文件 `nELfoiFKIoc7X8sO98kBVR`（页面 `01 · RoutePanel`），展开 Layers 树直接读取。截图证据：[画布总览](previews/figma-live-canvas-2026-12-21.png)、[展开图层面板](previews/figma-live-layers-2026-12-21.png)（本轮实时截取，随仓库保存）。
+
+**Figma 实时图层树**：`01 · RoutePanel` 页共 **44 个顶层 Frame**（DOM `treegrid` 中 `aria-label="Frame"` 计数 = 44）。六页 IA 的桌面版与手机版均齐全：
+
+| 页面 | Figma Frame（本轮实时读取） |
+| --- | --- |
+| 网络总览 | `O · 网络总览`、`OF · 家庭 · 默认池回读`、`OH · 旅行 · 默认池回读`、`MF/MFO · 手机 · 网络总览` |
+| 订阅池 | `N · 合并优选`、`NF/NH/NT/NTF/NTH`、`N9 · 3 条订阅`、`NREF`、`NY · 默认池暂无可用节点` |
+| 订阅管理 | `SF/SA/SV/SAV/SD/SAD/U`、`S3/S3OK/S3PV`、`ST/STC · 旅行订阅`、`SM · 订阅链接管理` |
+| 分流规则 | `R/RC/RL/RE/RV/RD/RA/RAA`、`RFR/RTR/RDF/REF`、`VIEW R1/R1A/R2/R2A`、`MR/MRV/MRD` |
+| 带宽实测 | `B · 带宽实测`、`BW`、`BM`、`BD`、`BUE · 扩展实测` |
+| 隐私检查 | `P · 隐私检查`、`PV · 隐私检查`（均存在，纠正上文「无 Frame」的过时结论） |
+| 启动前置 | `PRM · 启动失败 · 内存承诺`、`PRC · 启动失败 · 冲突功能` |
+
+**缺口判定**：六页 IA 层面**无缺口**——Figma 44 帧已覆盖全部六页（含桌面/手机），当前 UI 六导航 `home/pool/subs/rules/bandwidth/navPrivacy` 与之逐页对应。`route`（路由配置）在 `center.html` 是 `hidden` 的内部按钮，供 `ke()` 预览流程使用，按权威文档（`GAP-REGISTER`/`GAP-CLOSURE`/`BUILD10`）本就不属于六页 IA，不构成设计缺口。
+
+**Figma 写入工具现状（如实记录）**：本 WorkBuddy 会话未注入 `use_figma`；dsh 的 `dsh-to-figma@0.5.0` 桥（`~/.dsh/figma`，127.0.0.1:3055）是 DSH 进程内 MCP 工具，外部 HTTP 仅能 `/connect`+`/poll`，无法入队写操作。Figma 网页版本会话为游客态（`Sign up to comment, edit, inspect and more`），只读不可写。Figma 桌面 MCP（3845）未开启。故本轮**未新增 Figma Frame**——因实时检视确认无缺口，且无可用写入通路。若后续需新增设计帧，须在 DSH 端执行 `use_figma`（非 Claude 车道，用户点名可用）。
+
+**结论**：UI 已对标 Figma 六页 IA，逐页对齐；控制页点击跳动已在真机复核修复（见 `PROJECT-PROGRESS` 深夜收口段）。本轮无需 gap-fill 写入，故未产生新的 Figma 节点变更。
