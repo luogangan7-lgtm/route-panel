@@ -133,6 +133,12 @@
 - 采样结束时服务仍运行、无新 fail 事件；随后停止→清理→还原（nvram 原值 / overcommit=2 / user_reserve=15459，Committed_AS 186,904）。
 - 边界：idle 负载，无持续吞吐；未做主动带宽测速。
 
+## 外部 DNS 泄漏面与 IPv6 状态（2026-12-21 04:05–04:08 PST）
+
+- **IPv6**：`nvram ipv6_service=disabled`；`ip -6 addr show br0` 无地址、无 IPv6 路由、`/proc/net/if_inet6` 无条目。当前配置（固定 `ipv6: false`）无 IPv6 泄漏面；未在启用 IPv6 的配置下验证。
+- **DNS**：路由模式运行中，LAN TAP 客户端向外部解析器 `8.8.8.8:53` 与 `114.114.114.114:53` 发 UDP DNS 查询，均得 `DNS53_OK resp_len=116 id_match=true rcode=0 qd=1 an=4`（src 为原目标地址，conntrack 反向 NAT）；`routepanel_nat` 的 `DNAT udp dpt:domain` 计数器 2/118 即本次两次查询。→ 明文 UDP DNS 被 DNAT 到 192.168.50.1:23453，无泄漏到外部解析器。
+- 边界：未测 DoH/DoT/DoQ（客户端自带加密解析）与 WebRTC；未在启用 IPv6 的配置下验证。停止后清理并可回退（nvram 原值 / overcommit=2 / user_reserve=15459，Committed_AS 191,216）。
+
 ## CI 回执
 
 - main `1de5f93`（合并 PR #186）run `50617649334` 三 job 全 SUCCESS：`TAKEOVER_RESULT=PASS`、`PRE_APPLY_NOT_TAKEOVER=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`KERNEL_TAKEOVER_RESULT=PASS`、`TAKEOVER_VERDICT=PASS`、`KERNEL_TPROXY_COUNTER_PKTS=1`、`KERNEL_REDIRECT_COUNTER_PKTS=1`、`ARMV7_CENTER_RESULT=PASS (16 tests)`、`ARMV7_BOTH_RESULT=PASS (35 tests)`。
@@ -144,8 +150,8 @@
 ## 未做与 UNKNOWN（不把本次实测外推）
 
 - 整机重启后注册/配置/配对保留与页面 RPC 可启动 manager 已做（2026-12-21）；未验证开机自启（当前配置为「不自动开机」）；未做断电/崩溃恢复演练。
-- 未做 IPv6 流量验证（配置固定 `ipv6: false`）。
-- 已做 10 分钟 idle 资源采样（2026-12-21：RSS 42.6MB / VmHWM 46.2MB、约 0.74% 单核、线程 7–8）；未做持续吞吐 / 主动带宽测速 / 长于 10 分钟的稳定性；未做 DNS 泄漏、WebRTC 检测；未做独立浏览器直达/视频播放对照。
+- IPv6：`nvram ipv6_service=disabled`，br0 无 IPv6 地址/路由，当前配置（固定 `ipv6: false`）无 IPv6 泄漏面；未在启用 IPv6 的配置下做流量验证。
+- 已做 10 分钟 idle 资源采样（2026-12-21：RSS 42.6MB / VmHWM 46.2MB、约 0.74% 单核、线程 7–8）；未做持续吞吐 / 主动带宽测速 / 长于 10 分钟的稳定性；已做明文 UDP DNS 外部解析器泄漏测试（8.8.8.8 / 114.114.114.114 → DNAT 23453，OK）；未做 DoH/DoT、WebRTC 检测；未做独立浏览器直达/视频播放对照。
 - 未验证多终端并发与不同操作系统真实终端；本次 LAN 客户端为 TAP 用户态构造帧。
 - 未恢复既有配对备份 `/jffs/routepanel-center.pre-pair-reset`（保留在设备上）；当前配对为本次重装后的浏览器。
 - 节点订阅信息、出口地址、设备管理与登录信息不在文档与仓库中出现。
