@@ -29,7 +29,7 @@
 - 当浏览器支持 [Compression Streams](https://compression.spec.whatwg.org/#compression-stream) 且能缩小本地文档时，先在本机用 gzip 压缩。路由器使用 [Go 1.26.11 gzip.Reader](https://pkg.go.dev/compress/gzip@go1.26.11#Reader)，只接受单成员、无尾随数据且通过完整性检查的内容，压缩前后都限制为 256 KiB。未压缩路径的上限和校验相同。以上接口于 2026-12-16 UTC 核对。
 - 依赖可信 HTTPS、固件用户页的登录隔离、同源代码、路由器管理员和浏览器配置文件。拥有同源脚本权限的代码仍可能调用浏览器中的密钥。配对不提供浏览器配置文件内的用户隔离，也不将固件原有登录状态转为可由插件后端查询的会话。不能将固件调度器当作授权方。
 - 不开启公网入口、SSH 或后台自动更新。透明转发只在用户确认的完整接管计划上，由软件中心调用 `routernet` 安装 LAN 侧自有规则；不满足规则时拒绝或只清理。开机标记可以登记和撤销，helper 不在开机时改防火墙或拉起内核。设备自身的认证和保密条件不足时维持停机。日志和端到端证据不得包含真实链接、凭据、私有配置或可用的邀请。
-- 2026-12-16：#159 只增加未接入配对命令的流量接管适配器。软件中心路径仍不调用它，不改 dnsmasq，不写开机脚本，也不接触真实转发规则。透明转发仍须单独授权后才可能启用。固定资源、DNS 只做私网 DNAT、表 159 / 优先级 15900 的冲突策略见 [路由器模式说明](../engineering/CENTER.md#流量接管适配器未接入)。
+- 2026-12-16：#159 只增加当时尚未接入配对命令的流量接管适配器。软件中心路径当时仍不调用它，不改 dnsmasq，不写开机脚本，也不接触真实转发规则。透明转发须单独授权后才可能启用（后续已在真机授权下闭环验证，见[真机实测记录](../engineering/REAL-DEVICE-AX82U-TAKEOVER.md)）。固定资源、DNS 只做私网 DNAT、表 159 / 优先级 15900 的冲突策略见 [路由器模式说明](../engineering/CENTER.md#流量接管适配器接线规则与边界)。
 - [软件中心开发指南](https://github.com/koolshare/rogsoft/blob/9452f155b7386f5ac5912324d7430da015f45c60/%E5%8D%8E%E7%A1%95%E8%B7%AF%E7%94%B1%E5%99%A8%E8%BD%AF%E4%BB%B6%E4%B8%AD%E5%BF%83%E5%BC%80%E5%8F%91%E6%8C%87%E5%8D%97.md#L101-L117) 用于固定方法、空配置和返回约定。[Web Cryptography](https://www.w3.org/TR/WebCryptoAPI/) 与 [Go 1.26 密码库](https://pkg.go.dev/crypto/cipher@go1.26.11#NewGCMWithRandomNonce) 用于两端互操作。资料核对于 2026-12-16 UTC。
 
 ## 验收

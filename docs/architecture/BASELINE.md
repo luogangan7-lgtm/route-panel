@@ -247,4 +247,6 @@ sequenceDiagram
 | A04 订阅与规则写回 | 模拟源变更、版本冲突、无效更新、掉电、重启、远程超时逐项验证。验证多源同名、独立刷新、原链接更新与批量冲突。核对 8 组基线、15 条本地规则与首条命中只出现批准的差异，验证回退可用 | 禁用持久写入，不用用户实机做首次破坏性演练 |
 | A05 实机交付 | 另获实机授权。量测 CPU、RSS、JFFS 和高峰转发。检查 DDNSTO 可恢复、内外网、DNS、WebRTC、TCP/UDP 和 IPv6。核对上次已知可用版本的恢复演练 | 不发布，不报已兼容 |
 
+A05 现状（2026-12-21）：路由模式 LAN TCP/UDP 接管、bypass 负对照、停止清理与再次接管，以及运行观测读数已在 ASUS RT-AX82U V2 真机多轮闭环验证（见[真机实测记录](../engineering/REAL-DEVICE-AX82U-TAKEOVER.md)）。重启持久化/开机自启、IPv6、DNS/WebRTC 防泄漏、多终端并发、CPU/RSS/JFFS 高峰量测与主动带宽测速仍为 UNKNOWN，不据此宣称「已兼容华硕实机」。
+
 约束如何检查见 [开发规范](../engineering/DEVELOPMENT.md)。选型和升级信号见 [ADR 0001](../adr/0001-control-plane.md)。交互设计与来源见 [设计说明](../design/PROTOTYPE.md)。架构和示例测试通过只说明设计可审阅，不能推出路由器运行通过。

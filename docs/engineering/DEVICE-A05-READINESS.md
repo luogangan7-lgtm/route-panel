@@ -1,7 +1,7 @@
-# 实机 A05 / #85 授权前就绪清单（部分已授权实测，剩余项 WAITING_APPROVAL）
+# 实机 A05 / #85 授权前就绪清单（接管闭环已证，剩余项 WAITING_APPROVAL）
 
-日期：2026-12-20Z　代码基准：main `1de5f93`（PR #186 合入后）；观测修复 PR #187
-状态：**部分授权实测已完成**。2026-12-20 用户提供真机管理权限并授权真机实测，已完成路由模式 LAN TCP/UDP 接管、bypass、停止清理与重启接管实测（脱敏记录见 `REAL-DEVICE-AX82U-TAKEOVER.md`），测试后停止服务并还原 NVRAM。剩余项仍为 **WAITING_APPROVAL**。
+日期：2026-12-21Z　代码基准：main `7518f56`（PR #199 合入后）
+状态：**接管闭环已多轮实测**。路由模式 LAN TCP/UDP 接管、bypass、停止清理与重启接管，以及运行观测读数（内核/模式/出口/来源/延迟/上下行/活跃连接）均已真机验证（脱敏记录见 `REAL-DEVICE-AX82U-TAKEOVER.md`，含 `1de5f93`/`8b3e978`/`d27d7ca`/`a22c84d`/`7518f56` 五轮复测）。测试后均已停止服务并还原 NVRAM。重启持久化、IPv6、DNS/WebRTC 泄漏、多终端并发与 CPU/RSS/JFFS 峰值仍为 **WAITING_APPROVAL**。
 
 ## 2026-12-20 真机实测已证（ASUS RT-AX82U V2，固件 3004.388.10_2）
 

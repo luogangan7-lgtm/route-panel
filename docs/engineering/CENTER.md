@@ -131,7 +131,7 @@ DNS 地址只接受三类：裸 IPv4（写成 `udp://<ip>:53`）、`udp://` 或 
 
 `redirPort` 和 `tproxyPort` 可省略或为 0，表示关闭。非 0 时为 1–65535，并与 mixed、controller 彼此不同。`tun` 是可选布尔，默认 `false`，输出只有 `{"enable": true|false}`。Mihomo v1.19.35 在 `enable: true` 且省略其他字段时，仍会套用自己的默认，其中包括 `auto-route: true` 和 DNS 劫持。本编译器不清除这些默认，因此 `tun: true` 的配置还不能拿到设备上运行；那一步要另作授权，并先写明路由和劫持字段。
 
-## 流量接管适配器（未接入）
+## 流量接管适配器（接线规则与边界）
 
 软件中心配对进程只通过 `networkLifecycle` 调用 `internal/control/adapters/routernet`。页面不直接改防火墙。回环模式和未请求透明接管时不安装规则。满足下面接线规则时，确认后的路由器计划会安装本适配器自己的 iptables、ipset 和策略路由；开机标记可以登记，但 helper 不在开机时改规则。dnsmasq 配置仍然不改。下面先是适配器边界，随后是软件中心的接受和拒绝规则。
 
