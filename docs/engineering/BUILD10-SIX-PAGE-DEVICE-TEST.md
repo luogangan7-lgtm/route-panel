@@ -30,3 +30,8 @@ build10 运行状态下再跑 TAP 四链：`DNS53_OK`（116 B, an=4, hash 287d39
 ## 新暴露的缺口
 
 - 卸载重装会清 engine 缓存；重装后先点启动会进入 `首次准备内核`，在联网慢时最长卡 12 分钟（本次直接 kill manager 后手工放 gz 恢复）。需补：升级保留/自动复用已校验 engine，或页面显示「准备内核（下载中）」并可取消/重试。
+
+
+## 后续修复（本轮代码）
+
+`cmd/routepanel/network_linux.go` 的 `removeCenter` 不再调用 `standalone.ForgetCache`：卸载保留经校验的 mihomo 镜像在 /tmp/routepanel-center/engine（重启清空），下次安装后的启动 `verifyCache` 重新校验 size/SHA 即可直接复用，不再进入 12 分钟下载等待。新增 `TestRouterNetworkRemoveKeepsEngineCache`。

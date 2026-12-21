@@ -47,6 +47,7 @@
 
 ### 修复
 
+- **卸载保留 engine 缓存**：`removeCenter` 不再 ForgetCache（/tmp，重启清空）；同版本重装后第一次启动直接 verifyCache 复用，不再卡「首次准备内核」下载。新增 Go 测试。
 - network_conflict 后新增「关闭冲突功能并重试」按钮与 `router_conflict_fix` 动作（写 nvram wrs/qos/bwdpi=0、fc_disable=1、commit 后重试 router_start；失败 precondition_failed）。Go/JS 测试。
 
 - engine_memory 后新增「自动调整内存并重试」按钮与 `router_memory_fix` 动作：写 `/proc/sys/vm/overcommit_memory=1` 后直接重试 `router_start`（写失败 `precondition_failed`）。Go/JS 测试。

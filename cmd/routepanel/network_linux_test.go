@@ -596,3 +596,17 @@ func TestConflictSettingsGetActionableCode(t *testing.T) {
 		t.Fatalf("other unknown failure = %q", got)
 	}
 }
+
+func TestRouterNetworkRemoveKeepsEngineCache(t *testing.T) {
+	f := privateCenter(t)
+	img := filepath.Join(f.Run, "engine", "mihomo-v1.19.35.gz")
+	if err := os.WriteFile(img, []byte("cached"), 0400); err != nil {
+		t.Fatal(err)
+	}
+	if !removeCenter(f, &memNet{}, func() bool { return true }) {
+		t.Fatal("remove")
+	}
+	if _, err := os.Stat(img); err != nil {
+		t.Fatal("engine cache dropped on uninstall:", err)
+	}
+}
