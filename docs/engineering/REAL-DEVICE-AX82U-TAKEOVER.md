@@ -69,7 +69,26 @@
 - 重新放置内核缓存（摘要 `d25c93042cbb908e84b48a02eb048fd134954d275b79fbe60d1da726614c8a68`，21064406 B）后启动服务：页面显示「路由器模式运行中 / 内核运行中 / 已记录套用」，内核进程 3366。
 - 运行观测由「控制器暂不可读」变为「只读快照 · 缺读数显示未知。」，实际读到：内核 `Mihomo v1.19.35`、模式 `rule`、实际出口 `sub:0`、策略组 `GLOBAL→DIRECT、pool→sub:0`、来源 `p0`/`sub` 就绪、最近延迟（节点名以 `sub:N` 脱敏，如 `sub:0 908 ms`）；下行/上行/活跃连接仍显示「未知」（页面明确不补造读数）。
 - 同版本再次核实 LAN 接管仍生效：`routepanel_nat`/`routepanel_mangle` 链存在，LAN TAP HTTP 探测出口 `35.212.143.x`/`d64ec95317e2aad0`（`frames=7`），`engine/even/core-1636424777` 存在。
-- 最后再次停止服务并还原 NVRAM（见文末），设备回到未接管状态（`fc_disable=0`、`bwdpi_enable=` 空、`ctf_disable=` 空、`wrs_protect_enable=0`、`qos_enable=0`；nat/mangle 链不存在、无 routepanel ipset）。
+- 最后一次复测（d27d7ca）后再次停止服务，设备回到未接管状态；NVRAM 与软件版本以文末「现场还原」为准。
+
+## d27d7ca 复测（PR #196 后，当前 main 最新代码）
+
+2026-12-20/21 在本机重新将 main `d27d7ca`（PR #196 合入真实内核端到端判定与 SOCKS5 UDP 显式启用后）构建为 ARMv7 软件中心包并在同一台 RT-AX82U V2 上复测，验证最新代码仍可接管。
+
+- **包与版本**：d27d7ca 树构建 `routepanel.tar.gz`（SHA-256 `99d4f02923a6024e2f3a8796a942a0d4764f5ec8d608572a7aac5cbe3ab1ca70`，2654326 B）；设备回读 `manager` SHA-256 `23208209d0d1f714a2dee87ed41ac626a8997d268b48ed7d71d845ccdaa0ab4b`，与部署包内 `routepanel-center/manager`（6815906 B）逐字节一致，确认运行的是新构建而非旧包。页面显示 RoutePanel 0.4.0、内核 `Mihomo v1.19.35`。
+- **安装与前置**：卸载旧包→离线安装新包；为通过适配器冲突检查，测试期间设置 `fc_disable=1`、`bwdpi_enable=0` 并 `nvram commit`（还原见文末）；内核缓存 `engine/mihomo-v1.19.35.gz` 摘要 `d25c93042cbb908e84b48a02eb048fd134954d275b79fbe60d1da726614c8a68` 保留并复用。
+
+**闭环 1 · 接管（启动服务后）**：
+- 规则：`routepanel_nat` DNAT udp/53 `to:192.168.50.1:23453`、REDIRECT tcp `redir ports 23457`；`routepanel_mangle` TPROXY udp `23458 mark 0x1`、bypass RETURN；bypass ipset、fwmark 159 策略路由均在。
+- LAN TAP 探针：TCP `LAN_HTTP_OK exit_masked=35.212.143.x hash=d64ec95317e2aad0`（节点出口，非直连）；DNS `DNS53_OK resp_len=116 id_match=true rcode=0 qd=1 an=4`；UDP NTP `UDP123_OK resp_len=48 src=162.159.200.x mode=4`；bypass `BYPASS_DONE target=10.200.0.x udp_resp=0 tcp_resp=0`。
+- 计数器：探针前后 REDIRECT `64→67`、DNAT udp/53 `27→28`、TPROXY `150→151`、bypass RETURN 命中，四类流量均由生产规则转发。
+
+**闭环 2 · 停止归还**：页面「停止服务」→「代理已停止。已确认配置仍保留，没有改成直连。」「内核已停止 / 未接管」；诊断回读 `routepanel_nat`/`routepanel_mangle` 均 `No chain/target/match by that name`、`NO_ROUTEPANEL_SET`、`NO_RULE_159`、仅剩 manager panel 进程；LAN TCP 回落 `222.244.232.x hash=728d6a78b1d3cffe`（运营商直连出口）。
+
+**闭环 3 · 再次接管**：重新「启动服务」，内核新进程 PID `19985`；规则链/ipset/fwmark 159 重建；LAN TCP 再次得到节点出口 `35.212.143.x hash=d64ec95317e2aad0`，DNS53/UDP123/bypass 三项再次通过，计数器重新增长。
+
+- **运行观测**（d27d7ca）：内核 `Mihomo v1.19.35`、模式 `rule`、实际出口 `sub:0`、策略组 `GLOBAL→DIRECT、pool→sub:0`、来源 `p0`/`sub` 就绪、最近延迟有读数；下行/上行/活跃连接仍显示「未知」（页面不补造读数，属 #161 未接项）。
+- **边界**：本次仅复测已有配置（版本 2 / 版本 2 路由模式，订阅来源），未改订阅与节点；探针为路由器上 TAP 用户态构造帧，非真实终端浏览器；重启持久化/开机自启、IPv6、吞吐长稳、DNS/WebRTC 泄漏等仍属 UNKNOWN。
 
 ## CI 回执
 
@@ -95,4 +114,4 @@
    nvram set bwdpi_enable=
    nvram commit
    ```
-3. 设备当前保留：RoutePanel 0.4.0（`8b3e978` 构建）已安装并保持原配对（服务停止、不自动开机）；内核缓存 `engine/mihomo-v1.19.35.gz` 保留；备份目录 `/jffs/routepanel-center.pre-pair-reset` 未改动。
+3. 设备当前保留：RoutePanel 0.4.0（`d27d7ca` 构建，manager SHA-256 `23208209d0d1f714a2dee87ed41ac626a8997d268b48ed7d71d845ccdaa0ab4b`）已安装并保持原配对（服务停止、不自动开机）；内核缓存 `engine/mihomo-v1.19.35.gz` 保留；备份目录 `/jffs/routepanel-center.pre-pair-reset` 未改动。
