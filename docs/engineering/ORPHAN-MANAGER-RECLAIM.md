@@ -1,6 +1,6 @@
 # 标准安装路径残留自愈：孤儿 manager 回收（根因与修复方案）
 
-日期：2026-12-21　代码基准：main `f0f17bd`
+日期：2026-12-21　代码基准：main `f0f17bd`（本轮真机验证追加 self-kill 修复，见文末真机回执）
 
 ## 一句话结论
 
@@ -59,13 +59,30 @@
 - `scripts/dev/verify` 已纳入新增 reclaim 测试，CI 可见。
 - 架构门禁：本次同时修复 `CHANGELOG.md` 未登记导致的 main CI 红灯（run 50742722429）——白名单加入 `CHANGELOG.md`，并让门禁像 `.git` 一样跳过 `.workbuddy/` 工具目录。
 
-## 待真机验证项（WAITING_APPROVAL）
+## 真机验证回执（2026-12-21，RT-AX82U V2）
 
-以下需设备侧授权，代码侧已就绪但不外推为「已兼容实机」：
+设备：固件 3004.388.10_2 / 软件中心 1.9.67。构造法：诊断包 `nohup $manager panel` 启动常驻 manager 持 flock → 删除 `broker/control.sock` 使 shutdown 连不上 → 调 `$manager remove-center`。
 
-1. 复现孤儿态：手动 kill broker 套接字但保留 manager 进程，确认 `remove-center` 复现失败。
-2. 确认 kill 孤儿 manager 后 flock 释放、cleanup 成功、`routepanel_*` 链/ipset/fwmark 159 全清。
-3. 确认「内核仍在转发」时兜底路径拒绝回收（不误杀；真机内核 exe 指向工作区 `image`，本修复已按此识别）。
+### 第一轮：发现 P0 缺陷（含内核识别修复包 `d8fe2010`）
+
+- 现象：`REMOVE_EXIT=143`（=128+SIGTERM15）、shell 打印 `Terminated`、耗时 4s；孤儿被回收，但 `remove-center` **自身先被 SIGTERM**，cleanup 未走完。
+- 根因：`reclaimOrphanManager` 按 `argv0 == <runDir>/manager` 匹配并 kill。真机调用者 `$manager remove-center` 的 argv0 **同样是 manager 路径**（`walkProcesses` 只取 cmdline 第一段），兜底把正在执行的自己一并 SIGTERM。软件中心真实卸载路径（`uninstall_routepanel.sh` → `$manager remove-center`）同样会自杀。
+- 为何单测漏掉：合成 `/proc` 中调用者是测试二进制（argv0 非 manager），未还原「调用者 argv0=manager」的真实形态——与内核识别 argv0 缺陷同类。
+- 红测 `TestReclaimOrphanManagerSkipsSelf`：修复前 FAIL（signal self pid），修复后 PASS。
+
+### 修复：排除自身 PID
+
+`reclaimOrphanManager` 跳过 `pid == os.Getpid()`；提取 `killProcess` 变量便于测试拦截。reclaim 9/9、全量 `go test ./...`/`go vet`/gofmt/center+router gate 全绿。
+
+### 第二轮：修复后真机通过（新包 `4ec8b2ba`）
+
+- `REMOVE_EXIT=0`（不再 143）、elapsed≈4s、无 `Terminated`；孤儿 manager 被回收（`NO_PROC_AFTER`）、`routepanel_*` 链/ipset/rule 159 全清、NVRAM 原值（`fc_disable=0`/`bwdpi_enable=` 空）。
+- 结论：半卸载态孤儿回收真机闭环成立；正常路径（install=1 下 `remove-center` 成功即返回，不进兜底）不受影响，插件页显示「已配对/内核已停止/未接管」正常。
+
+### 未外推边界
+
+- 「内核仍在转发时拒绝回收」红线由代码层红测 `TestRemoveCenterWithReclaimBlockedWhileForwarding` + exe 链接识别（`TestCoreStillRunningViaFdExecArgv0`）覆盖；真机内核当前停止、未接管家庭流量，未在真机构造内核转发中场景，不外推为实机已验证。
+- 真机流量接管本身（TCP/DNS/UDP/bypass）属既有五轮已验证能力，本次改动不涉及。
 
 ## 与既有诊断脚本的关系
 
