@@ -1403,3 +1403,12 @@ test("overview keeps the pool summary when observation readouts are unknown", as
   assert.match(el("live").textContent,/内核运行中/);
   assert.ok(!el("live").textContent.includes("↓"));
 });
+
+
+test("pool source line shows node count for http sources when the count is known", async () => {
+  const st = routerState();
+  st.Router.Sources = [{ID:"feed",Type:"http",Nodes:4}];
+  const {el} = await session([st]);
+  await el("pool").onclick();
+  assert.match(flat(el("moreBody")),/来源 feed · 订阅 · 4 个节点/);
+});
