@@ -18,7 +18,6 @@ import (
 
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/center"
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/routernet"
-	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/standalone"
 )
 
 // errNetworkFailed is the only failure text a network call returns for a
@@ -566,7 +565,9 @@ func removeCenter(f center.Files, net networkLifecycle, stopped func() bool) boo
 	if missing {
 		return true
 	}
-	return standalone.ForgetCache(filepath.Join(f.Run, "engine")) == nil
+	// Keep the verified engine image in /tmp for a same-version reinstall.
+	// A reboot clears /tmp; the next start re-checks the pinned size and SHA.
+	return true
 }
 
 func releaseNet(net networkLifecycle) bool {
