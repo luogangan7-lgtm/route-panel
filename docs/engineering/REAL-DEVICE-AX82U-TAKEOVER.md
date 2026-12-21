@@ -156,6 +156,16 @@
 - 随后停止 → 清理 → 还原（Committed_AS 212,540）。
 - 边界：2 个 TAP 用户态客户端在同一时刻并发；未验证 >2 终端、真实操作系统终端或长时间并发。
 
+## build6 多订阅链接管理真机验证（2026-12-21 04:55–05:01 PST）
+
+- 安装 main `e637f28` 的 build6（`772223c0…`，2,665,242 B，manager sha `89b1470b…`）。卸载 build5 → 安装；安装后状态保留（Revision 2）。
+- overcommit=1 + nvram 前置 → 「启动服务」→ 运行中。打开「订阅管理」：新卡片「路由器模式 · 订阅链接」出现，列表显示 `sub · http · 订阅`，有来源 ID / 订阅链接 / 间隔 / 节点池 / 允许明文 HTTP 输入与「追加订阅链接」；池占位 `pool`。
+- 追加：`rsId=sub2`、订阅地址与现有 source 相同（链接不回显，不写入文档）、interval 3600、池 `pool`、勾选明文 → 「追加订阅链接」→ 路由预览：**来源 sub · http · 订阅；sub2 · http · 订阅**，**节点池 pool · select · sub sub2** → 「确认切换」→ applied → **Revision 3**，概览「来源 sub…；sub2…」。
+- 删除：在订阅管理点 `sub2` 的「删除」→ 预览（来源只剩 sub、pool 只剩 sub）→ 「确认切换」→ applied → **Revision 4**。
+- events：start 1797857926733 → preview 1797857956857 → apply 1797857976129 → preview 1797857999656 → apply 1797858015835 → stop 1797858030696。
+- 随后停止 → 无 mihomo/链/ipset/rule → 还原 nvram 原值、overcommit=2、user_reserve=15459（Committed_AS 239,056）；设备配置回到单 source（Revision 4）。
+- 边界：sub2 复用了同一条订阅 URL（仅验证多来源管理机制；同源节点重名未作为独立结论）；安装后 engine 缓存被清，需重新用浏览器上传 21,064,406 B gz（sha d25c9304…）。
+
 ## CI 回执
 
 - main `1de5f93`（合并 PR #186）run `50617649334` 三 job 全 SUCCESS：`TAKEOVER_RESULT=PASS`、`PRE_APPLY_NOT_TAKEOVER=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`KERNEL_TAKEOVER_RESULT=PASS`、`TAKEOVER_VERDICT=PASS`、`KERNEL_TPROXY_COUNTER_PKTS=1`、`KERNEL_REDIRECT_COUNTER_PKTS=1`、`ARMV7_CENTER_RESULT=PASS (16 tests)`、`ARMV7_BOTH_RESULT=PASS (35 tests)`。
