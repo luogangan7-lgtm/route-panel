@@ -1286,6 +1286,8 @@ test("engine_memory explains the strict overcommit precondition", async () => {
   await el("toggle").onclick();
   assert.equal(calls.at(-1).Action,"router_start");
   assert.match(el("note").textContent,/vm\.overcommit_memory/);
+  assert.match(el("note").textContent,/自动调整内存并重试/);
+  assert.match(el("note").textContent,/重启后恢复/);
   assert.equal(el("lan").textContent,"未接管");
 });
 
