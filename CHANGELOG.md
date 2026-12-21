@@ -19,7 +19,7 @@
 - 路由模式通配监听就绪判定与旧固件 iptables `-w` 兼容（#186，真机实测）。
 - 运行观测读取 core-* 工作区内的实际配置路径（#187，真机实测）。
 - 软件中心命令共享锁忙时无拒绝回传（#140）。
-- 路由网络套用因 nvram 冲突设置（bwdpi_enable 空/1、QoS/AiProtection 开启、fc_disable 0）失败时，新增 `network_conflict` 结果码与明确提示（替代笼统的 network_unavailable）：提示关闭冲突功能/硬件加速后重试。含 Go/JS 单测。
+- 路由网络套用因 nvram 冲突设置（bwdpi_enable 空/1、QoS/AiProtection 开启、fc_disable 0）失败时，新增 `network_conflict` 结果码与明确提示（替代笼统的 network_unavailable）：提示关闭冲突功能/硬件加速后重试。含 Go/JS 单测。 build5 真机复验通过（d675e06 包，页面显示 network_conflict 文案；设 nvram 前置后启动成功→停止→还原）。
 - 接管判定用生产适配器真实内核生命周期并修真实内核分类不一致（#184）。
 - 按归属标记回收遗留工作区并适配真实内核残留（#194/#195，#131）。
 - 候选预检与最终编译对齐并核对多地址重选（#191，相关 #128）。

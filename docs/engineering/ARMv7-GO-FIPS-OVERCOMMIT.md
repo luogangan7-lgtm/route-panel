@@ -220,6 +220,8 @@ RLIMIT_AS 让 sysReserve 失败回退；但 300MB 仍允许 258MB 元数据 → 
 → **重启后四链 TAP 复测通过**（前提仍是上述 overcommit / nvram / 缓存前置）。
 
 后续 UI 改动：`routernet` 的 conflict 检查失败（ErrUnknown/ErrConflict 且 Step=conflict）现在映射为 `network_conflict`，页面提示冲突功能（AiProtection / QoS / 流量分析 / 硬件加速）请关闭后重试，而不是笼统的 `network_unavailable`。
+
+真机复验（build5 / main `d675e06`，03:32–03:42 PST）：overcommit=1 + nvram 原值时点启动服务，页面收到并显示新文案「路由器有冲突功能未关闭或状态未知（AiProtection / QoS / 流量分析 / 硬件加速）。没有改成直连。请关闭后重试。」；设 bwdpi_enable=0、fc_disable=1 后启动成功，停止并还原。
 ## 边界与未做
 
 - 重启后没有验证「自动启动内核/流量接管」：本次只验证插件注册/配置/配对保留与
