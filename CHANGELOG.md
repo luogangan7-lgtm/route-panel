@@ -16,6 +16,8 @@
 
 ### 真机验证
 
+- 外部 DNS 泄漏 + IPv6 面（build5）：ipv6_service=disabled、br0 无 v6 地址 → 无 v6 泄漏面；LAN TAP 向 8.8.8.8:53 / 114.114.114.114:53 的明文 UDP DNS 被 DNAT 到 192.168.50.1:23453，DNS53_OK（nat DNAT udp53 2/118）。
+
 - 10 分钟 idle 常驻资源采样（build5，overcommit=1 + nvram 前置）：VmRSS 42.6MB / VmHWM 46.2MB、Threads 7–8、444 USER_HZ ticks/600s（≈0.74% 单核）、Committed_AS 297–302MB、MemAvailable 186–187MB 稳定；结束仍运行，停止后清理还原。
 
 ### 修复
