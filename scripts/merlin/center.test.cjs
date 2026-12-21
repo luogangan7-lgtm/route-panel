@@ -1258,7 +1258,7 @@ test("router mode subscription links list/add/remove from subscription managemen
   assert.equal(el("routerSourceManager").hidden,false);
   const list = flat(el("rsList"));
   assert.match(list,/home · inline · 1 个节点/);
-  assert.match(list,/feed · http · 0 个节点/);
+  assert.match(list,/feed · http · 订阅/);
   assert.equal(visible(el).includes("token-value"),false);
   el("rsId").value="extra";
   el("rsUrl").value="https://extra.example/sub?token=SECRET-X";
