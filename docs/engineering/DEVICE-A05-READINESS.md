@@ -5,7 +5,7 @@
 > 以下是 7518f56 时快照。2026-12-21 后续又完成了整机重启、DNS 泄漏、资源/吞吐与并发验证，见下文「2026-12-21 后续更新」；代码基准已到 main `810aafa`。
 状态：**接管闭环已多轮实测**。路由模式 LAN TCP/UDP 接管、bypass、停止清理与重启接管，以及运行观测读数（内核/模式/出口/来源/延迟/上下行/活跃连接）均已真机验证（脱敏记录见 `REAL-DEVICE-AX82U-TAKEOVER.md`，含 `1de5f93`/`8b3e978`/`d27d7ca`/`a22c84d`/`7518f56` 五轮复测）。测试后均已停止服务并还原 NVRAM。重启持久化、IPv6、DNS/WebRTC 泄漏、多终端并发与 CPU/RSS/JFFS 峰值仍为 **WAITING_APPROVAL**。
 
-## 2026-12-21 后续更新：整机重启闭环与其余 UNKNOWN（代码基准 main `810aafa`）
+## 2026-12-21 后续更新：整机重启闭环与其余 UNKNOWN（代码基准 main `2587983`）
 
 后续实测（数值与命令回执见 REAL-DEVICE-AX82U-TAKEOVER.md、ARMv7-GO-FIPS-OVERCOMMIT.md 的对应段落）：
 
@@ -16,13 +16,15 @@
 - **明文 UDP DNS 泄漏**：向 8.8.8.8:53 / 114.114.114.114:53 的查询被 DNAT 到 192.168.50.1:23453（DNS53_OK，`DNAT udp53` 2/118）；IPv6 `nvram ipv6_service=disabled`、br0 无 IPv6 地址 → 当前配置无 IPv6 泄漏面。
 - **主动吞吐单次对比**：mixed 代理 ~25KiB/s vs 直连 ~362KiB/s（单目标单次）。
 - **2 个 TAP 客户端并发** DNS/TCP：均成功（DNAT udp53 2/118、REDIRECT tcp 2/80）。
+- **多订阅链接管理**（#215/#216，build6 真机）：订阅管理页「路由器模式 · 订阅链接」可列出来源、追加 HTTP 订阅（SourceID/URL/间隔/节点池/允许明文）或删除；`router_source_add/remove` 走同一预览确认（真机 sub2 → Revision 3 → 删除 → Revision 4）。
+- **重启后前置一键**（#217/#219/#221，build8/build9 真机）：engine_memory → 「自动调整内存并重试」(`router_memory_fix`, overcommit=1) → network_conflict → 「关闭冲突功能并重试」(`router_conflict_fix`, nvram bwdpi_enable=0/fc_disable=1) → 运行中。
 
 仍未验证 / 仍为 UNKNOWN：
 
 - 开机自启（当前 `boot:false`，boot hook 仅安全登记，不拉起内核）；断电/崩溃恢复演练。
 - 长于 10 分钟稳定性、多时段/多节点吞吐、>2 终端或真实 OS 终端并发。
 - DoH/DoT/DoQ、WebRTC；在启用 IPv6 的配置下验证。
-- 重启后的启动前置（`vm.overcommit_memory=1`、nvram 前置）仍是现场手工改为，未自动化、未在页面给出逐步指引；默认设置下仍会 `engine_failed`。
+- 重启后的启动前置已做成页面一键按钮（见上两行）；nvram 冲突修复会真实持久化改 nvram（关闭 AiProtection/QoS/流量分析/流量缓存），仅按钮触发。
 - 卸载残留、升级含旧包后的空间余量、nvram 前置的长期取值策略。
 
 ## 2026-12-20 真机实测已证（ASUS RT-AX82U V2，固件 3004.388.10_2）
