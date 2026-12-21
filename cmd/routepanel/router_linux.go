@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -49,6 +50,27 @@ type networkPlan struct {
 }
 
 var errNetworkUnavailable = errors.New("network_unavailable")
+
+// overcommitMemory reads the kernel memory-accounting mode. "2" is strict
+// accounting, which the product cannot start the 32-bit core under on this
+// device without a larger memory budget (see ARMv7-GO-FIPS-OVERCOMMIT.md).
+var overcommitMemory = func() string {
+	b, err := os.ReadFile("/proc/sys/vm/overcommit_memory")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// engineFailureCode separates a strict-memory start failure from other engine
+// failures so the page can show the memory-precondition guidance.
+func engineFailureCode() string {
+	if overcommitMemory() == "2" {
+		return "engine_memory"
+	}
+	return "engine_failed"
+}
+
 var errNetworkConflict = errors.New("network_conflict")
 
 type routerDraft struct {
@@ -430,7 +452,7 @@ func (p *panel) routerPreview(c panelCommand, prev standalone.Reply) string {
 		return code
 	}
 	if !p.holdCore(true) {
-		return "engine_failed"
+		return engineFailureCode()
 	}
 	r, err := p.manager(standalone.Request{Action: "preview", Profile: profile})
 	if err != nil {
@@ -667,7 +689,7 @@ func (p *panel) routerRollback(prev standalone.Reply) string {
 		return "conflict"
 	}
 	if !p.holdCore(true) {
-		return "engine_failed"
+		return engineFailureCode()
 	}
 	r, err := p.manager(standalone.Request{Action: "rollback"})
 	if err != nil || r.Status != "preview" || r.Preview == nil || r.Preview.Confirm == "" || r.Preview.Expires <= time.Now().UnixMilli() {

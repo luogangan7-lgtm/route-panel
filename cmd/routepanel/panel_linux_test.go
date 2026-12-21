@@ -25,6 +25,11 @@ import (
 	"github.com/luogangan7-lgtm/route-panel/internal/subscriptions/adapters/provider"
 )
 
+func TestMain(m *testing.M) {
+	overcommitMemory = func() string { return "0" }
+	os.Exit(m.Run())
+}
+
 type replyProbe func(*http.Request) (*http.Response, error)
 
 func (f replyProbe) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
