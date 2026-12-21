@@ -599,11 +599,7 @@ func TestConflictSettingsGetActionableCode(t *testing.T) {
 
 func TestRouterNetworkRemoveKeepsEngineCache(t *testing.T) {
 	f := privateCenter(t)
-	dir := filepath.Join(f.Run, "engine")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	img := filepath.Join(dir, "mihomo-v1.19.35.gz")
+	img := filepath.Join(f.Run, "engine", "mihomo-v1.19.35.gz")
 	if err := os.WriteFile(img, []byte("cached"), 0400); err != nil {
 		t.Fatal(err)
 	}
