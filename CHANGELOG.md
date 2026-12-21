@@ -18,6 +18,8 @@
 
 ### 真机验证
 
+- build9 真机验证 router_conflict_fix（main 67927cd，f31fc05a…）：engine_memory → 内存一键 → network_conflict → 「关闭冲突功能并重试」→ nvram 回读 bwdpi=0/fc_disable=1 → 启动成功；停止后还原。
+
 - build8 真机验证 router_memory_fix（main 589457e，d5ef35d2…）：engine_memory → 「自动调整内存并重试」→ overcommit=1 → 重试启动 → network_conflict → 设 nvram 前置 → 运行中；停止后还原。
 
 - build7 真机验证 engine_memory（main 29db44c，8f5c8543…）：overcommit=2 点启动服务 → 页面显示「严格内存承诺…请将 vm.overcommit_memory 设为 1」新文案；events fail 05:15:51。

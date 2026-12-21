@@ -183,6 +183,15 @@
 - 随后停止 → 无 mihomo/链/ipset/rule → 还原 nvram 原值、overcommit=2、user_reserve=15459（Committed_AS 239,488）。
 - 边界：一键只修 overcommit 内存前置；nvram 冲突前置仍需用户按提示处理。
 
+## build9 router_conflict_fix 一键关闭冲突功能真机验证（2026-12-21 05:46–05:50 PST）
+
+- 安装 main `67927cd` 的 build9（`f31fc05a…`，2,667,360 B，manager sha `af3142b6…`）；`overcommit=2`、`user_reserve=15459`、nvram 原值。
+- 启动服务 → engine_memory → 点「自动调整内存并重试」→ overcommit=1 → 重试 → network_conflict → 页面出现 **「关闭冲突功能并重试」** 按钮。
+- 点该按钮 → `router_conflict_fix` → nvram 回读 `wrs_protect_enable=0, qos_enable=0, bwdpi_enable=0, fc_disable=1, ctf_disable=[]` → 重试 `router_start` → **运行中**。
+- events：fail 05:48:09 → network 05:48:34 → start 05:49:01 → stop 05:49:20。
+- 随后停止 → 无 mihomo/链/ipset/rule → 还原 nvram 原值（bwdpi_enable=、fc_disable=0）、overcommit=2、user_reserve=15459（Committed_AS 238,652）。
+- 边界：一键会真实改 nvram 并持久化（关闭 AiProtection/QoS/流量分析/流量缓存等），仅由按钮触发。
+
 ## CI 回执
 
 - main `1de5f93`（合并 PR #186）run `50617649334` 三 job 全 SUCCESS：`TAKEOVER_RESULT=PASS`、`PRE_APPLY_NOT_TAKEOVER=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`KERNEL_TAKEOVER_RESULT=PASS`、`TAKEOVER_VERDICT=PASS`、`KERNEL_TPROXY_COUNTER_PKTS=1`、`KERNEL_REDIRECT_COUNTER_PKTS=1`、`ARMV7_CENTER_RESULT=PASS (16 tests)`、`ARMV7_BOTH_RESULT=PASS (35 tests)`。
