@@ -303,9 +303,29 @@ func commandRemove(f center.Files) bool {
 	if err != nil {
 		return false
 	}
-	return removeCenter(f, net, func() bool {
+	stopped := func() bool {
 		return string(sendPanel(f, []byte("shutdown"))) == "stopped"
+	}
+	return removeCenterWithReclaim(f, net, stopped, func() bool {
+		return coreStillRunning() || !reclaimOrphanManager(f.Run)
 	})
+}
+
+// removeCenterWithReclaim retries removal after reclaiming an orphan manager.
+// The reclaim precondition (return true to block retry) is injected so tests
+// can exercise both the safe-retry and the never-kill-while-forwarding paths.
+func removeCenterWithReclaim(f center.Files, net networkLifecycle, stopped func() bool, blocked func() bool) bool {
+	if removeCenter(f, net, stopped) {
+		return true
+	}
+	// A half-uninstalled install can leave an orphan manager holding the
+	// run-directory flock, so the graceful shutdown above cannot connect to
+	// its broker. Reclaim it only when the forwarding kernel is already gone;
+	// while the kernel may still forward family traffic, never kill the owner.
+	if blocked == nil || blocked() {
+		return false
+	}
+	return removeCenter(f, net, stopped)
 }
 
 func listenPanel(ctx context.Context, f center.Files) error {

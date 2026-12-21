@@ -2,6 +2,7 @@
 /build/
 /dist/
 /local/
+/.workbuddy/
 .DS_Store
 .env
 .env.*
