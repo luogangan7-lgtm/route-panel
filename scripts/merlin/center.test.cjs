@@ -1310,3 +1310,78 @@ test("network_conflict offers automatic conflict fix", async () => {
   await el("conflictfix").onclick();
   assert.equal(calls.at(-1).Action,"router_conflict_fix");
 });
+
+
+test("six-section nav: 订阅池 page shows pools, sources and edit entry", async () => {
+  const {el} = await session([routerState()]);
+  assert.equal(el("morePage").hidden,true);
+  await el("pool").onclick();
+  assert.equal(el("morePage").hidden,false);
+  assert.equal(el("overview").hidden,true);
+  assert.equal(el("pool").getAttribute("aria-current"),"page");
+  const text = flat(el("moreBody"));
+  assert.match(text,/manual · select · home/);
+  assert.match(text,/auto · url-test · feed/);
+  assert.match(text,/间隔 300 秒/);
+  assert.match(text,/来源 home · inline · 1 个节点/);
+  assert.match(text,/来源 feed · 订阅/);
+  await el("pool-open-0").onclick();
+  assert.equal(el("router").hidden,false);
+});
+
+test("six-section nav: 分流规则 page shows rule count, providers and fallback", async () => {
+  const {el} = await session([routerState()]);
+  await el("rules").onclick();
+  assert.equal(el("morePage").hidden,false);
+  assert.equal(el("rules").getAttribute("aria-current"),"page");
+  assert.match(flat(el("moreBody")),/规则2 条/);
+  assert.match(flat(el("moreBody")),/规则集 ads/);
+  assert.match(flat(el("moreBody")),/策略组 ENTRY/);
+  assert.match(flat(el("moreBody")),/兜底 DIRECT/);
+  assert.match(flat(el("moreBody")),/规则集 · ads/);
+});
+
+test("six-section nav: 带宽实测 page shows observed traffic and calls observe_measure", async () => {
+  const {el,calls} = await session([observeState()]);
+  await el("bandwidth").onclick();
+  assert.equal(el("morePage").hidden,false);
+  assert.equal(el("bandwidth").getAttribute("aria-current"),"page");
+  assert.match(flat(el("moreBody")),/Mihomo v1\.19\.35/);
+  assert.match(flat(el("moreBody")),/下行/);
+  assert.match(flat(el("moreBody")),/2\.0 KiB\/s/);
+  assert.match(flat(el("moreBody")),/活跃连接/);
+  await el("bandMeasure").onclick();
+  assert.equal(calls.at(-1).Action,"observe_measure");
+});
+
+test("six-section nav: 隐私检查 page is honest about checks it cannot perform", async () => {
+  const {el} = await session([routerState()]);
+  await el("navPrivacy").onclick();
+  assert.equal(el("morePage").hidden,false);
+  assert.equal(el("navPrivacy").getAttribute("aria-current"),"page");
+  const text = flat(el("moreBody"));
+  assert.match(text,/DNS/);
+  assert.match(text,/路由模式 DNS 已启用/);
+  assert.match(text,/DNS 泄漏/);
+  assert.match(text,/待终端复测/);
+  assert.match(text,/WebRTC/);
+  assert.match(text,/明文订阅/);
+  assert.match(text,/不允许/);
+});
+
+test("six-section nav: 隐私检查 keeps unknown readings unknown when Router is absent", async () => {
+  const {el} = await session([paired]);
+  await el("navPrivacy").onclick();
+  assert.equal(el("morePage").hidden,false);
+  assert.match(flat(el("moreBody")),/还没有路由器配置/);
+});
+
+test("six-section nav: returning to 网络总览 clears the extra nav page highlight", async () => {
+  const {el} = await session([routerState()]);
+  await el("pool").onclick();
+  assert.equal(el("pool").getAttribute("aria-current"),"page");
+  await el("home").onclick();
+  assert.equal(el("overview").hidden,false);
+  assert.equal(el("home").getAttribute("aria-current"),"page");
+  assert.equal(el("pool").getAttribute("aria-current"),null);
+});

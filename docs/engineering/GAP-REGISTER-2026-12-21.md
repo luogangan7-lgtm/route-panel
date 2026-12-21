@@ -1,0 +1,75 @@
+# RoutePanel 全项目缺口登记（2026-12-21）
+
+基准 main `7deb8b1`；目标：**梳理全部缺口 → 逐项补齐 → 真机实测**。本文件是这一个目标的活清单；每项只有拿到证据才改状态。
+
+## 退出条件（Exit predicate）
+
+1. 本登记表每一项都有明确状态：已证（带 SHA/命令/截图）／未做（写明阻塞）／不再做（写明原因）。
+2. Figma 六页 IA 在软件中心页面落地：网络总览 / 订阅池 / 订阅管理 / 分流规则 / 带宽实测 / 隐私检查；`center.test.cjs` 覆盖新页面与入口。
+3. `scripts/dev/verify` 全绿（CI verify / armv7 panel / takeover 三 job），PR 合并到 main。
+4. 构建新安装包 → 真机安装 → 重新跑一次 E2E：启动前置、订阅、流量接管、停止还原。
+
+## A. UI / Figma 缺口（来自 docs/design/UI-GAP-ANALYSIS.md）
+
+| ID | 缺口 | 现状 | 下一步 |
+| --- | --- | --- | --- |
+| A1 | 六页侧栏 IA 未落地；实际只有 3 tab（网络总览/订阅管理/路由模式） | **Phase 1 已实现**：六导航 + `#morePage` 共用页面容器 | 真机实测 |
+| A2 | 订阅池页面 | **Phase 1 只读**：池/来源列表 + 编辑节点池入口 | 交互（勾选来源）待后续 |
+| A3 | 分流规则页面 | **Phase 1 只读**：规则数/规则集/策略组/兜底 + 去编辑 | 交互待后续 |
+| A4 | 带宽实测页面 | **Phase 1 只读**：运行观测读数 + 带宽测速按钮（observe_measure） | 真机实测 |
+| A5 | 隐私检查页面 | **Phase 1 只读**：DNS/明文/DNS 泄漏/IPv6/WebRTC 状态（未测项标「待终端复测」） | 真机实测 |
+| A6 | 网络总览卡（默认池出口、实时流量、最近切换、订阅用量、分流与隐私摘要） | 未做 | 等后续 |
+| A7 | 订阅管理详情（到期/用量/更新历史/更新预览） | 未做 | 等后续 |
+| A8 | 订阅更新（检查更新/预览差异/确认） | 未做；目前只有 add/remove | 需后端 router_source_update |
+| A9 | 从链接添加规则（F1/F2） | 未做 | 需后端 |
+| A10 | 4 个新设计 PV/SM/PRM/PRC 落回页面 | 未做 | PRM/PRC 的按钮行为已有（router_memory_fix/router_conflict_fix），页面文案还没对齐 Figma |
+| A11 | 内部字段名裸露（来源 ID / 节点池 ID / fallback / defaultNameserver） | 未做 | 等页面改版一起改文案 |
+
+## B. 核心功能未做（来自 #157/#160/#161 与文档）
+
+| ID | 缺口 | 现状 |
+| --- | --- | --- |
+| B1 | 订阅来源独立状态/刷新时间/失败原因/启用状态 | 未做 |
+| B2 | 订阅定时刷新与失败保留上一版、差异预览 | 未做 |
+| B3 | 节点池来源勾选/自动优选 url-test 的页面编辑入口 | 页面只有只读；编辑走长表单 |
+| B4 | 规则分组优先序 / 首条命中预览 | 未做 |
+| B5 | 从链接获取并校验规则候选（MRS） | 未做 |
+| B6 | 节点延迟结果 / 健康检查展示 | 部分（运行观测 recent delay） |
+| B7 | 真实路径带宽实测（预算、下载+上传、取消/超时） | 仅有控制器流量计数窗口 observe_measure |
+| B8 | 日志与回退 | 事件有（observe events）、rollback 有 |
+| B9 | 用量/到期（供应商上报） | 未做 |
+| B10 | 异常中断恢复演练/故障切换 | 恢复流程有代码，未真机演练 |
+
+## C. 真机 UNKNOWN（来自 DEVICE-A05-READINESS.md）
+
+| ID | 未验证项 |
+| --- | --- |
+| C1 | 开机自启（当前 boot:false；boot hook 只登记不拉起） |
+| C2 | 断电/崩溃恢复演练 |
+| C3 | 长于 10 分钟稳定性 |
+| C4 | >2 终端或真实 OS 终端并发 |
+| C5 | DoH/DoT/DoQ、WebRTC |
+| C6 | 启用 IPv6 的配置下验证 |
+| C7 | 卸载残留 / 升级含旧包的空间余量 |
+| C8 | nvram 前置长期取值策略 |
+| C9 | 多时段/多节点吞吐 |
+
+## D. 其它开放 issue（review/p2，未在本轮范围）
+
+#136 升级预算 935 字节、#122 日志写主忙碌、#120 测量中止口径、#75 ARM32 计时偏差、#70 私网地址一致性、#35 组选择/实际连接口径、#33 慢控制器来源链说明。
+这些属于历史 review/p2，不阻塞本轮「六页 UI + 真机实测」主线。
+
+## 执行顺序
+
+- Phase 1（本轮）：A1/A2/A3/A4/A5——六页导航 + 四个新页面（只读事实 + 去编辑入口），加测试。
+- Phase 2：A6/A7/A10/A11——网络总览卡、订阅管理详情、启动前置文案、内部字段名改人话。
+- Phase 3：B1/B2/B3/B4/B5——需要新的 controller action / 草稿能力。
+- Phase 4：C1–C9——在设备上逐项做（需真机操作）。
+
+
+## Phase 1 实施记录（本轮）
+
+- `scripts/merlin/center.html`：六导航 `home/pool/subs/rules/bandwidth/navPrivacy`（原 `route` 改为隐藏按钮，供 `ke()` 使用）；新增 `#morePage/#moreBody/#moreActions` 共用页面容器。
+- `scripts/merlin/center.js`：视图列表加入 `morePage`；`gPool/gRules/gBand/gPriv` 四个只读页面构建函数 + `pgMore/mrow` 辅助；导航 `aria-current` 对所有六项生效。
+- `scripts/merlin/center.test.cjs`：+6 个测试（订阅池、分流规则、带宽实测、隐私检查、缺 Router 时未知、返回总览清除高亮）；43/43 pass。
+- 页面构建 65472 / 65536 B（预算只剩 64 B）；`scripts/dev/verify` EXIT=0（TMPDIR=/private/tmp 与 Go PATH）。
