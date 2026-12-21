@@ -162,7 +162,7 @@ DNS 不改 dnsmasq 配置。原因是版本 2 已经把 DNS 限制在回环、RF
 | 允许 LAN，且 redir 或 tproxy 至少一个非 0，但没有同时满足下一行 | `network_failed`，不安装，并清理旧规则 |
 | 允许 LAN，绑定是 `*` 或 `0.0.0.0`，redir 与 tproxy 都非 0，DNS 启用，且 `dns.listen` 主机等于路由器 LAN IPv4 | 安装。三个端口以及固定混合端口 28741、控制器 28742 必须在 1–65535 且互不相同 |
 
-LAN 接口、地址和掩码来自 NVRAM，测试可以注入。地址必须是 IPv4 私网。DNS 绑在回环、绑在另一段私网、只开 redir 或 tproxy 其中一个、端口冲突，都算部分接管，返回 `network_failed`。NVRAM 或 iptables 等工具不可用返回 `network_unavailable`。两类错误都是固定词，不附带命令输出。安装失败会再清理本次和旧规则。
+LAN 接口、地址和掩码来自 NVRAM，测试可以注入。地址必须是 IPv4 私网。DNS 绑在回环、绑在另一段私网、只开 redir 或 tproxy 其中一个、端口冲突，都算部分接管，返回 `network_failed`。NVRAM 或 iptables 等工具不可用返回 `network_unavailable`；nvram 冲突设置未满足（AiProtection/QoS/流量分析未关闭或值未知、加速未关）返回 `network_conflict`，页面提示先关闭这些冲突功能后重试。这些错误都是固定词，不附带命令输出。安装失败会再清理本次和旧规则。
 
 `Cleanup` 只走适配器自己的 marker 清理，不用无 marker 的宽删除。失败时留下 marker，返回固定错误，调用方可以重试。
 
