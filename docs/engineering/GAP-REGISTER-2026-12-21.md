@@ -100,3 +100,8 @@
 ### build12 真机烟测（本轮，部分）
 - 新 UI 的中文 DNS 标签 + 来源池成员文本在 build12 真机 textContent 可见；安装成功。
 - **已解**：多次待核对是瞬态；稍后重试 → engine_memory 新文案 → prep → network_conflict → conflictfix → 运行中（08:58–08:59 events fail/network/start/stop）；bandwidth 页正常；r7restore。
+
+
+### 2026-12-21 09:20 起：首次启动「待核对」根因 + 修复
+- 根因：`center.js` 对 `/_api/` 只有 3 秒超时，超时后 `/_result/<id>` 只查一次；冷启动 `router_start` 一次可能超过 3 秒 → 页面落「待核对」。稍后「重新核对状态」就正常（实测拿到 engine_memory 新文案）。
+- 修复：内层 3s→30s、外层 18s→60s（upload 的 18s 也改 60s）；center.test 的 timer mock 相应调整；详见 docs/engineering/PLUGIN-RUNTIME-CHAIN.md。
