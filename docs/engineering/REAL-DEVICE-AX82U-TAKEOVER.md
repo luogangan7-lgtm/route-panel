@@ -147,6 +147,15 @@
 - → 这次采样中节点路径约慢 14 倍；单一目标、单次、单节点的对比，不代表总体带宽上限。
 - 随后停止 → 清理 → 还原（Committed_AS 191,620）。
 
+## 多客户端并发 TAP 复测（2026-12-21 04:24–04:26 PST）
+
+- 两个独立 TAP 客户端：`rptap0` → 192.168.50.250（MAC …:01）、`rptap1` → 192.168.50.251（MAC …:02），同接 br0。
+- **并发 DNS**：两客户端同时向 192.168.50.1:53 发 www.baidu.com 查询 → 均 `DNS53_OK resp_len=116 id_match=true rcode=0 qd=1 an=4`，1 s。
+- **并发 TCP**：两客户端同时访问 icanhazip.com → 均 `LAN_HTTP_OK exit_masked=35.212.143.x hash=d64ec95317e2aad0`，7 s。
+- 计数器：`DNAT udp53` 2/118、`REDIRECT tcp` 2/80；无 TAP 残留。
+- 随后停止 → 清理 → 还原（Committed_AS 212,540）。
+- 边界：2 个 TAP 用户态客户端在同一时刻并发；未验证 >2 终端、真实操作系统终端或长时间并发。
+
 ## CI 回执
 
 - main `1de5f93`（合并 PR #186）run `50617649334` 三 job 全 SUCCESS：`TAKEOVER_RESULT=PASS`、`PRE_APPLY_NOT_TAKEOVER=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`KERNEL_TAKEOVER_RESULT=PASS`、`TAKEOVER_VERDICT=PASS`、`KERNEL_TPROXY_COUNTER_PKTS=1`、`KERNEL_REDIRECT_COUNTER_PKTS=1`、`ARMV7_CENTER_RESULT=PASS (16 tests)`、`ARMV7_BOTH_RESULT=PASS (35 tests)`。
@@ -160,7 +169,7 @@
 - 整机重启后注册/配置/配对保留与页面 RPC 可启动 manager 已做（2026-12-21）；未验证开机自启（当前配置为「不自动开机」）；未做断电/崩溃恢复演练。
 - IPv6：`nvram ipv6_service=disabled`，br0 无 IPv6 地址/路由，当前配置（固定 `ipv6: false`）无 IPv6 泄漏面；未在启用 IPv6 的配置下做流量验证。
 - 已做 10 分钟 idle 资源采样（2026-12-21：RSS 42.6MB / VmHWM 46.2MB、约 0.74% 单核、线程 7–8）；已做一次 3MB 主动吞吐对比（节点约 25 KiB/s，直连约 362 KiB/s）；未做持续吞吐 / 多时段带宽 / 长于 10 分钟的稳定性；已做明文 UDP DNS 外部解析器泄漏测试（8.8.8.8 / 114.114.114.114 → DNAT 23453，OK）；未做 DoH/DoT、WebRTC 检测；未做独立浏览器直达/视频播放对照。
-- 未验证多终端并发与不同操作系统真实终端；本次 LAN 客户端为 TAP 用户态构造帧。
+- 已做 2 个 TAP 客户端同时并发 DNS/TCP 复测（2026-12-21，均成功）；未验证 >2 终端、不同操作系统真实终端或长时间并发；本次 LAN 客户端为 TAP 用户态构造帧。
 - 未恢复既有配对备份 `/jffs/routepanel-center.pre-pair-reset`（保留在设备上）；当前配对为本次重装后的浏览器。
 - 节点订阅信息、出口地址、设备管理与登录信息不在文档与仓库中出现。
 

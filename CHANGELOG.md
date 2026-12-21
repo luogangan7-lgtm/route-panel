@@ -16,6 +16,8 @@
 
 ### 真机验证
 
+- 多客户端并发 TAP 复测（build5）：192.168.50.250 / .251 两客户端同时 DNS（均 DNS53_OK）与 TCP（均 LAN_HTTP_OK 节点出口 d64ec95317e2aad0）；计数器 DNAT udp53 2/118、REDIRECT tcp 2/80。
+
 - 主动吞吐对比（build5）：经 mixed 28741 的 3MB Cloudflare 下载 90s 超时 2.33MB → 25,891 B/s；同 URL 直连 3,000,000 B / 8.098s → 370,459 B/s（单目标单次）。
 
 - 外部 DNS 泄漏 + IPv6 面（build5）：ipv6_service=disabled、br0 无 v6 地址 → 无 v6 泄漏面；LAN TAP 向 8.8.8.8:53 / 114.114.114.114:53 的明文 UDP DNS 被 DNAT 到 192.168.50.1:23453，DNS53_OK（nat DNAT udp53 2/118）。
