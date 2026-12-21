@@ -101,7 +101,7 @@ Go 32-bit `runtime.mallocinit`（`src/runtime/malloc.go`）会 `sysReserve`：
 - 设备回读：dbus `softcenter_module_routepanel_install=1`、`version=0.4.0`；
   /koolshare 三文件存在；/jffs/routepanel-center 状态保留；
   无 routepanel 规则/ipset、无 proc、NVRAM `fc_disable=[0]`、`bwdpi_enable=[]`。
-- 待补：本修复 PR 的 CI run 回执（提交后补）。
+- PR #202 检查 run 50775733999（pull_request）与 50775720667（push）三 job 全 SUCCESS（verify、takeover、armv7 panel）；GitGuardian pass。
 
 ## 边界与未做
 
