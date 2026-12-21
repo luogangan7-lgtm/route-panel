@@ -173,6 +173,8 @@ func TestReclaimOrphanManagerSkipsUnprovenUID(t *testing.T) {
 func TestReclaimOrphanManagerSkipsSelf(t *testing.T) {
 	self := os.Getpid()
 	orphan := 424242 // synthetic pid that cannot be the test process
+	euid := os.Geteuid()
+	uidLine := "Name:\tmanager\nUid:\t" + strconv.Itoa(euid) + "\t" + strconv.Itoa(euid) + "\t" + strconv.Itoa(euid) + "\t" + strconv.Itoa(euid) + "\n"
 	root := t.TempDir()
 	for _, pid := range []int{self, orphan} {
 		dir := filepath.Join(root, strconv.Itoa(pid))
@@ -183,8 +185,7 @@ func TestReclaimOrphanManagerSkipsSelf(t *testing.T) {
 			[]byte("/tmp/routepanel-center/manager\x00remove-center\x00"), 0644); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "status"),
-			[]byte("Name:\tmanager\nUid:\t0\t0\t0\t0\n"), 0644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "status"), []byte(uidLine), 0644); err != nil {
 			t.Fatal(err)
 		}
 	}
