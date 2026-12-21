@@ -166,6 +166,13 @@
 - 随后停止 → 无 mihomo/链/ipset/rule → 还原 nvram 原值、overcommit=2、user_reserve=15459（Committed_AS 239,056）；设备配置回到单 source（Revision 4）。
 - 边界：sub2 复用了同一条订阅 URL（仅验证多来源管理机制；同源节点重名未作为独立结论）；安装后 engine 缓存被清，需重新用浏览器上传 21,064,406 B gz（sha d25c9304…）。
 
+## build7 engine_memory 真机验证（2026-12-21 05:14–05:16 PST）
+
+- 安装 main `29db44c` 的 build7（`8f5c8543…`，2,665,760 B，manager sha `0dcc1fbe…`）；`user_reserve=15459`、`overcommit_memory=2`、nvram 原值。
+- 点「启动服务」→ 状态轮询先显示「待核对」（内存紧张下 3 s 超时）→ 点「重新核对状态」→ 页面显示：**「内核准备失败：路由器启用了严格内存承诺（vm.overcommit_memory=2），可用内存不足。请将 vm.overcommit_memory 设为 1（例如 sysctl -w vm.overcommit_memory=1）后重试。」**（新的 `engine_memory` 结果码/文案在真机生效，不再是笼统 engine_failed）。
+- events 新增 `fail` at 1797858951167（05:15:51 PST）；状态为 已配对 / 内核已停止 / 未接管。
+- 现场：`overcommit_memory=2`、`user_reserve=15459`、nvram 原值（bwdpi_enable= 空）。
+
 ## CI 回执
 
 - main `1de5f93`（合并 PR #186）run `50617649334` 三 job 全 SUCCESS：`TAKEOVER_RESULT=PASS`、`PRE_APPLY_NOT_TAKEOVER=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`KERNEL_TAKEOVER_RESULT=PASS`、`TAKEOVER_VERDICT=PASS`、`KERNEL_TPROXY_COUNTER_PKTS=1`、`KERNEL_REDIRECT_COUNTER_PKTS=1`、`ARMV7_CENTER_RESULT=PASS (16 tests)`、`ARMV7_BOTH_RESULT=PASS (35 tests)`。
