@@ -204,6 +204,20 @@ RLIMIT_AS 让 sysReserve 失败回退；但 300MB 仍允许 258MB 元数据 → 
   （否则 network_unavailable）。
 - RLIMIT_AS 单独不足：coreproc 解压的 56MB image（tmpfs shmem）仍计 commit。
 - 以上均为现场手工临时改动，**未自动化**；未做四链 TAP 流量复测；未验证 overcommit=1 下长期运行。
+### 重启后四链 TAP 流量复测（2026-12-21 03:07–03:08 PST）
+
+在 overcommit=1 + nvram 前置（bwdpi_enable=0, fc_disable=1）下启动成功后，用 TAP 用户态探针
+（`rptap0` 接入 br0，虚构 LAN 客户端 192.168.50.250）复测四链：
+
+- **TCP**：`LAN_HTTP_OK exit_masked=35.212.143.x hash=d64ec95317e2aad0 frames=6`（节点出口，与重启前一致）；
+  同轮 direct 对照 `MODE direct … EXIT_MASKED 222.244.232.x EXIT_HASH 728d6a78b1d3cffe`（直连出口，不同）。
+- **DNS**：`DNS53_OK resp_len=116 id_match=true rcode=0 qd=1 an=4 hash=287d39c6cde6 src=192.168.50.x frames=3`。
+- **NTP**：`UDP123_OK resp_len=48 src=162.159.200.x dst_port=53123 mode=4 hash=1ba60ec40756 sent=1 frames=3`。
+- **bypass**：`BYPASS_DONE target=10.200.0.x udp_sent=true tcp_sent=true udp_resp=0 tcp_resp=0 frames=1`。
+- **计数器**：nat REDIRECT 3/160、DNAT udp53 2/140、mangle TPROXY 5/288、bypass RETURN 14/3163。
+- 停止后：无 mihomo、无链/ipset/rule；nvram 原值 + overcommit=2 恢复；Committed_AS 209,656。
+
+→ **重启后四链 TAP 复测通过**（前提仍是上述 overcommit / nvram / 缓存前置）。
 ## 边界与未做
 
 - 重启后没有验证「自动启动内核/流量接管」：本次只验证插件注册/配置/配对保留与
