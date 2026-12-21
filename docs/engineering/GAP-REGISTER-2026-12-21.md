@@ -74,7 +74,7 @@
 - `scripts/merlin/center.test.cjs`：+6 个测试（订阅池、分流规则、带宽实测、隐私检查、缺 Router 时未知、返回总览清除高亮）；43/43 pass。
 - 页面构建 65472 / 65536 B（预算只剩 64 B）；`scripts/dev/verify` EXIT=0（TMPDIR=/private/tmp 与 Go PATH）。
 
-- **新暴露（2026-12-21 06:55）**：卸载重装清掉 engine 缓存 → 重装后点启动卡在「首次准备内核」最长 12 分钟（本次 kill manager + 手工放回 mihomo gz 恢复）。**已改（下一 build）**：`removeCenter` 不再调用 `ForgetCache`，卸载保留经校验的 engine 镜像（/tmp，重启清空）；下次启动 verifyCache 重新校 size/SHA。新增 Go 测试 `TestRouterNetworkRemoveKeepsEngineCache`。
+- **新暴露（2026-12-21 06:55）**：卸载重装清掉 engine 缓存 → 重装后点启动卡在「首次准备内核」最长 12 分钟（本次 kill manager + 手工放回 mihomo gz 恢复）。**已修并真机验证（build11 653fd35）**：卸载保留 engine 镜像 → 重装后启动不再卡「首次准备内核」，直接 engine_memory。见 BUILD11-ENGINE-CACHE-DEVICE-TEST.md。
 
 
 ### Phase 2 进展（本轮）
