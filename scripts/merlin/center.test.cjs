@@ -1327,6 +1327,8 @@ test("six-section nav: 订阅池 page shows pools, sources and edit entry", asyn
   assert.match(text,/间隔 300 秒/);
   assert.match(text,/来源 home · inline · 1 个节点/);
   assert.match(text,/来源 feed · 订阅/);
+  assert.match(text,/来源 home · inline · 1 个节点 池 manual/);
+  assert.match(text,/来源 feed · 订阅 池 auto/);
   await el("pool-open-0").onclick();
   assert.equal(el("router").hidden,false);
 });
