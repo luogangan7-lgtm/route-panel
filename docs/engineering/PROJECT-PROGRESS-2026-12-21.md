@@ -61,3 +61,10 @@
 - **Figma 对标现状**：Figma 文件 `nELfoiFKIoc7X8sO98kBVR` 已有 27 原始 Frame + 补的 4 个（PV/SM/PRM/PRC，见 [UI-GAP-ANALYSIS.md](../design/UI-GAP-ANALYSIS.md)）；当前六页 UI 与 Figma IA 一致。**本会话未注入 Figma 写入工具**：dsh 的 `dsh-to-figma@0.5.0` 桥（127.0.0.1:3055，companion 由桌面 Figma 持有）属 DSH 进程内 MCP 工具，WorkBuddy 会话无法直接入队。如需在 Figma 继续补齐新设计，需在 DSH 端执行 `use_figma`；本轮未发现六页 IA 层面的新增缺口，故无新增 Figma 写入。
 - **Figma 实时检视复核（图层树，IA 层）**：经 `ego-browser` 打开 Figma 文件并展开 Layers 树直接读取，`01 · RoutePanel` 页共 **44 个顶层 Frame**（DOM `aria-label="Frame"` 计数），六页桌面/手机设计齐全，含 `P · 隐私检查` 与 `PV · 隐私检查`。`route`（路由配置）为 UI 中刻意 `hidden` 的内部按钮，非六页 IA。截图：`docs/design/previews/figma-live-{canvas,layers}-2026-12-21.png`。（注：44 是图层树可见计数；分页 get_metadata 完整值为 89 顶层节点，见下段。）
 - **Figma 逐页对标 + 写入（最终复核，权威）**：经用户点名的 DSH 车道（DSH web 登录 → agent 调用已安装的 DSH to Figma 插件 companion v0.5.0）真实执行 `get_metadata`/`get_screenshot`/`use_figma`（带 operationId，见报告第 4 节）。结论纠正：⑥页 IA 齐全但**逐页结构与控件存在 P0 落差**——Figma 是完整产品稿，本地是紧凑只读字段表，不能称 UI parity；此前「六页一致/无缺口」仅 IA 层成立。gap-fill：新增 3 个缺失状态 Frame（`EF` 69:532 / `WAIT` 69:585 / `EMPTY` 69:733），写入后顶层节点 89→92 并回读确认。隐私检查与启动失败四个用户点名帧原本已有，未重复建。未改代码、未动路由器。完整报告 [FIGMA-PARITY-REVIEW.md](../design/FIGMA-PARITY-REVIEW.md)、证据 [FIGMA-PARITY-EVIDENCE.json](../design/FIGMA-PARITY-EVIDENCE.json)、对照截图 23 张于 `docs/design/previews/`。遗留：P0 六页 UI 需按 Figma 补信息层级；P1 内部字段措辞外露；P1 Figma `PV` 与 `P` 结论矛盾需定权威版本。
+
+## 收口更新（2026-12-21 深夜 · P0 UI 对标落地）
+
+- **六页 UI 已按 Figma 补信息层级**：总览（出口/60秒流量/切换/用量/分流隐私入口）、订阅池（候选范围+节点表+延迟检测）、订阅管理（来源总表+协作说明）、分流规则（规则组表+检查更新）、带宽实测（路径预算+预检+流量警告）、隐私检查（三类证据+终端复测）。旧内部字段串改为禁止外露的负向断言；点击不跳动行为保留。完整映射、截图与诚实边界见 [UI-PARITY-IMPLEMENTATION.md](../design/UI-PARITY-IMPLEMENTATION.md)。
+- **体积决策**：ASP 硬预算 65536 B，基线仅余 37 B；新增渲染逻辑拆到 `webs/Module_routepanel_parity.js`，CSP 放开 `'self'`，内联页 65289 B（余 247 B）；`verify.py` 包键、`architecture/boundaries_test.go` 覆盖白名单、测试 VM 加载顺序同步更新。
+- **权威 gate（Go 1.26.11，改动树）**：`scripts/dev/verify` EXIT=0；Node 131/131（center 62/62，本轮 6 条红测→绿）；配对包 `6711d80f…` / 2672555 B。首批直接内联实现因 76974 B 超限被门禁拦下，已按上述决策重构后转绿。
+- **真机状态**：本轮代码变更尚未部署到 RT-AX82U V2；外部 parity 脚本路径 `/Module_routepanel_parity.js` 的可达性需部署后复核，未复核前不能把本轮 UI 标为设备验收通过。

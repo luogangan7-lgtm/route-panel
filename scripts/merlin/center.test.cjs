@@ -5,9 +5,10 @@ const {readFileSync} = require("node:fs");
 const {gunzipSync} = require("node:zlib");
 const {join} = require("node:path");
 const {webcrypto} = require("node:crypto");
-const {runInNewContext} = require("node:vm");
+const {createContext, runInContext} = require("node:vm");
 
 const source = readFileSync(join(__dirname,"center.js"), "utf8");
+const paritySource = readFileSync(join(__dirname,"center-parity.js"), "utf8");
 const pageHtml = readFileSync(join(__dirname,"center.html"), "utf8");
 const path = "/Module_routepanel.asp";
 const negativeControl = process.env.RP_PAIRING_NEGATIVE_CONTROL;
@@ -189,11 +190,14 @@ function page(saved, fetch) {
   const window = {};
   const scrolled = [];
   window.scrollTo = (x, y) => scrolled.push([x, y]);
-  runInNewContext(source, {window, top:window, document, indexedDB, crypto:webcrypto, isSecureContext:true,
+  const sandbox = {window, top:window, document, indexedDB, crypto:webcrypto, isSecureContext:true,
     location:{origin:"https://router.test",protocol:"https:",pathname:path}, TextEncoder, TextDecoder,
     addEventListener(){}, fetch:(url,opts)=>{ urls.push(String(url)); return fetch(url,opts); }, AbortController, AbortSignal, atob, btoa, Blob,
     Option: class { constructor(text,value) { this.textContent = text; this.value = value; } },
-    setTimeout:(fn,ms)=>setTimeout(fn,ms>=120000 ? 150 : ms>=60000 ? 75 : ms>=18000 ? 150 : 1), clearTimeout});
+    setTimeout:(fn,ms)=>setTimeout(fn,ms>=120000 ? 150 : ms>=60000 ? 75 : ms>=18000 ? 150 : 1), clearTimeout};
+  const context = createContext(sandbox);
+  runInContext(paritySource, context);
+  runInContext(source, context);
   document.hidden = false;
   el.puts = puts;
   el.urls = urls;
@@ -893,6 +897,8 @@ test("invalid inline nodes stay out of the error text", async () => {
 
 test("the page keeps its local content security policy", () => {
   assert.match(pageHtml,/default-src 'none'/);
+  assert.match(pageHtml,/script-src 'sha256-[^']+' 'self'/);
+  assert.match(pageHtml,/<script src="\/Module_routepanel_parity\.js"><\/script>/);
   assert.match(pageHtml,/connect-src 'self'/);
   assert.match(pageHtml,/form-action 'none'/);
   assert.equal(pageHtml.includes("unsafe-inline"),false);
@@ -1335,13 +1341,10 @@ test("six-section nav: 订阅池 page shows pools, sources and edit entry", asyn
   assert.equal(el("overview").hidden,true);
   assert.equal(el("pool").getAttribute("aria-current"),"page");
   const text = flat(el("moreBody"));
-  assert.match(text,/manual · select · home/);
-  assert.match(text,/auto · url-test · feed/);
-  assert.match(text,/间隔 300 秒/);
-  assert.match(text,/来源 home · inline · 1 个节点/);
-  assert.match(text,/来源 feed · 订阅/);
-  assert.match(text,/来源 home · inline · 1 个节点 池 manual/);
-  assert.match(text,/来源 feed · 订阅 池 auto/);
+  for (const label of ["候选范围","可用范围","自动优选","连通性","延迟","选择结果"]) {
+    assert.match(text,new RegExp(label));
+  }
+  assert.equal(/ · select · | · url-test · /.test(text),false,"内部字段措辞不应出现在用户页面");
   await el("pool-open-0").onclick();
   assert.equal(el("router").hidden,false);
 });
@@ -1351,11 +1354,11 @@ test("six-section nav: 分流规则 page shows rule count, providers and fallbac
   await el("rules").onclick();
   assert.equal(el("morePage").hidden,false);
   assert.equal(el("rules").getAttribute("aria-current"),"page");
-  assert.match(flat(el("moreBody")),/规则2 条/);
-  assert.match(flat(el("moreBody")),/规则集 ads/);
-  assert.match(flat(el("moreBody")),/策略组 ENTRY/);
-  assert.match(flat(el("moreBody")),/兜底 DIRECT/);
-  assert.match(flat(el("moreBody")),/规则集 · ads/);
+  const text = flat(el("moreBody"));
+  for (const label of ["分流规则集","规则组","源标识","格式","匹配后","操作","2 条本地规则","兜底 DIRECT","查看顺序"]) {
+    assert.match(text,new RegExp(label));
+  }
+  assert.equal(/规则集 · ads/.test(text),false,"内部字段措辞不应出现在用户页面");
 });
 
 test("six-section nav: 带宽实测 page shows observed traffic and calls observe_measure", async () => {
@@ -1427,7 +1430,7 @@ test("pool source line shows node count for http sources when the count is known
   st.Router.Sources = [{ID:"feed",Type:"http",Nodes:4}];
   const {el} = await session([st]);
   await el("pool").onclick();
-  assert.match(flat(el("moreBody")),/来源 feed · 订阅 · 4 个节点/);
+  assert.match(flat(el("moreBody")),/feed订阅 · 4 个节点/);
 });
 
 
@@ -1564,4 +1567,87 @@ test("section changes scroll to top while same-section updates keep the position
   assert.deepEqual(el.scrolled, []);
   await el("home").onclick();
   assert.deepEqual(el.scrolled, [[0,0]]);
+});
+
+test("Figma parity: 订阅池 presents candidate sources and a node table", async () => {
+  const observed = observeState();
+  const {el,calls} = await session([{...routerState(), Observe:observed.Observe}]);
+  await el("pool").onclick();
+  const text = flat(el("moreBody"));
+  assert.match(text,/候选范围/);
+  assert.match(text,/可用范围/);
+  assert.match(text,/自动优选/);
+  assert.match(text,/连通性/);
+  assert.match(text,/延迟/);
+  assert.match(text,/选择结果/);
+  assert.equal(/ · select · /.test(text),false,"内部字段措辞不应出现在用户页面");
+  await el("poolDetect").onclick();
+  assert.equal(calls.at(-1).Action,"observe_delay");
+  assert.equal(calls.at(-1).ObserveNode,"feed:01");
+});
+
+test("Figma parity: 订阅管理 presents a source overview before the editor", async () => {
+  const {el,calls} = await session([routerState()]);
+  await el("subs").onclick();
+  assert.equal(el("morePage").hidden,false);
+  assert.equal(el("subs").getAttribute("aria-current"),"page");
+  const text = flat(el("moreBody"));
+  for (const label of ["全部来源","可用·全部","本期用量","最近同步","所属池","详情","订阅之间如何协作？","规则独立更新"]) {
+    assert.match(text,new RegExp(label.replace(/[.?]/g,"\\$&")));
+  }
+  assert.equal(/来源 ID|间隔秒|池 ID/.test(text),false);
+  await el("subsAdd").onclick();
+  assert.equal(el("routerSourceManager").hidden,false);
+  assert.equal(el("edit").hidden,false);
+});
+
+test("Figma parity: 分流规则 presents a rule-set table with update and edit actions", async () => {
+  const {el,calls} = await session([routerState()]);
+  await el("rules").onclick();
+  const text = flat(el("moreBody"));
+  for (const label of ["规则组","源标识","格式","匹配后","操作","本地规则","查看顺序"]) {
+    assert.match(text,new RegExp(label));
+  }
+  assert.equal(calls.some(call => call.Action==="observe_refresh"),false);
+  await el("rulesRefresh").onclick();
+  assert.equal(calls.at(-1).Action,"observe_refresh");
+  await el("rulesEdit").onclick();
+  assert.equal(el("router").hidden,false);
+});
+
+test("Figma parity: 带宽实测 explains path, budget and traffic cost", async () => {
+  const {el,calls} = await session([observeState()]);
+  await el("bandwidth").onclick();
+  const text = flat(el("moreBody"));
+  for (const label of ["测量路径与预算","执行端","默认池出口","本次最多消耗","预检","会占用订阅流量","测试范围","并发方式","总超时"]) {
+    assert.match(text,new RegExp(label));
+  }
+  assert.match(el("intro").textContent,/测试数据从家中执行端发出/);
+  await el("bandMeasure").onclick();
+  assert.equal(calls.at(-1).Action,"observe_measure");
+});
+
+test("Figma parity: 隐私检查 shows three evidence layers and terminal retest", async () => {
+  const {el} = await session([routerState()]);
+  await el("navPrivacy").onclick();
+  const text = flat(el("moreBody"));
+  for (const label of ["需要终端复测","查看分流规则","分别核对三类证据","策略配置","已读取","实际命中","证据不足","终端复测","怎样复测？"]) {
+    assert.match(text,new RegExp(label));
+  }
+  assert.match(flat(el("moreActions")),/返回网络总览/);
+  await el("privacyRules").onclick();
+  assert.equal(el("rules").getAttribute("aria-current"),"page");
+  await el("privacyHome").onclick();
+  assert.equal(el("overview").hidden,false);
+});
+
+test("Figma parity: 网络总览 adds usage, switch history and cross-page links", async () => {
+  const {el} = await session([observeState()]);
+  for (const label of ["最近 60 秒","最近切换","家庭订阅用量","分流与隐私","查看分流规则","隐私检查"]) {
+    assert.match(pageHtml,new RegExp(label));
+  }
+  assert.match(flat(el("usageFacts")),/本期用量未采集/);
+  assert.match(flat(el("switchList")),/延迟/);
+  await el("overviewRules").onclick();
+  assert.equal(el("rules").getAttribute("aria-current"),"page");
 });

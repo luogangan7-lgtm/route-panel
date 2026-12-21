@@ -160,7 +160,7 @@ func TestArchitecture(t *testing.T) {
 		default:
 			if path.Dir(n) == "scripts/merlin" && slices.Contains([]string{
 				"package.py", "standalone.py", "cold-start.sh", "verify_standalone.py", "pair.cjs", "verify.py", "install.sh", "verify.sh", "uninstall_routepanel.sh", "routepanel_read.sh", "icon-routepanel.png",
-				"center.py", "center.html", "center.css", "center.js", "center.test.cjs", "center-loader.sh", "routepanel_center.sh",
+				"center.py", "center.html", "center.css", "center.js", "center-parity.js", "center.test.cjs", "center-loader.sh", "routepanel_center.sh",
 			}, path.Base(n)) {
 				return nil
 			}

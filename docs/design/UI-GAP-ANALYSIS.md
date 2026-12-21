@@ -95,3 +95,7 @@
 **本轮实际 gap-fill（写入 Figma，未改代码/未动路由器）**：新增 3 个缺失状态 Frame —— `EF · 启动失败 · 内核准备失败`（69:532）、`WAIT · 首次准备内核`（69:585）、`EMPTY · 尚无路由器配置`（69:733），置于 y=20900 新行。写后 `get_metadata` 回读顶层节点 89 → 92（+3 FRAME），并逐帧 `get_screenshot` 存于 `previews/figma-{ef,wait,empty}-*.png`。用户点名的隐私检查（P 20:640 / PV 59:251）与启动失败（PRM 59:405 / PRC 59:458）原本已有，未重复新建。写入过程含一次 EF 部分失败的 recovery（`recovery.cleared:true` 后只补 2 个文本，未重复 clone），详见报告第 3、4 节。
 
 **待解决（如实记录，本轮不改代码）**：P0 六页 UI 需按 Figma 补齐信息层级；P1 本地仍暴露 `pool · select`、`来源 ID`、`间隔秒` 等内部字段措辞；P1 Figma 的 `PV`（DNS 已通过 6/6）与 `P`（待终端复测）互相矛盾，需定权威版本。
+
+## 实现更新（2026-12-21 深夜 · 以代码为准）
+
+上段「P0 未改代码」已成为历史状态。本轮已按 Figma 补齐六页信息层级与控件，并移除内部字段措辞；实现映射、体积决策（外部 parity JS）、测试与截图证据见 [UI-PARITY-IMPLEMENTATION.md](UI-PARITY-IMPLEMENTATION.md)。`PV`/`P` 矛盾仍未解决，本地继续采用可证实的 `P`。

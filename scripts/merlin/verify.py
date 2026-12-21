@@ -43,7 +43,7 @@ def verify_center(blob):
         assert len(members) == len(contents)
     assert contents.keys() == {".valid", "install.sh", "bin/routepanel-center.tar.gz", "scripts/routepanel_center.sh",
                                 "scripts/uninstall_routepanel.sh", "webs/Module_routepanel.asp",
-                                "res/icon-routepanel.png", "res/routepanel-notices.txt"}
+                                "webs/Module_routepanel_parity.js", "res/icon-routepanel.png", "res/routepanel-notices.txt"}
     assert contents[".valid"] == b"hnd\n" and b"go.yaml.in/yaml/v3" in contents["res/routepanel-notices.txt"]
     packed = contents["bin/routepanel-center.tar.gz"]
     with tarfile.open(mode="r:gz", fileobj=io.BytesIO(packed)) as inner:

@@ -208,3 +208,9 @@
 ---
 
 *本轮只改文档与预览 PNG；未改 `center.html|css|js`，未调用路由器接口，未做设备验收。*
+
+---
+
+## 7 · 后续实现（同日，已落到代码）
+
+本报告第 6 节的 P0 落差已由本地实现收口，详见 [UI-PARITY-IMPLEMENTATION.md](UI-PARITY-IMPLEMENTATION.md)：六页分别补上流量/用量/切换、候选订阅+节点表、来源总表、规则表、测速预算/路径、隐私三层证据；P1 内部字段措辞改为负向断言禁止外露。为守住 65536 B 页面预算，新增渲染逻辑拆到 `webs/Module_routepanel_parity.js`，内联页 65289 B。Figma 侧 `PV`/`P` 矛盾与后端缺失字段仍按本报告保留为未解决项。

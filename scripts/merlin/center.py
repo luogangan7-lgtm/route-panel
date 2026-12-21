@@ -46,6 +46,7 @@ def build():
         "res/icon-routepanel.png": (source / "icon-routepanel.png").read_bytes(),
         "res/routepanel-notices.txt": notice,
         "webs/Module_routepanel.asp": page(),
+        "webs/Module_routepanel_parity.js": (source / "center-parity.js").read_bytes(),
     }
     installers(files, {
         "PAYLOAD": " ".join(files), "REMOVE": " ".join(reversed(files)),

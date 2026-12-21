@@ -13,6 +13,7 @@
 
 ### 新增
 
+- **六页 UI 按 Figma 对标实现**：总览/订阅池/订阅管理/分流规则/带宽实测/隐私检查补信息层级与控件；新增 `webs/Module_routepanel_parity.js` 承载渲染逻辑以守住 65536 B 页面预算；CSP script-src 放开 `'self'`；Node 131/131、gate EXIT=0（见 docs/design/UI-PARITY-IMPLEMENTATION.md）。
 - **全项目缺口收口报告**：docs/engineering/GAP-CLOSURE-2026-12-21.md（退出条件核对表 + 已完成/未实现清单）。
 - **A7 部分**：订阅池来源行加「所属节点池」（如 池 manual / 池 auto）；精简订阅池描述腾预算；测试更新；页面 65535/65536 B，47/47，verify EXIT=0。
 - **A11 完成**：DNS 高级字段中文化（默认 DNS/上游 DNS/代理 DNS/直连 DNS/DNS 策略/尊重规则），新增 A11 测试；页面 65482/65536 B，47/47，verify EXIT=0。
