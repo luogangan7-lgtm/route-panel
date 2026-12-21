@@ -18,6 +18,8 @@
 
 ### 真机验证
 
+- build8 真机验证 router_memory_fix（main 589457e，d5ef35d2…）：engine_memory → 「自动调整内存并重试」→ overcommit=1 → 重试启动 → network_conflict → 设 nvram 前置 → 运行中；停止后还原。
+
 - build7 真机验证 engine_memory（main 29db44c，8f5c8543…）：overcommit=2 点启动服务 → 页面显示「严格内存承诺…请将 vm.overcommit_memory 设为 1」新文案；events fail 05:15:51。
 
 - build6 真机验证多订阅链接管理（main e637f28，772223c0…）：订阅管理页追加 sub2（含 pool 成员）→ 预览 → 确认切换 → Revision 3；删除 sub2 → 预览确认 → Revision 4；测试后停止并还原。

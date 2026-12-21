@@ -173,6 +173,16 @@
 - events 新增 `fail` at 1797858951167（05:15:51 PST）；状态为 已配对 / 内核已停止 / 未接管。
 - 现场：`overcommit_memory=2`、`user_reserve=15459`、nvram 原值（bwdpi_enable= 空）。
 
+## build8 router_memory_fix 一键前置真机验证（2026-12-21 05:30–05:33 PST）
+
+- 安装 main `589457e` 的 build8（`d5ef35d2…`，2,666,596 B，manager sha `c2d1983c…`）。`overcommit_memory=2`、`user_reserve=15459`、nvram 原值。
+- 点「启动服务」→ 先「待核对」→ 重新核对 → 页面显示 `engine_memory` 文案，并出现 **「自动调整内存并重试」** 按钮（prep 显示）。
+- 点「自动调整内存并重试」→ `router_memory_fix`：回读 `overcommit=1` → 重试 `router_start` → 内核成功起来 → 因 nvram 原值（bwdpi_enable 空等）→ 页面显示 `network_conflict` 文案（冲突功能…）。
+- 设 `bwdpi_enable=0, fc_disable=1`（nvram commit）→ 再点「启动服务」→ 运行中。
+- events：fail 05:31:53 → network 05:32:32 → start 05:33:02 → stop 05:33:10。
+- 随后停止 → 无 mihomo/链/ipset/rule → 还原 nvram 原值、overcommit=2、user_reserve=15459（Committed_AS 239,488）。
+- 边界：一键只修 overcommit 内存前置；nvram 冲突前置仍需用户按提示处理。
+
 ## CI 回执
 
 - main `1de5f93`（合并 PR #186）run `50617649334` 三 job 全 SUCCESS：`TAKEOVER_RESULT=PASS`、`PRE_APPLY_NOT_TAKEOVER=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`KERNEL_TAKEOVER_RESULT=PASS`、`TAKEOVER_VERDICT=PASS`、`KERNEL_TPROXY_COUNTER_PKTS=1`、`KERNEL_REDIRECT_COUNTER_PKTS=1`、`ARMV7_CENTER_RESULT=PASS (16 tests)`、`ARMV7_BOTH_RESULT=PASS (35 tests)`。
