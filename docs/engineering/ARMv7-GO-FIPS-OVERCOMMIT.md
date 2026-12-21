@@ -218,6 +218,8 @@ RLIMIT_AS 让 sysReserve 失败回退；但 300MB 仍允许 258MB 元数据 → 
 - 停止后：无 mihomo、无链/ipset/rule；nvram 原值 + overcommit=2 恢复；Committed_AS 209,656。
 
 → **重启后四链 TAP 复测通过**（前提仍是上述 overcommit / nvram / 缓存前置）。
+
+后续 UI 改动：`routernet` 的 conflict 检查失败（ErrUnknown/ErrConflict 且 Step=conflict）现在映射为 `network_conflict`，页面提示冲突功能（AiProtection / QoS / 流量分析 / 硬件加速）请关闭后重试，而不是笼统的 `network_unavailable`。
 ## 边界与未做
 
 - 重启后没有验证「自动启动内核/流量接管」：本次只验证插件注册/配置/配对保留与

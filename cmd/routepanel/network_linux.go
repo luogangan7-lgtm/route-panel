@@ -317,6 +317,10 @@ func mapNet(err error) error {
 	if err == nil {
 		return nil
 	}
+	var failure *routernet.Failure
+	if errors.As(err, &failure) && failure.Step == "conflict" {
+		return errNetworkConflict
+	}
 	if errors.Is(err, routernet.ErrTool) || errors.Is(err, routernet.ErrUnknown) {
 		return errNetworkUnavailable
 	}

@@ -283,7 +283,7 @@ func EventCode(action, result string) (string, bool) {
 		return "rollback", true
 	case "canceled":
 		return "cancel", true
-	case "network_failed", "network_unavailable":
+	case "network_failed", "network_unavailable", "network_conflict":
 		return "network", true
 	case "", "unchanged":
 		return "", false
