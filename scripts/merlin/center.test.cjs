@@ -187,6 +187,8 @@ function page(saved, fetch) {
     return req;
   }};
   const window = {};
+  const scrolled = [];
+  window.scrollTo = (x, y) => scrolled.push([x, y]);
   runInNewContext(source, {window, top:window, document, indexedDB, crypto:webcrypto, isSecureContext:true,
     location:{origin:"https://router.test",protocol:"https:",pathname:path}, TextEncoder, TextDecoder,
     addEventListener(){}, fetch:(url,opts)=>{ urls.push(String(url)); return fetch(url,opts); }, AbortController, AbortSignal, atob, btoa, Blob,
@@ -195,6 +197,7 @@ function page(saved, fetch) {
   document.hidden = false;
   el.puts = puts;
   el.urls = urls;
+  el.scrolled = scrolled;
   return el;
 }
 
@@ -462,7 +465,13 @@ async function session(views) {
     const picked = views[Math.min(n, views.length-1)];
     n++;
     const view = typeof picked==="function" ? picked(request) : picked;
-    return answer(key,packet,{...view, Operation:request.Operation});
+    const reply = {...view};
+    if (request.Action === "status") {
+      if (!("Operation" in reply)) delete reply.Operation;
+    } else {
+      reply.Operation = request.Operation;
+    }
+    return answer(key,packet,reply);
   });
   await el("read").onclick();
   return {el,calls};
@@ -1164,15 +1173,19 @@ test("observe actions send whitelisted group and node labels only", async () => 
   const fire = text => { const b = buttons().find(x => x.textContent === text); assert.ok(b, "no observe button: " + text); return b.onclick(); };
   await fire("延迟探测");
   assert.equal(calls.at(-1).Action,"observe_delay");
+  assert.equal("Operation" in calls.at(-1),false,"observe_delay must not send Operation");
   assert.equal(calls.at(-1).ObserveNode,"feed:01");
   await fire("自动优选");
   assert.equal(calls.at(-1).Action,"observe_auto");
+  assert.equal("Operation" in calls.at(-1),false,"observe_auto must not send Operation");
   assert.equal(calls.at(-1).ObserveGroup,"ENTRY");
   await fire("检查来源");
   assert.equal(calls.at(-1).Action,"observe_refresh");
+  assert.equal("Operation" in calls.at(-1),false,"observe_refresh must not send Operation");
   assert.equal(calls.at(-1).ObserveProvider,"feed");
   await fire("带宽测速");
   assert.equal(calls.at(-1).Action,"observe_measure");
+  assert.equal("Operation" in calls.at(-1),false,"observe_measure must not send Operation");
 });
 
 test("observe card hidden when engine is stopped", async () => {
@@ -1424,4 +1437,131 @@ test("DNS field labels are plain-language (A11)", () => {
   }
   assert.match(pageHtml, /默认 DNS/);
   assert.match(pageHtml, /上游 DNS/);
+});
+
+test("observe measure keeps the overview panel and does not enter recheck", async () => {
+  const measured = {...observeState(), Code:"measured", Measure:{State:"observed",DownloadBPS:"25000",Bytes:"25000",Millis:1000,DelayMS:35,Source:"controller",AtMS:1700000000000}};
+  const {el,calls} = await session([observeState(), measured]);
+  await el("observeActions").children.find(x => x.textContent === "带宽测速").onclick();
+  assert.equal(calls.at(-1).Action,"observe_measure");
+  assert.equal("Operation" in calls.at(-1),false);
+  assert.equal(el("overview").hidden,false);
+  assert.equal(el("heading").textContent,"网络总览");
+  assert.equal(el("badge").textContent,"本机代理运行中");
+  assert.match(el("note").textContent,/带宽测速完成/);
+});
+
+test("working keeps the current panel visible instead of collapsing the page", async () => {
+  const stopped = {...paired, Running:false, Ready:false, Code:"idle"};
+  let op;
+  const workingView = () => ({Code:"working",Revision:1,Running:false,Ready:true,Known:true,Operation:op});
+  const {el,calls} = await session([
+    stopped,
+    request => { op = request.Operation; return workingView(); },
+    workingView,
+    () => ({...stopped, Running:true, Code:"started", Operation:op})
+  ]);
+  await el("toggle").onclick();
+  assert.equal(calls[1].Action,"start");
+  assert.equal(calls[1].Operation.length,32);
+  assert.equal(el("overview").hidden,false,"working must keep the current panel");
+  assert.equal(el("heading").textContent,"网络总览");
+  assert.equal(el("badge").textContent,"处理中");
+  assert.match(el("note").textContent,/正在处理/);
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(el("overview").hidden,false);
+  assert.equal(el("heading").textContent,"网络总览");
+  assert.equal(el("badge").textContent,"本机代理运行中");
+  assert.match(el("note").textContent,/已启动/);
+  assert.equal("Operation" in calls.at(-1),false,"status polls never send Operation");
+});
+
+test("failed recheck keeps the current panel visible with a warning", async () => {
+  const {el} = await session([observeState(), {Code:"unknown",Known:false,Revision:0}]);
+  await el("read").onclick();
+  assert.equal(el("overview").hidden,false,"recheck failure must not blank the page");
+  assert.equal(el("heading").textContent,"网络总览");
+  assert.equal(el("badge").textContent,"待核对");
+  assert.equal(el("read").hidden,false);
+  assert.equal(el("note").className,"warn");
+  assert.ok(el("note").textContent.length > 0);
+  assert.equal(el("observeCard").hidden,false);
+});
+
+test("bandwidth measurement stays on the bandwidth page", async () => {
+  const measured = {...observeState(), Code:"measured", Measure:{State:"observed",DownloadBPS:"25000",Bytes:"25000",Millis:1000,DelayMS:35,Source:"controller",AtMS:1700000000000}};
+  const {el,calls} = await session([observeState(), measured]);
+  await el("bandwidth").onclick();
+  assert.equal(el("morePage").hidden,false);
+  await el("bandMeasure").onclick();
+  assert.equal(calls.at(-1).Action,"observe_measure");
+  assert.equal("Operation" in calls.at(-1),false);
+  assert.equal(el("morePage").hidden,false,"measure must stay on the bandwidth page");
+  assert.equal(el("overview").hidden,true);
+  assert.equal(el("bandwidth").getAttribute("aria-current"),"page");
+  assert.equal(el("heading").textContent,"带宽实测");
+  assert.match(el("note").textContent,/带宽测速完成/);
+  assert.match(flat(el("moreBody")),/下行/);
+  assert.ok(el("moreActions").children.some(x => x.id === "bandMeasure"), "measure button must be rebuilt");
+});
+
+test("rechecking status keeps the current section open", async () => {
+  const {el} = await session([observeState(), observeState()]);
+  await el("bandwidth").onclick();
+  await el("read").onclick();
+  assert.equal(el("morePage").hidden,false);
+  assert.equal(el("overview").hidden,true);
+  assert.equal(el("heading").textContent,"带宽实测");
+  assert.equal(el("bandwidth").getAttribute("aria-current"),"page");
+});
+
+test("rechecking status keeps subscription form input on the edit page", async () => {
+  const {el} = await session([paired, paired]);
+  await el("manage").onclick();
+  el("link").value = "https://draft.example/sub";
+  await el("read").onclick();
+  assert.equal(el("edit").hidden,false);
+  assert.equal(el("heading").textContent,"订阅管理");
+  assert.equal(el("link").value,"https://draft.example/sub");
+});
+
+test("observe facts use full-width card rows and empty action bars collapse", () => {
+  const css = readFileSync(join(__dirname,"center.css"),"utf8");
+  assert.match(pageHtml, /<dl id="observeFacts" class="mini">/);
+  assert.match(css, /\.mini \.row\{[^}]*grid-column:1\/-1/);
+  assert.match(css, /#observeEvents\{[^}]*flex-wrap:wrap/);
+  assert.match(css, /\.buttons:empty\{display:none\}/);
+  assert.match(css, /html\{[^}]*scrollbar-gutter:stable/);
+  assert.match(css, /#note\{[^}]*position:fixed/);
+});
+
+test("canceling a first router preview returns to the router form", async () => {
+  const confirm = "f".repeat(32);
+  const preview = {...paired, Code:"preview",
+    Preview:{Confirm:confirm,Expires:Date.now()+120000,Checked:true},
+    Router:{Confirm:confirm,Expires:Date.now()+120000,Checked:true,Fallback:"DIRECT",
+      Sources:[{ID:"home",Type:"inline",Nodes:1}],Pools:[{ID:"manual",Type:"select",Sources:["home"]}]}};
+  const canceled = {...paired, Code:"canceled"};
+  const {el,calls} = await session([paired, preview, canceled]);
+  baseRoute(el);
+  await el("routePreview").onclick();
+  assert.equal(el("routeReview").hidden,false);
+  await el("routeCancel").onclick();
+  assert.equal(calls.at(-1).Action,"router_cancel");
+  assert.equal(el("router").hidden,false);
+  assert.equal(el("heading").textContent,"路由模式");
+  assert.match(flat(el("sourceList")),/home · inline/);
+});
+
+test("section changes scroll to top while same-section updates keep the position", async () => {
+  const {el} = await session([observeState(), observeState()]);
+  el.scrolled.length = 0;
+  await el("bandwidth").onclick();
+  assert.deepEqual(el.scrolled, [[0,0]]);
+  el.scrolled.length = 0;
+  await el("read").onclick();
+  assert.equal(el("morePage").hidden,false);
+  assert.deepEqual(el.scrolled, []);
+  await el("home").onclick();
+  assert.deepEqual(el.scrolled, [[0,0]]);
 });

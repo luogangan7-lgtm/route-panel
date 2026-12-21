@@ -6,6 +6,11 @@
 
 自 0.4.0 以来的功能增量与真机验证闭环，尚未打 tag。核心变化：软件中心路由模式端到端接管、运行观测读数、以及多轮真机实测暴露并修复的生产缺陷。下一版本号（0.5.0 或 0.4.1）待确认 A05 剩余项后决定。
 
+### 修复
+
+- **控制页点击跳动 / HTTP 双同意路径崩溃**：`center.js` 修正 `voidFo`→`void Fo` 笔误（此前在 HTTP 双同意路径抛 `voidFo is not defined`）；section 切换才滚顶、同 section 状态更新保持滚动位置且不折叠面板；`center.css` 滚动条稳定槽。新增 center.test 用例覆盖，Node 测试 125/125，真机复核通过（见 PROJECT-PROGRESS 深夜收口段）。
+- **回环 apply 残留路由规则**：`panel_linux.go` 在回环配置 apply 前清理旧接管规则，清理失败即停内核返回 `network_unavailable`；新增两条单测（正常清理 / 清理失败停内核）。
+
 ### 新增
 
 - **全项目缺口收口报告**：docs/engineering/GAP-CLOSURE-2026-12-21.md（退出条件核对表 + 已完成/未实现清单）。

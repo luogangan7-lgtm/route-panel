@@ -422,6 +422,58 @@ func TestRouterKeepsV1Source(t *testing.T) {
 	}
 }
 
+func TestLoopbackApplyClearsRouterRules(t *testing.T) {
+	eng := &memEngine{}
+	net := &memNet{}
+	p := testPanel(t, eng, net)
+	doc := []byte(`{"sources":[{"id":"home","type":"inline","nodes":[{"name":"n","type":"socks5","server":"127.0.0.1","port":19191}]}],"pools":[{"id":"manual","type":"select","sources":["home"]}],"fallback":"manual"}`)
+	rconfirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: rconfirm, Revision: 0}); code != "applied" || eng.rev != 1 {
+		t.Fatal(code, eng.rev)
+	}
+	yaml := []byte(syntheticPanelYAML())
+	d, err := p.load(panelCommand{Action: "import", Data: yaml, Revision: 1})
+	if err != nil || d == nil {
+		t.Fatal(err)
+	}
+	if code := p.choose(d, 0); code != "preview" {
+		t.Fatal(code)
+	}
+	before := len(net.calls)
+	if code := p.execute(panelCommand{Action: "apply", Confirm: d.preview.Confirm, Revision: 1}); code != "applied" || eng.rev != 2 {
+		t.Fatal(code, eng.rev)
+	}
+	if strings.Join(net.calls[before:], ",") != "cleanup" {
+		t.Fatal("loopback apply kept router rules", net.calls)
+	}
+	if rec, err := p.files.Router(rconfirm); err != nil || rec.Applied {
+		t.Fatal("router record still marked applied", err)
+	}
+}
+
+func TestLoopbackApplyCleanupFailureStopsCore(t *testing.T) {
+	eng := &memEngine{}
+	net := &memNet{}
+	p := testPanel(t, eng, net)
+	doc := []byte(`{"sources":[{"id":"home","type":"inline","nodes":[{"name":"n","type":"socks5","server":"127.0.0.1","port":19191}]}],"pools":[{"id":"manual","type":"select","sources":["home"]}],"fallback":"manual"}`)
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	yaml := []byte(syntheticPanelYAML())
+	d, err := p.load(panelCommand{Action: "import", Data: yaml, Revision: 1})
+	if err != nil || d == nil || p.choose(d, 0) != "preview" {
+		t.Fatal(err)
+	}
+	net.fail = "cleanup"
+	if code := p.execute(panelCommand{Action: "apply", Confirm: d.preview.Confirm, Revision: 1}); code != "network_unavailable" {
+		t.Fatal(code)
+	}
+	if eng.running {
+		t.Fatal("failed cleanup left loopback core running")
+	}
+}
+
 func TestRouterConflictAndWire(t *testing.T) {
 	eng := &memEngine{}
 	p := testPanel(t, eng, &memNet{})

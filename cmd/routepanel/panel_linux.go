@@ -573,6 +573,10 @@ func (p *panel) execute(c panelCommand) (code string) {
 		if err != nil || after.LastChange != r.LastChange || after.Revision != r.Revision || !after.Running {
 			return "unknown"
 		}
+		if clean := p.releaseNetwork(prev.LastChange); clean != "" {
+			p.reclaim(prev.LastChange)
+			return clean
+		}
 		_ = p.files.KeepSource(r.LastChange)
 		return "applied"
 	}

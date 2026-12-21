@@ -51,3 +51,11 @@
 ## 收口更新（2026-12-21 晚）
 - 最新 main b022793；build12 真机烟测通过。
 - 全项目缺口收口：docs/engineering/GAP-CLOSURE-2026-12-21.md；剩余开放项在 GAP-REGISTER。
+
+## 收口更新（2026-12-21 深夜 · UI 跳动修复 + 真机复核）
+
+- **UI 点击跳动修复（未提交改动，随本轮提交）**：`center.js` 一处 `void Fo(...)` 被误写成 `voidFo(...)`（缺空格），命中 HTTP 双同意路径会抛 `voidFo is not defined`；已修正。`center.css` 加滚动条稳定槽；`center.js` 改为「section 切换才滚顶、同 section 状态更新保持滚动位置、状态更新不折叠面板」；配套 `center.test.cjs` +142 行新增用例（含 `section changes scroll to top while same-section updates keep the position`）。
+- **权威 gate（Go 1.26.11，SHA 986cf78）**：`scripts/dev/verify` EXIT=0，Node 测试 125/125（center 85/85）；配对包 2668383 B、sha `2bb8712d…`。注意 `golang:1.26` 不带补丁版本会因体积差踩 8 MiB 升级预算断言；CI 权威为 1.26.11，必须用精确版本。
+- **回环 apply 清理路由规则修复**：`panel_linux.go` 在回环配置 apply 前先 `releaseNetwork(prev.LastChange)` 清理旧接管规则，清理失败则停内核返回 `network_unavailable`；`router_linux_test.go` 新增 `TestLoopbackApplyClearsRouterRules` / `TestLoopbackApplyCleanupFailureStopsCore`。仅逻辑修复，由 gate + 单测保证，**未在当前运行真机上执行破坏性 apply**（避免改动现网路由）。
+- **真机复核（2026-12-21 19:4x PST，RT-AX82U V2 / 3004.388.10_2，经 ddnsto 登录）**：RoutePanel 插件页正常加载并已配对（家庭订阅·版本7、节点03 HYSTERIA2、内核 Mihomo v1.19.35）；六页导航全部可用。逐页验证：点击当前页不滚（无跳动）、切换到新页滚顶（scrollY→0）；同 section「重新核对状态」JS 直触发后 scrollY 保持 200 不变（**应用本身不跳**；此前工具点击造成的 200→401 是浏览器把目标按钮滚入视口，非产品缺陷）。结论：用户反馈的「控制页面点击会跳」已修复并在真机确认。
+- **Figma 对标现状**：Figma 文件 `nELfoiFKIoc7X8sO98kBVR` 已有 27 原始 Frame + 本轮补的 4 个（PV/SM/PRM/PRC，见 [UI-GAP-ANALYSIS.md](../design/UI-GAP-ANALYSIS.md)）；当前六页 UI 与 Figma IA 一致。**本会话未注入 Figma 写入工具**：dsh 的 `dsh-to-figma@0.5.0` 桥（127.0.0.1:3055，companion 由桌面 Figma 持有）属 DSH 进程内 MCP 工具，WorkBuddy 会话无法直接入队。如需在 Figma 继续补齐新设计，需在 DSH 端执行 `use_figma`；本轮未发现六页 IA 层面的新增缺口，故无新增 Figma 写入。
