@@ -1004,3 +1004,33 @@ func TestRouterStartMemoryGuide(t *testing.T) {
 		t.Fatalf("non-strict start = %s", code)
 	}
 }
+
+func TestRouterMemoryFixAction(t *testing.T) {
+	eng := &memEngine{}
+	net := &memNet{}
+	p := testPanel(t, eng, net)
+	doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, false)
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	if code := p.execute(panelCommand{Action: "router_stop", Revision: 1}); code != "stopped" {
+		t.Fatal(code)
+	}
+	oldRead, oldWrite := overcommitMemory, writeOvercommit
+	defer func() { overcommitMemory, writeOvercommit = oldRead, oldWrite }()
+	val := "2"
+	overcommitMemory = func() string { return val }
+	writeOvercommit = func() error { val = "1"; return nil }
+	if code := p.execute(panelCommand{Action: "router_memory_fix", Revision: 1}); code != "started" || val != "1" {
+		t.Fatalf("memory fix start = %s, overcommit %s", code, val)
+	}
+	if code := p.execute(panelCommand{Action: "router_stop", Revision: 1}); code != "stopped" {
+		t.Fatal(code)
+	}
+	val = "2"
+	writeOvercommit = func() error { return fmt.Errorf("denied") }
+	if code := p.execute(panelCommand{Action: "router_memory_fix", Revision: 1}); code != "precondition_failed" {
+		t.Fatalf("write failure = %s", code)
+	}
+}

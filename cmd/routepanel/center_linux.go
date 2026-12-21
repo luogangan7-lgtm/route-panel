@@ -266,7 +266,7 @@ func (s *service) request(raw []byte) ([]byte, bool) {
 		}
 	case "import", "preview", "select", "refresh", "apply", "start", "stop", "cancel", "rollback", "recover",
 		"router_preview", "router_apply", "router_cancel", "router_rollback", "router_start", "router_stop",
-		"router_source_add", "router_source_remove":
+		"router_source_add", "router_source_remove", "router_memory_fix":
 		if !operationID.MatchString(cmd.Operation) || cmd.Action != "preview" && cmd.Link != "" {
 			return nil, false
 		}

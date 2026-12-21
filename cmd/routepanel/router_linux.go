@@ -71,6 +71,28 @@ func engineFailureCode() string {
 	return "engine_failed"
 }
 
+// writeOvercommit is the one sysctl write needed after a strict-memory start
+// failure. It is a variable so tests can observe it without touching /proc.
+var writeOvercommit = func() error {
+	return os.WriteFile("/proc/sys/vm/overcommit_memory", []byte("1\n"), 0o644)
+}
+
+// fixMemoryPrecondition makes the memory-accounting mode permissive enough for
+// the 32-bit core to start. It is called only from the explicit
+// router_memory_fix action (the page shows a button after engine_memory).
+func fixMemoryPrecondition() error {
+	if overcommitMemory() == "1" {
+		return nil
+	}
+	if err := writeOvercommit(); err != nil {
+		return err
+	}
+	if overcommitMemory() != "1" {
+		return errors.New("overcommit memory was not applied")
+	}
+	return nil
+}
+
 var errNetworkConflict = errors.New("network_conflict")
 
 type routerDraft struct {
@@ -269,7 +291,7 @@ func (p *panel) attachRouter(change string) string {
 func routerRevision(action string, routerDraft bool) bool {
 	switch action {
 	case "router_preview", "router_apply", "router_cancel", "router_rollback", "router_start", "router_stop",
-		"router_source_add", "router_source_remove":
+		"router_source_add", "router_source_remove", "router_memory_fix":
 		return true
 	case "apply", "rollback", "cancel", "start", "stop":
 		return routerDraft

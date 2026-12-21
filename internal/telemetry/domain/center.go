@@ -287,7 +287,7 @@ func EventCode(action, result string) (string, bool) {
 		return "network", true
 	case "", "unchanged":
 		return "", false
-	case "expired", "conflict", "engine_failed", "engine_memory", "save_failed", "source_failed", "check_failed", "unknown",
+	case "expired", "conflict", "engine_failed", "engine_memory", "precondition_failed", "save_failed", "source_failed", "check_failed", "unknown",
 		"http_denied", "start_first", "start_failed", "node_failed", "unsupported",
 		"router_rejected", "router_source", "router_node", "router_pool", "router_group",
 		"router_provider", "router_rule", "router_fallback", "router_dns", "router_listen",

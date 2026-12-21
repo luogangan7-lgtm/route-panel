@@ -190,6 +190,7 @@ LAN 接口、地址和掩码来自 NVRAM，测试可以注入。地址必须是 
 | `router_stop` / `stop` | 停止内核。该代曾经 `Apply` 成功时再 `Cleanup` |
 | `router_source_add` | 从当前已确认路由器文档追加一个 HTTP 来源：`SourceID`、`SourceURL`、`SourceInterval`（300–86400），可选 `SourcePools`（追加到这些池的成员）与 `AllowHTTP`。随后走同一个 `preview` 确认号流程，页面不需要重建整份文档（网址不回显） |
 | `router_source_remove` | 从当前文档移除 `SourceID` 指定的来源，并从引用它的池成员里删掉（会把池清空时返回 `router_pool`）；同样进入预览确认流程 |
+| `router_memory_fix` | 仅在 `engine_memory` 后使用：把 `/proc/sys/vm/overcommit_memory` 写成 `1`（已为 1 时不写）并直接重试 `router_start`；写入失败返回 `precondition_failed` |
 | `status` | 原视图；符合条件时带 `Router`。内核在运行且能读到本机控制器时另带 `Observe`，有记录时带 `Events`。页面据此显示模式、来源、池、规则、DNS、监听、版本、boot 和 applied，并保留本机回环与回退入口 |
 
 `router_source_add` / `router_source_remove` 先读回当前已确认的 `RouterRecord.Profile`（含不回显的 URL），仅在内存里合并来源/池成员，再走 `prepareRouter` 的同一套编译校验与预览/确认号/回退语义。`AllowHTTP` 时会把 `allowInsecureHTTP` 设为 true 后一并校验；没有勾选时明文地址返回 `http_denied`。
@@ -233,3 +234,6 @@ LAN 接口、地址和掩码来自 NVRAM，测试可以注入。地址必须是 
 `Measure` 只出现在观测动作的响应视图（`panelView.Measure`），不写进 `status` 的 `Observe`。字段固定为：`State`、`Reason`、`DownloadBPS`（字节/秒，字符串整数）、`Bytes`（窗口下载字节差）、`Millis`（窗口实测毫秒）、`DelayMS`（最新已观测健康延迟，可省略）、`Source`（固定 `controller`）和 `AtMS`。`Millis` 不在 1–60000、字节超上限、来源标签非法或缺少读数时，`State` 为 `unknown`/`unavailable`，数值字段保持零值，页面显示未知与原因。这是对 controller 自身计数的只读窗口测量：不产生外部流量，也不等同真实路径的主动下载测速；主动带宽实测仍需设备侧授权（见 `TRAFFIC-TAKEOVER-VERIFICATION.md`）。
 
 `Events` 最多 32 条，保存在私有目录的 `events`（0600）。每条只有时间和固定码：`start`、`stop`、`preview`、`apply`、`rollback`、`cancel`、`network`、`fail`、`delay`、`refresh`、`select`、`auto`、`measure`。启动、停止、预览、确认后的切换、回退、网络失败和观测动作记入这里：观测成功记对应动作码，失败记 `fail`，取消不记。文件里一旦出现网址或未登记的码，整份丢弃。原始错误、节点名和密钥不写进环。
+
+
+`router_memory_fix` 只做 `vm.overcommit_memory=1` 这一项前置信（页面对 `engine_memory` 显示「自动调整内存并重试」按钮）；它不改 nvram 冲突项，`network_conflict` 仍需用户按提示处理。
