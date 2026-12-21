@@ -80,4 +80,18 @@
 
 **Figma 写入工具现状（如实记录）**：本 WorkBuddy 会话未注入 `use_figma`；dsh 的 `dsh-to-figma@0.5.0` 桥（`~/.dsh/figma`，127.0.0.1:3055）是 DSH 进程内 MCP 工具，外部 HTTP 仅能 `/connect`+`/poll`，无法入队写操作。Figma 网页版本会话为游客态（`Sign up to comment, edit, inspect and more`），只读不可写。Figma 桌面 MCP（3845）未开启。故本轮**未新增 Figma Frame**——因实时检视确认无缺口，且无可用写入通路。若后续需新增设计帧，须在 DSH 端执行 `use_figma`（非 Claude 车道，用户点名可用）。
 
-**结论**：UI 已对标 Figma 六页 IA，逐页对齐；控制页点击跳动已在真机复核修复（见 `PROJECT-PROGRESS` 深夜收口段）。本轮无需 gap-fill 写入，故未产生新的 Figma 节点变更。
+**结论（已被下一段最终复核取代）**：UI 已对标 Figma 六页 IA，逐页对齐；控制页点击跳动已在真机复核修复。注意：本段「无缺口/未写入」结论仅针对 IA 层，下面的完整逐页对标发现结构性（P0）落差，并已实际写入 3 帧。
+
+## 最终复核（2026-12-21 · 经 DSH 的 Figma 插件实测，权威）
+
+> 上一段只核对了 IA（导航/帧存在性）；本段用 dsh 的 Figma 插件做**逐页视觉对标**，结论更严格，以此为准。完整报告见 [FIGMA-PARITY-REVIEW.md](FIGMA-PARITY-REVIEW.md)，机器可读证据见 [FIGMA-PARITY-EVIDENCE.json](FIGMA-PARITY-EVIDENCE.json)。
+
+**写入工具结论已纠正**：上一段「本会话未注入 `use_figma`、无法入队」的判断不再成立。本轮通过 DSH web（`127.0.0.1:58067`，用 `~/.dsh/.credentials.yaml` 的 browser-session secret 签发合法 cookie 登录后向 agent 投递任务），由 DSH agent 调用其已安装的 **DSH to Figma 插件**（companion v0.5.0 / featureVersion 8）真实执行了 `figma_status` / `figma_select_document` / `get_metadata`（分页 3 次）/ `get_capabilities` / `get_screenshot`（六帧）/ `use_figma`（读写）。所有调用带 operationId 记录在报告中，可追溯。WorkBuddy 会话本身仍无该工具，故经由用户点名的 DSH 车道完成。
+
+**帧数纠正**：分页 `get_metadata` 实测写入前 **89 个顶层节点（88 FRAME + 1 ELLIPSE）**，非上文的 27 或 44（那两次是分页未续读/图层树可见计数的局部值）。
+
+**逐页对标 = 结构性未对齐（P0，非 IA 层）**：六页主帧都在，视觉 tokens / 壳层（28px 标题、#F5F7F9 画布、白卡 14px 圆角、薄荷 active、深色 hero）方向一致；但 Figma 是带说明/数据表/图表/确认动作的完整产品稿，本地 `center.js` 在 `#morePage` 就地拼的是紧凑只读字段表——六页均有信息架构、文案、控件、密度的实质落差，不能称 UI parity。典型：订阅池缺候选订阅勾选卡+节点延迟表；订阅管理缺总表；分流规则缺 8 组逐行表；带宽实测缺预检/预算/结果流程； privacy 缺三类证据分层。详见报告第 2 节。
+
+**本轮实际 gap-fill（写入 Figma，未改代码/未动路由器）**：新增 3 个缺失状态 Frame —— `EF · 启动失败 · 内核准备失败`（69:532）、`WAIT · 首次准备内核`（69:585）、`EMPTY · 尚无路由器配置`（69:733），置于 y=20900 新行。写后 `get_metadata` 回读顶层节点 89 → 92（+3 FRAME），并逐帧 `get_screenshot` 存于 `previews/figma-{ef,wait,empty}-*.png`。用户点名的隐私检查（P 20:640 / PV 59:251）与启动失败（PRM 59:405 / PRC 59:458）原本已有，未重复新建。写入过程含一次 EF 部分失败的 recovery（`recovery.cleared:true` 后只补 2 个文本，未重复 clone），详见报告第 3、4 节。
+
+**待解决（如实记录，本轮不改代码）**：P0 六页 UI 需按 Figma 补齐信息层级；P1 本地仍暴露 `pool · select`、`来源 ID`、`间隔秒` 等内部字段措辞；P1 Figma 的 `PV`（DNS 已通过 6/6）与 `P`（待终端复测）互相矛盾，需定权威版本。

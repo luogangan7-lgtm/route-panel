@@ -1,0 +1,246 @@
+{
+  "generatedAt": "2026-12-21T20:26:20.263Z",
+  "review": "docs/design/FIGMA-PARITY-REVIEW.md",
+  "figma": {
+    "fileKey": "nELfoiFKIoc7X8sO98kBVR",
+    "fileName": "RoutePanel · 路由器控制面板 / 01 交互原型",
+    "pageId": "0:1",
+    "pageName": "01 · RoutePanel",
+    "connectionId": "2edcc283-4b53-4aba-bd6d-6ae635f985ca",
+    "companionVersion": "0.5.0",
+    "featureVersion": 8
+  },
+  "beforeWrites": {
+    "topLevelNodes": 89,
+    "frames": 88,
+    "ellipses": 1,
+    "metadataPaged": true
+  },
+  "afterWrites": {
+    "topLevelNodes": 92,
+    "frames": 91,
+    "ellipses": 1
+  },
+  "addedFrames": [
+    {
+      "id": "69:532",
+      "name": "EF · 启动失败 · 内核准备失败",
+      "state": "engine_failed",
+      "figma": {
+        "file": "previews/figma-ef-engine-failed.png",
+        "width": 1440,
+        "height": 952,
+        "bytes": 259023,
+        "sha256": "938d022ebea1ad2c214b633cef2553b1dac92e6c8d092f6981baa32c86ae670e"
+      },
+      "local": {
+        "file": "previews/local-startup-failed.png",
+        "width": 1440,
+        "height": 952,
+        "bytes": 153208,
+        "sha256": "6beb9075802a2d25e3b1dd4d416d77e81a1acae1afedfe96feef7f2bbf5b22d5"
+      }
+    },
+    {
+      "id": "69:585",
+      "name": "WAIT · 首次准备内核",
+      "state": "working",
+      "figma": {
+        "file": "previews/figma-wait-first-kernel.png",
+        "width": 1440,
+        "height": 952,
+        "bytes": 167248,
+        "sha256": "523ed14e3b7003b9ec2c45bc7e76d6d679440b03b6b91024ff35fe520b7f2cd7"
+      },
+      "local": {
+        "file": "previews/local-wait-first-kernel.png",
+        "width": 1440,
+        "height": 952,
+        "bytes": 56919,
+        "sha256": "4be0de8ca0355ba1df99bdadc18480619ff9017caf02996015a931a3ab237516"
+      }
+    },
+    {
+      "id": "69:733",
+      "name": "EMPTY · 尚无路由器配置",
+      "state": "no-router",
+      "figma": {
+        "file": "previews/figma-empty-no-router.png",
+        "width": 1440,
+        "height": 952,
+        "bytes": 158111,
+        "sha256": "f0f8f70ef5d32ca5af0625bc53754b4ee2c22d097d524a5b6aae312df8fbd2ea"
+      },
+      "local": {
+        "file": "previews/local-empty-no-router.png",
+        "width": 1440,
+        "height": 952,
+        "bytes": 67917,
+        "sha256": "7288a479d32ca546c6bbcba7fb74dd4cdeb6682c4d122fd48b94d922bf39f763"
+      }
+    }
+  ],
+  "mainPages": [
+    {
+      "page": "networkOverview",
+      "figmaNodeId": "5:2",
+      "figma": {
+        "file": "previews/figma-o-network-overview.png",
+        "width": 1440,
+        "height": 952,
+        "bytes": 370312,
+        "sha256": "df086a0cfb23c7d4dc04f2807e7fa09df6c9725edfd6b12dd56f48713a6a8d64"
+      },
+      "local": {
+        "file": "previews/local-home.png",
+        "width": 1440,
+        "height": 952,
+        "bytes": 114966,
+        "sha256": "87c0723d339383ba167bdd6b0d46a15d8efa74c87cc5f3be2777129acac112a6"
+      }
+    },
+    {
+      "page": "pool",
+      "figmaNodeId": "6:5",
+      "figma": {
+        "file": "previews/figma-n-pool.png",
+        "width": 1440,
+        "height": 952,
+        "bytes": 323333,
+        "sha256": "ce2e421a889884b329aaf52a16328752fd1e39f6da0f6beb7bf520d636805070"
+      },
+      "local": {
+        "file": "previews/local-pool.png",
+        "width": 1440,
+        "height": 952,
+        "bytes": 86510,
+        "sha256": "f47042206ac28ac946939d9ff7f1e5146f4b31fd2473fc2e7bd165d36b9e8d77"
+      }
+    },
+    {
+      "page": "subscriptions",
+      "figmaNodeId": "17:116",
+      "figma": {
+        "file": "previews/figma-s-subscriptions.png",
+        "width": 1440,
+        "height": 952,
+        "bytes": 257504,
+        "sha256": "3789e5a326a925badb0e2c0c31732168cc1acd79727e1f63e5d3de5c8e8fefd1"
+      },
+      "local": {
+        "file": "previews/local-subscriptions.png",
+        "width": 1440,
+        "height": 952,
+        "bytes": 152915,
+        "sha256": "9c2633a0af2220d017ca88511f432aed5950c1d7ce5013e416511ef4d6370b8b"
+      }
+    },
+    {
+      "page": "rules",
+      "figmaNodeId": "7:509",
+      "figma": {
+        "file": "previews/figma-r-rules.png",
+        "width": 1440,
+        "height": 952,
+        "bytes": 263583,
+        "sha256": "a0885cf0fb1ca28d464da360fc52cb83c1f67ab5c3b57f1e8f5eb895169f48c3"
+      },
+      "local": {
+        "file": "previews/local-rules.png",
+        "width": 1440,
+        "height": 952,
+        "bytes": 53661,
+        "sha256": "d98899f9dc36ce585760eedcd3c95e49a1b01e94b2fcd98158b772efe45476af"
+      }
+    },
+    {
+      "page": "bandwidth",
+      "figmaNodeId": "8:62",
+      "figma": {
+        "file": "previews/figma-b-bandwidth.png",
+        "width": 1440,
+        "height": 952,
+        "bytes": 287006,
+        "sha256": "ceea26f16aad4ac0f1d2b8b93269d6f5a63985a761cc2a3badeb4558d46fd09f"
+      },
+      "local": {
+        "file": "previews/local-bandwidth.png",
+        "width": 1440,
+        "height": 952,
+        "bytes": 63434,
+        "sha256": "207f8963ecf07a6134209fb248c93e6ba664213c9be29b7863ce95cd7aef096f"
+      }
+    },
+    {
+      "page": "privacy",
+      "figmaNodeId": "20:640",
+      "figma": {
+        "file": "previews/figma-p-privacy.png",
+        "width": 1440,
+        "height": 952,
+        "bytes": 249377,
+        "sha256": "ca5c73e751e64c3a51ae1d189ed24f460beacd1007697243795f086238fd54a1"
+      },
+      "local": {
+        "file": "previews/local-privacy.png",
+        "width": 1440,
+        "height": 952,
+        "bytes": 119601,
+        "sha256": "418e36159cc01e8d36a6bc726421e87ead0cfdb923ec1378b4fdc58bca62646e"
+      }
+    }
+  ],
+  "extraLocalStates": [
+    {
+      "state": "engine_memory",
+      "file": "previews/local-startup-memory.png",
+      "width": 1440,
+      "height": 952,
+      "bytes": 164799,
+      "sha256": "d977a390b4ea201c501b2bf2e37d155c678ad36e7c45de79f3ac756cf8e01f12"
+    },
+    {
+      "state": "network_conflict",
+      "file": "previews/local-startup-conflict.png",
+      "width": 1440,
+      "height": 952,
+      "bytes": 162172,
+      "sha256": "dfa559735814917c66960ac24eb6b2d36fe7a75d85b32aea68a8be35ad5aeac9"
+    }
+  ],
+  "preExistingEvidence": [
+    {
+      "file": "previews/figma-precondition-memory.png",
+      "width": 1440,
+      "height": 952,
+      "bytes": 342756,
+      "sha256": "739246f66017b54c6ef879710393571ad48cc4e062ad8bc4177352e970f70e3d",
+      "source": "previous session; not recaptured this round"
+    },
+    {
+      "file": "previews/figma-precondition-conflict.png",
+      "width": 1440,
+      "height": 952,
+      "bytes": 358840,
+      "sha256": "c45bc9324c036101ea79b957c7d315851564e97f76e26d314fbb8f9b7e31120f",
+      "source": "previous session; not recaptured this round"
+    },
+    {
+      "file": "previews/figma-privacy-check.png",
+      "width": 1440,
+      "height": 952,
+      "bytes": 340185,
+      "sha256": "9d6d3631be964d1f2f82be3f9f7e6c373027c50ab29994a093e5ffadb22c4abc",
+      "source": "previous session; not recaptured this round"
+    },
+    {
+      "file": "previews/figma-subscription-links.png",
+      "width": 1440,
+      "height": 952,
+      "bytes": 401928,
+      "sha256": "d271f4cbe510a704863399fb4e4fde80d69ae6bd4b574907ab36bb9d648ef955",
+      "source": "previous session; not recaptured this round"
+    }
+  ],
+  "localFixtureSummary": "RoutePanel center 0.4.0 rendered from center.html/css/js token-substituted page on local HTTPS mock. Revision 7, running router mode, sources home(http,4) travel(http,3), pool select pool[home,travel], groups [ai], providers [ads], Rules 2, fallback pool, DNS true, listen 0.0.0.0 redir 7892 tproxy 7893 TUN false, Boot true, Applied true; Observe observed Mihomo v1.19.35 PID 12058 mode rule exit home:01 download 2744320 B/s upload 112640 B/s connections 7. This is NOT a device screenshot."
+}
