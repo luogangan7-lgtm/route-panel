@@ -90,11 +90,24 @@
 - **运行观测**（d27d7ca）：内核 `Mihomo v1.19.35`、模式 `rule`、实际出口 `sub:0`、策略组 `GLOBAL→DIRECT、pool→sub:0`、来源 `p0`/`sub` 就绪、最近延迟有读数；下行/上行/活跃连接仍显示「未知」（页面不补造读数，属 #161 未接项）。
 - **边界**：本次仅复测已有配置（版本 2 / 版本 2 路由模式，订阅来源），未改订阅与节点；探针为路由器上 TAP 用户态构造帧，非真实终端浏览器；重启持久化/开机自启、IPv6、吞吐长稳、DNS/WebRTC 泄漏等仍属 UNKNOWN。
 
+## a22c84d 复测（观测并行读取与失败帧修复后）
+
+2026-12-21 将 main `a22c84d`（PR #198）构建为 ARMv7 软件中心包并在同一台 RT-AX82U V2 复测，重点核对运行观测不再把下行、上行、活跃连接恒显示为未知，同时确认路由模式四链仍未回退。
+
+- **包与运行实例**：包 SHA-256 `423f13fdd35643f4b13f533436dc17cf2c639fe7cd3a416383babc94e5708159`（2656387 B）；设备上传日志 MD5 `5e6a36c695912ad06d0821526e71122c` 与本地包一致；设备回读 `manager` SHA-256 `d12304bfbfeed633bfbbb3be08c8fea753b2c6cdbec3f13833e2621fae054238`，与包内 manager 逐字节一致。
+- **前置**：卸载旧包后离线安装新包；内核缓存 `mihomo-v1.19.35.gz` 摘要 `d25c93042cbb908e84b48a02eb048fd134954d275b79fbe60d1da726614c8a68` 重新放入 `/tmp/routepanel-center/engine/`；测试期 NVRAM `fc_disable=1`、`bwdpi_enable=0`，结束时已还原。
+- **运行观测（本轮核心验收）**：软件中心显示「只读快照 · 缺读数显示未知。」；内核 `Mihomo v1.19.35`、PID `7466`、模式 `rule`、实际出口 `sub:0`、来源 `p0`/`sub` 就绪、最近延迟有读数。下行 `0 B/s`、上行 `0 B/s`、活跃连接 `1` 均为 `observed` 值，不再是「未知」；0 是探针结束后内核当时的真实零速率，不是补造。活动连接读数在状态读与流量首帧并行后能够命中，证明 #161 的恒未知根因修复在真机生效。
+- **四链接管**：LAN TAP TCP 得到节点出口 `35.212.143.x`/`d64ec95317e2aad0`（非直连 `222.244.232.x`/`728d6a78b1d3cffe`）；DNS53_OK；UDP123_OK；bypass 目标无应答未被劫持。`routepanel_nat` 的 REDIRECT `0→1`、DNAT udp/53 `0→1`，`routepanel_mangle` 的 TPROXY `0→1`，bypass RETURN 命中；ipset 与 fwmark 159 规则存在。
+- **停止归还**：页面显示「代理已停止。已确认配置仍保留，没有改成直连。」「内核已停止 / 未接管」；设备回读两条 `routepanel_*` 链均 `No chain/target/match by that name`、`NO_ROUTEPANEL_SET`、`NO_RULE_159`、无核心进程。
+- **现场还原**：NVRAM 回读 `fc_disable=[0]`、`bwdpi_enable=[]`、`ctf_disable=[]`、`wrs_protect_enable=[0]`、`qos_enable=[0]`；设备保留 a22c84d 构建（服务停止、不自动开机）与内核缓存；未恢复配对前备份目录。
+- **边界**：本轮未做持续吞吐下的非零速率长时间采样、真实终端浏览器、重启持久化、IPv6、DNS/WebRTC 泄漏与多终端并发；DDNSTO 远程通道在测试中短暂返回子域名错误，重试后恢复，不影响上述设备侧回执。
+
 ## CI 回执
 
 - main `1de5f93`（合并 PR #186）run `50617649334` 三 job 全 SUCCESS：`TAKEOVER_RESULT=PASS`、`PRE_APPLY_NOT_TAKEOVER=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`KERNEL_TAKEOVER_RESULT=PASS`、`TAKEOVER_VERDICT=PASS`、`KERNEL_TPROXY_COUNTER_PKTS=1`、`KERNEL_REDIRECT_COUNTER_PKTS=1`、`ARMV7_CENTER_RESULT=PASS (16 tests)`、`ARMV7_BOTH_RESULT=PASS (35 tests)`。
 - PR #186 检查 run（verify / takeover / armv7 panel / GitGuardian）全 SUCCESS。
 - main `8b3e978`（合并 PR #187）run `50618777968` 三 job（verify / takeover / armv7 panel）全 SUCCESS；PR #187 检查全 SUCCESS。
+- PR #198 检查 7/7 SUCCESS；main `a22c84d` run `50730163272` 三 job（verify / takeover / armv7 panel）全 SUCCESS；本地 Linux 容器 `go test ./...`/`go vet ./...`、center/router 标签测试、race、takeover、ARMv7 18/39 测试、Node 101/101 与独立包 digest `4cc3aba7` 均无回退。
 
 ## 未做与 UNKNOWN（不把本次实测外推）
 
