@@ -56,6 +56,7 @@
 
 ### 修复
 
+- **首次启动 3s 超时 → 待核对**：`center.js` 的 `/_api/` 超时 3s→30s、外层 18s→60s（含上传分段），`center.test.cjs` timer mock 同步；新增 docs/engineering/PLUGIN-RUNTIME-CHAIN.md（运行链路 + 最新版本核对）。
 - **卸载保留 engine 缓存**：`removeCenter` 不再 ForgetCache（/tmp，重启清空）；同版本重装后第一次启动直接 verifyCache 复用，不再卡「首次准备内核」下载。新增 Go 测试。
 - network_conflict 后新增「关闭冲突功能并重试」按钮与 `router_conflict_fix` 动作（写 nvram wrs/qos/bwdpi=0、fc_disable=1、commit 后重试 router_start；失败 precondition_failed）。Go/JS 测试。
 

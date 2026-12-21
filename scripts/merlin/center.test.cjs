@@ -191,7 +191,7 @@ function page(saved, fetch) {
     location:{origin:"https://router.test",protocol:"https:",pathname:path}, TextEncoder, TextDecoder,
     addEventListener(){}, fetch:(url,opts)=>{ urls.push(String(url)); return fetch(url,opts); }, AbortController, AbortSignal, atob, btoa, Blob,
     Option: class { constructor(text,value) { this.textContent = text; this.value = value; } },
-    setTimeout:(fn,ms)=>setTimeout(fn,ms>=18000 ? 150 : 1), clearTimeout});
+    setTimeout:(fn,ms)=>setTimeout(fn,ms>=60000 ? 150 : ms>=30000 ? 75 : ms>=18000 ? 150 : 1), clearTimeout});
   document.hidden = false;
   el.puts = puts;
   el.urls = urls;
