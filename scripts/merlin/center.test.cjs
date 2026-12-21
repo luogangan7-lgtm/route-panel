@@ -1288,3 +1288,14 @@ test("engine_memory explains the strict overcommit precondition", async () => {
   assert.match(el("note").textContent,/vm\.overcommit_memory/);
   assert.equal(el("lan").textContent,"未接管");
 });
+
+test("engine_memory offers automatic memory fix and calls router_memory_fix", async () => {
+  const stopped = routerState({Running:false,Ready:false,Router:{Applied:false}});
+  const memory = routerState({Code:"engine_memory",Running:false,Ready:false,Router:{Applied:false}});
+  const {el,calls} = await session([stopped,memory]);
+  assert.equal(el("prep").hidden,true);
+  await el("toggle").onclick();
+  assert.equal(el("prep").hidden,false);
+  await el("prep").onclick();
+  assert.equal(calls.at(-1).Action,"router_memory_fix");
+});

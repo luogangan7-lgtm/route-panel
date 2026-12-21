@@ -233,3 +233,5 @@ RLIMIT_AS 让 sysReserve 失败回退；但 300MB 仍允许 258MB 元数据 → 
 - 升级安装时的 `user_reserve_kbytes` 仍是现场手工临时改动（安装时 1024，装后 15459；重启后默认 15459）；
   代码里尚无自动化，默认 sysctl 下靠 arena overlay 工作。
 - IPv6、DNS/WebRTC、多终端并发、吞吐长稳等仍为 UNKNOWN。
+
+`engine_memory` 之后页面还有「自动调整内存并重试」按钮 → `router_memory_fix`：把 /proc/sys/vm/overcommit_memory 写成 1 后直接重试 router_start（写失败返回 precondition_failed）。写入只影响本次启动（重启后回到固件值）。

@@ -428,9 +428,18 @@ func (p *panel) execute(c panelCommand) (code string) {
 		return "recovered"
 	}
 	switch c.Action {
-	case "start", "router_start":
+	case "start", "router_start", "router_memory_fix":
 		if prev.Revision == 0 || p.done != nil {
 			return "conflict"
+		}
+		if c.Action == "router_memory_fix" {
+			if _, err := p.files.Router(prev.LastChange); err != nil {
+				return "conflict"
+			}
+			if err := fixMemoryPrecondition(); err != nil {
+				return "precondition_failed"
+			}
+			c.Action = "router_start"
 		}
 		if c.Action == "router_start" {
 			if _, err := p.files.Router(prev.LastChange); err != nil {
