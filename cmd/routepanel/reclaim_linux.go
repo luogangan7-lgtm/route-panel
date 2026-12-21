@@ -14,6 +14,10 @@ import (
 // point it at a synthetic directory; production reads the real /proc.
 var procRoot = "/proc"
 
+// killProcess signals a process. It is a package variable so tests can observe
+// exactly which pids a reclaim targets without sending real signals.
+var killProcess = syscall.Kill
+
 // coreName is the forwarding kernel binary. Its absence is the safety
 // precondition for reclaiming an orphan manager: never kill a manager while
 // the kernel it supervises may still be forwarding family traffic.
@@ -65,10 +69,17 @@ func coreStillRunning() bool {
 // never reclaimed, so a read failure can never be mistaken for root ownership.
 func reclaimOrphanManager(runDir string) bool {
 	manager := filepath.Join(runDir, "manager")
+	// The caller is invoked as "$manager remove-center", so its argv0 is the
+	// manager path too. Never signal ourselves: that would abort remove-center
+	// mid-cleanup (exit 143) and leave routing rules behind.
+	self := os.Getpid()
 	reclaimed := false
 	_ = walkProcesses(func(pid int, argv0 string, uid uint32, known bool, _ string) {
+		if pid == self {
+			return
+		}
 		if argv0 == manager && known && uid == uint32(os.Geteuid()) {
-			if err := syscall.Kill(pid, syscall.SIGTERM); err == nil {
+			if err := killProcess(pid, syscall.SIGTERM); err == nil {
 				reclaimed = true
 			}
 		}

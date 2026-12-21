@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/center"
@@ -162,6 +163,49 @@ func TestReclaimOrphanManagerSkipsUnprovenUID(t *testing.T) {
 	// The reclaim path itself must not signal an unproven-uid process.
 	if reclaimOrphanManager("/tmp/routepanel-center") {
 		t.Fatal("reclaimed a manager with unproven uid")
+	}
+}
+
+// The remove-center caller is itself invoked as "$manager remove-center", so
+// its argv0 is the manager path. Reclaim must never signal the caller: doing
+// so kills remove-center mid-cleanup (exit 143) and leaves rules behind. This
+// test pins the real shape where caller and orphan share the same argv0.
+func TestReclaimOrphanManagerSkipsSelf(t *testing.T) {
+	self := os.Getpid()
+	orphan := 424242 // synthetic pid that cannot be the test process
+	root := t.TempDir()
+	for _, pid := range []int{self, orphan} {
+		dir := filepath.Join(root, strconv.Itoa(pid))
+		if err := os.Mkdir(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "cmdline"),
+			[]byte("/tmp/routepanel-center/manager\x00remove-center\x00"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "status"),
+			[]byte("Name:\tmanager\nUid:\t0\t0\t0\t0\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldRoot, oldKill := procRoot, killProcess
+	procRoot = root
+	defer func() { procRoot = oldRoot; killProcess = oldKill }()
+	var signalled []int
+	killProcess = func(pid int, sig syscall.Signal) error {
+		signalled = append(signalled, pid)
+		return nil
+	}
+	if !reclaimOrphanManager("/tmp/routepanel-center") {
+		t.Fatal("orphan manager was not reclaimed")
+	}
+	for _, pid := range signalled {
+		if pid == self {
+			t.Fatalf("reclaim signalled the calling process (self pid %d)", self)
+		}
+	}
+	if len(signalled) != 1 || signalled[0] != orphan {
+		t.Fatalf("expected to signal only orphan %d, got %v", orphan, signalled)
 	}
 }
 
