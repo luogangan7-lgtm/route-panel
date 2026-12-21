@@ -246,7 +246,8 @@ func (p *panel) attachRouter(change string) string {
 
 func routerRevision(action string, routerDraft bool) bool {
 	switch action {
-	case "router_preview", "router_apply", "router_cancel", "router_rollback", "router_start", "router_stop":
+	case "router_preview", "router_apply", "router_cancel", "router_rollback", "router_start", "router_stop",
+		"router_source_add", "router_source_remove":
 		return true
 	case "apply", "rollback", "cancel", "start", "stop":
 		return routerDraft
@@ -397,6 +398,10 @@ func (p *panel) routerCommand(c panelCommand, prev standalone.Reply) string {
 		return p.routerCancel(c.Confirm)
 	case "router_preview":
 		return p.routerPreview(c, prev)
+	case "router_source_add":
+		return p.routerSourceAdd(c, prev)
+	case "router_source_remove":
+		return p.routerSourceRemove(c, prev)
 	case "router_rollback", "rollback":
 		return p.routerRollback(prev)
 	case "router_apply", "apply":
@@ -450,6 +455,211 @@ func (p *panel) routerPreview(c panelCommand, prev standalone.Reply) string {
 	return "preview"
 }
 
+// routerSourceAdd appends one HTTP source to the confirmed router profile and
+// starts the usual preview/confirm flow without asking the page to rebuild the
+// whole document (URLs are never sent back to the page).
+func (p *panel) routerSourceAdd(c panelCommand, prev standalone.Reply) string {
+	rec, err := p.files.Router(prev.LastChange)
+	if err != nil || rec.Change == "" {
+		return "conflict"
+	}
+	var prof routerProfile
+	if json.Unmarshal(rec.Profile, &prof) != nil {
+		return "unknown"
+	}
+	var sources []json.RawMessage
+	if json.Unmarshal(prof.Sources, &sources) != nil {
+		return "router_rejected"
+	}
+	if len(sources) >= 64 || c.SourceID == "" || c.SourceURL == "" || c.SourceInterval < 300 || c.SourceInterval > 86400 {
+		return "router_source"
+	}
+	for _, raw := range sources {
+		var id struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(raw, &id) == nil && id.ID == c.SourceID {
+			return "router_source"
+		}
+	}
+	src, err := json.Marshal(struct {
+		ID       string `json:"id"`
+		Type     string `json:"type"`
+		URL      string `json:"url"`
+		Interval int    `json:"interval"`
+	}{c.SourceID, "http", c.SourceURL, c.SourceInterval})
+	if err != nil {
+		return "unknown"
+	}
+	sources = append(sources, src)
+	merged, err := json.Marshal(sources)
+	if err != nil {
+		return "unknown"
+	}
+	prof.Sources = merged
+	if len(c.SourcePools) != 0 {
+		pools, code := routerSourcePools(prof.Pools, c.SourceID, c.SourcePools)
+		if code != "" {
+			return code
+		}
+		prof.Pools = pools
+	}
+	return p.routerSourcePreview(prof, rec.Boot, c.AllowHTTP, prev)
+}
+
+// routerSourceRemove removes one source from the confirmed router profile and
+// from every pool that names it. A pool that would become empty keeps the
+// removal from happening (router_pool).
+func (p *panel) routerSourceRemove(c panelCommand, prev standalone.Reply) string {
+	if c.SourceID == "" {
+		return "router_source"
+	}
+	rec, err := p.files.Router(prev.LastChange)
+	if err != nil || rec.Change == "" {
+		return "conflict"
+	}
+	var prof routerProfile
+	if json.Unmarshal(rec.Profile, &prof) != nil {
+		return "unknown"
+	}
+	var sources []json.RawMessage
+	if json.Unmarshal(prof.Sources, &sources) != nil {
+		return "router_rejected"
+	}
+	kept := make([]json.RawMessage, 0, len(sources))
+	removed := false
+	for _, raw := range sources {
+		var id struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(raw, &id) == nil && id.ID == c.SourceID {
+			removed = true
+			continue
+		}
+		kept = append(kept, raw)
+	}
+	if !removed || len(kept) == 0 {
+		return "router_source"
+	}
+	merged, err := json.Marshal(kept)
+	if err != nil {
+		return "unknown"
+	}
+	prof.Sources = merged
+	pools, code := routerDropSource(prof.Pools, c.SourceID)
+	if code != "" {
+		return code
+	}
+	prof.Pools = pools
+	return p.routerSourcePreview(prof, rec.Boot, false, prev)
+}
+
+// routerSourcePools appends source to the named pools (and only them).
+func routerSourcePools(raw json.RawMessage, source string, want []string) (json.RawMessage, string) {
+	var pools []map[string]json.RawMessage
+	if json.Unmarshal(raw, &pools) != nil {
+		return nil, "router_pool"
+	}
+	found := make(map[string]bool, len(want))
+	for i := range pools {
+		var id string
+		if json.Unmarshal(pools[i]["id"], &id) != nil {
+			continue
+		}
+		for _, w := range want {
+			if w != id {
+				continue
+			}
+			found[w] = true
+			var members []string
+			if json.Unmarshal(pools[i]["sources"], &members) != nil {
+				return nil, "router_pool"
+			}
+			have := false
+			for _, m := range members {
+				if m == source {
+					have = true
+				}
+			}
+			if !have {
+				members = append(members, source)
+			}
+			b, err := json.Marshal(members)
+			if err != nil {
+				return nil, "router_pool"
+			}
+			pools[i]["sources"] = b
+		}
+	}
+	for _, w := range want {
+		if !found[w] {
+			return nil, "router_pool"
+		}
+	}
+	out, err := json.Marshal(pools)
+	if err != nil {
+		return nil, "router_pool"
+	}
+	return out, ""
+}
+
+// routerDropSource removes source from every pool; an emptied pool refuses the change.
+func routerDropSource(raw json.RawMessage, source string) (json.RawMessage, string) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return raw, ""
+	}
+	var pools []map[string]json.RawMessage
+	if json.Unmarshal(raw, &pools) != nil {
+		return nil, "router_pool"
+	}
+	for i := range pools {
+		var members []string
+		if json.Unmarshal(pools[i]["sources"], &members) != nil {
+			continue
+		}
+		out := make([]string, 0, len(members))
+		for _, m := range members {
+			if m != source {
+				out = append(out, m)
+			}
+		}
+		if len(out) == 0 && len(members) != 0 {
+			return nil, "router_pool"
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return nil, "router_pool"
+		}
+		pools[i]["sources"] = b
+	}
+	out, err := json.Marshal(pools)
+	if err != nil {
+		return nil, "router_pool"
+	}
+	return out, ""
+}
+
+// routerSourcePreview rebuilds the document from the saved profile (adding only
+// the requested source change) and enters the normal preview/confirm flow.
+func (p *panel) routerSourcePreview(prof routerProfile, boot, allowHTTP bool, prev standalone.Reply) string {
+	in := routerInput{
+		AllowInsecureHTTP: prof.AllowInsecureHTTP || allowHTTP,
+		Boot:              boot,
+		Sources:           prof.Sources,
+		Pools:             prof.Pools,
+		Groups:            prof.Groups,
+		RuleProviders:     prof.RuleProviders,
+		Rules:             prof.Rules,
+		Fallback:          prof.Fallback,
+		Listen:            prof.Listen,
+		DNS:               prof.DNS,
+	}
+	data, err := json.Marshal(in)
+	if err != nil {
+		return "unknown"
+	}
+	return p.routerPreview(panelCommand{Action: "router_preview", Data: data, AllowHTTP: in.AllowInsecureHTTP}, prev)
+}
 func (p *panel) routerRollback(prev standalone.Reply) string {
 	p.router = nil
 	p.draft = nil

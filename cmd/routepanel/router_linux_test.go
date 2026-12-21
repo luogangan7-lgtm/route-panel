@@ -926,3 +926,56 @@ func TestPanelRotatingARecord(t *testing.T) {
 		t.Fatal("fresh confirmation", calls.Load(), eng.rev)
 	}
 }
+
+func TestRouterSourceAddRemove(t *testing.T) {
+	eng := &memEngine{}
+	net := &memNet{}
+	p := testPanel(t, eng, net)
+	doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, false)
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	if code := p.execute(panelCommand{Action: "router_source_add", SourceID: "extra", SourceURL: "https://extra.example/sub?token=SENTINEL-EXTRA", SourceInterval: 3600, SourcePools: []string{"manual"}, Revision: 1}); code != "preview" || p.router == nil {
+		t.Fatalf("add source: %s", code)
+	}
+	if len(p.router.summary.Sources) != 3 || p.router.summary.Sources[2].ID != "extra" {
+		t.Fatal("new source not in preview summary")
+	}
+	if got := p.router.summary.Pools[0].Sources; len(got) != 3 || got[2] != "extra" {
+		t.Fatalf("pool membership: %v", got)
+	}
+	confirm = p.router.confirm
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 1}); code != "applied" {
+		t.Fatal(code)
+	}
+	rec, err := p.files.Router(eng.change)
+	if err != nil || !bytes.Contains(rec.Profile, []byte("SENTINEL-EXTRA")) || !bytes.Contains(rec.Profile, []byte(`"sources":["home","feed","extra"]`)) {
+		t.Fatal("saved profile missing extra source or pool membership")
+	}
+	if code := p.execute(panelCommand{Action: "router_source_add", SourceID: "feed", SourceURL: "https://x.example/s", SourceInterval: 3600, Revision: 2}); code != "router_source" {
+		t.Fatal("duplicate", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_source_add", SourceID: "nope", SourceURL: "https://x.example/s", SourceInterval: 3600, SourcePools: []string{"missing"}, Revision: 2}); code != "router_pool" {
+		t.Fatal("missing pool", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_source_add", SourceID: "short", SourceURL: "https://x.example/s", SourceInterval: 299, Revision: 2}); code != "router_source" {
+		t.Fatal("short interval", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_source_add", SourceID: "plain", SourceURL: "http://x.example/s", SourceInterval: 3600, Revision: 2}); code != "http_denied" {
+		t.Fatal("http consent", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_source_remove", SourceID: "extra", Revision: 2}); code != "preview" || p.router == nil {
+		t.Fatalf("remove source: %s", code)
+	}
+	if len(p.router.summary.Sources) != 2 || len(p.router.summary.Pools[0].Sources) != 2 {
+		t.Fatal("remove did not drop source and pool member")
+	}
+	confirm = p.router.confirm
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 2}); code != "applied" {
+		t.Fatal(code)
+	}
+	if code := p.execute(panelCommand{Action: "router_source_remove", SourceID: "feed", Revision: 3}); code != "router_pool" {
+		t.Fatal("emptied pool should fail", code)
+	}
+}

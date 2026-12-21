@@ -236,11 +236,18 @@ func (s *service) request(raw []byte) ([]byte, bool) {
 		}
 	}
 	part := cmd.Action == "import" || cmd.Action == "router_preview" || cmd.Action == "preview" && cmd.Data != nil
-	if cmd.Gzip && cmd.Action != "import" && cmd.Action != "router_preview" || cmd.AllowHTTP && cmd.Action != "preview" && cmd.Action != "refresh" && cmd.Action != "router_preview" {
+	if cmd.Gzip && cmd.Action != "import" && cmd.Action != "router_preview" || cmd.AllowHTTP && cmd.Action != "preview" && cmd.Action != "refresh" && cmd.Action != "router_preview" && cmd.Action != "router_source_add" {
 		return nil, false
 	}
 	if part && cmd.Link != "" || !part && (cmd.Data != nil || cmd.Offset != 0 || cmd.Size != 0 || cmd.Digest != "") {
 		return nil, false
+	}
+	switch cmd.Action {
+	case "router_source_add", "router_source_remove":
+	default:
+		if cmd.SourceID != "" || cmd.SourceURL != "" || cmd.SourceInterval != 0 || len(cmd.SourcePools) != 0 {
+			return nil, false
+		}
 	}
 	switch cmd.Action {
 	case "status":
@@ -258,7 +265,8 @@ func (s *service) request(raw []byte) ([]byte, bool) {
 			return viewBytes(v), false
 		}
 	case "import", "preview", "select", "refresh", "apply", "start", "stop", "cancel", "rollback", "recover",
-		"router_preview", "router_apply", "router_cancel", "router_rollback", "router_start", "router_stop":
+		"router_preview", "router_apply", "router_cancel", "router_rollback", "router_start", "router_stop",
+		"router_source_add", "router_source_remove":
 		if !operationID.MatchString(cmd.Operation) || cmd.Action != "preview" && cmd.Link != "" {
 			return nil, false
 		}

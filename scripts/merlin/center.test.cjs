@@ -1251,3 +1251,30 @@ test("network_conflict explains conflicting router settings without claiming tak
   assert.equal(el("lan").textContent,"未接管");
   assert.match(el("routerSources").textContent,/kept · http · 订阅/);
 });
+
+test("router mode subscription links list/add/remove from subscription management", async () => {
+  const {el,calls} = await session([routerState({})]);
+  await el("manage").onclick();
+  assert.equal(el("routerSourceManager").hidden,false);
+  const list = flat(el("rsList"));
+  assert.match(list,/home · inline · 1 个节点/);
+  assert.match(list,/feed · http · 0 个节点/);
+  assert.equal(visible(el).includes("token-value"),false);
+  el("rsId").value="extra";
+  el("rsUrl").value="https://extra.example/sub?token=SECRET-X";
+  el("rsInterval").value="3600";
+  el("rsPools").value="manual, auto";
+  await el("rsAdd").onclick();
+  const call=calls.at(-1);
+  assert.equal(call.Action,"router_source_add");
+  assert.equal(call.SourceID,"extra");
+  assert.equal(call.SourceURL,"https://extra.example/sub?token=SECRET-X");
+  assert.equal(call.SourceInterval,3600);
+  assert.deepEqual(call.SourcePools,["manual","auto"]);
+  assert.equal(call.AllowHTTP,false);
+  assert.equal(visible(el).includes("SECRET-X"),false);
+  await el("manage").onclick();
+  await el("rs-del-feed").onclick();
+  assert.equal(calls.at(-1).Action,"router_source_remove");
+  assert.equal(calls.at(-1).SourceID,"feed");
+});
