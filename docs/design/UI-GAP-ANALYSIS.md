@@ -39,10 +39,10 @@
 
 | Frame | ID | 预览 | 内容 |
 | --- | --- | --- | --- |
-| PV · 隐私检查 | 59:251 | [figma-privacy-check.webp](previews/figma-privacy-check.webp) | 6 页导航中的隐私检查页：DNS 泄漏已通过、WebRTC 待终端复测、IPv6 未启用、检查记录、只读说明 |
-| SM · 订阅链接管理 | 59:322 | [figma-subscription-links.webp](previews/figma-subscription-links.webp) | 多订阅链接管理：已保存来源列表（检查更新/删除）、追加链接表单（来源 ID/链接/间隔/加入节点池/允许明文）、生效规则与删除后果 |
-| PRM · 启动失败 · 内存承诺 | 59:405 | [figma-precondition-memory.webp](previews/figma-precondition-memory.webp) | `engine_memory` 状态：原因、现状数值、自动调整内存并重试、手动命令、为什么这样 |
-| PRC · 启动失败 · 冲突功能 | 59:458 | [figma-precondition-conflict.webp](previews/figma-precondition-conflict.webp) | `network_conflict` 状态：4 个冲突功能表（nvram 键/当前值/状态）、关闭冲突功能并重试、写入 nvram 声明 |
+| PV · 隐私检查 | 59:251 | [figma-privacy-check.png](previews/figma-privacy-check.png) | 6 页导航中的隐私检查页：DNS 泄漏已通过、WebRTC 待终端复测、IPv6 未启用、检查记录、只读说明 |
+| SM · 订阅链接管理 | 59:322 | [figma-subscription-links.png](previews/figma-subscription-links.png) | 多订阅链接管理：已保存来源列表（检查更新/删除）、追加链接表单（来源 ID/链接/间隔/加入节点池/允许明文）、生效规则与删除后果 |
+| PRM · 启动失败 · 内存承诺 | 59:405 | [figma-precondition-memory.png](previews/figma-precondition-memory.png) | `engine_memory` 状态：原因、现状数值、自动调整内存并重试、手动命令、为什么这样 |
+| PRC · 启动失败 · 冲突功能 | 59:458 | [figma-precondition-conflict.png](previews/figma-precondition-conflict.png) | `network_conflict` 状态：4 个冲突功能表（nvram 键/当前值/状态）、关闭冲突功能并重试、写入 nvram 声明 |
 
 这些 Frame 放在 `01 · RoutePanel` 页原 27 个 Frame 下方（x=120/1680/3240/4800，y=11200）。
 
