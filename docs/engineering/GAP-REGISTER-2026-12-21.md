@@ -22,7 +22,7 @@
 | A7 | 订阅管理详情（到期/用量/更新历史/更新预览） | **部分**：订阅池来源行显示 http 来源节点数（已知时）；其余详情仍缺数据来源 | 仍需 provider 用量/到期/更新历史 |
 | A8 | 订阅更新（检查更新/预览差异/确认） | 未做；目前只有 add/remove | 需后端 router_source_update |
 | A9 | 从链接添加规则（F1/F2） | 未做 | 需后端 |
-| A10 | 4 个新设计 PV/SM/PRM/PRC 落回页面 | 未做 | PRM/PRC 的按钮行为已有（router_memory_fix/router_conflict_fix），页面文案还没对齐 Figma |
+| A10 | 4 个新设计 PV/SM/PRM/PRC 落回页面 | **部分**：engine_memory 文案对齐设计（点按钮会设为1并重试，重启后恢复）；其余仍待做 | PRC/SM 文案 |
 | A11 | 内部字段名裸露（来源 ID / 节点池 ID / fallback / defaultNameserver） | **部分**：来源/节点池/策略组/规则集改为「名称」，间隔标签中文，路由配置加导语；DNS 字段仍是英文 | 剩下 DNS 高级项待做 |
 
 ## B. 核心功能未做（来自 #157/#160/#161 与文档）
