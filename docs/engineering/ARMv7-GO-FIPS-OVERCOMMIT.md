@@ -11,10 +11,13 @@ manager 在 `internal/cpu.doinit` 的首次堆分配就 OOM，`GOFIPS140=off` �
 工具链）并在 `verify.py` 增加可写 PT_LOAD ≤ 4 MiB 的断言；修复后 device manager 可执行段从
 **34,056,888 B 降到 1,551,032 B**。
 
-缩小 BSS 之后又暴露出第二层原因：Go 32-bit runtime 的 arena 预留使 `mm->total_vm` 约 770 MB，
+缩小 BSS 之后又暴露出第二层原因：Go 32-bit runtime 的 arena 预占使 `mm->total_vm` 约 770 MB，
 Linux 4.19 的严格 overcommit 会扣掉 `min(total_vm/32, user_reserve_kbytes)=15,459 kB`，
-有效余量只剩几 MB。升级安装时（/tmp 解包临时文件占 commit）仍需临时降低
-`/proc/sys/vm/user_reserve_kbytes` 才能装完；装完恢复默认值，整机重启后 manager 可正常启动。
+有效余量只剩几 MB。升级安装时（/tmp 解包临时文件占 commit）需临时降低
+`/proc/sys/vm/user_reserve_kbytes` 才能装完。**后续真机复测发现**：只缩 BSS 仍不够——
+重启后 `manager` 可无参启动，但真实浏览器的一次 status 调用（rpc manager + 冷启动 panel）
+仍会 OOM；第三层修复通过 overlay 去掉 Go 32-bit 的 512 MiB arena 预占（`center_env` 专用），
+整机重启后默认 sysctl 下页面直接读出「已配对 / 网络总览」。见下文「第三层」。
 
 ## 真机现象
 
@@ -103,11 +106,52 @@ Go 32-bit `runtime.mallocinit`（`src/runtime/malloc.go`）会 `sysReserve`：
   无 routepanel 规则/ipset、无 proc、NVRAM `fc_disable=[0]`、`bwdpi_enable=[]`。
 - PR #202 检查 run 50775733999（pull_request）与 50775720667（push）三 job 全 SUCCESS（verify、takeover、armv7 panel）；GitGuardian pass。
 
+## 第三层（2026-12-21 后续）：32-bit arena 预占的 total_vm 扣除 → 真实 UI 仍失败
+
+第一层修复（BSS）后用真实浏览器（ego lite）验证发现：**重启后 manager 能被解出，但页面「重新核对状态」
+显示「待核对 / 结果未确认」**。定位过程：
+
+- 抓包（page 内 fetch wrapper）：`Module_routepanel.asp` → `/_api` challenge（32 字符）→ `/_api` call
+  → 页面 3 秒 `AbortController` 超时 → `/_result/<id>` 返回 -1；稍后 `/_result/<id>` 才有结果（加密未知结果）。
+- 直接 `page.fetch` challenge 只要 469 ms；慢的是第一次 call：rpc manager 的 `sendPanel` 要 dial 不存在的 broker →
+  启动 `manager panel`（4 秒超时）。手动用 diag 起 `manager panel`：PID 8597、`control.sock` 存在，
+  `Committed_AS 228620→237100 kB`（panel ≈8.5 MB）；随后 `manager` 无参 **RC=2** `fatal error: runtime: out of memory`。
+- `echo 1024 > /proc/sys/vm/user_reserve_kbytes` 后，页面一次「重新核对状态」成功：已配对 / 网络总览 /
+  内核已停止 / 未接管 / 版本 2 / 来源 sub / 节点池 pool / 规则 0 条 / DNS 启用 /
+  监听 redir 23457 tproxy 23458 / 开机 不自动开机。kill 掉 panel 的冷启动也能一次成功。
+- 恢复 15459 → manager 无参又 RC=2 OOM。此时 allowed 239245 kB、committed 236 MB → 余 ~3 MB < 4 MB arena。
+  所以仍是 `mm->total_vm/32` 把 15459 kB 扣满。
+
+### 修复：center manager 的 Go 32-bit arena 预占 overlay
+
+- Go 1.26 `runtime/malloc.go` 的 32-bit 分支先 `arenaSizes := []uintptr{512<<20, 256<<20, 128<<20}`
+  预占 arena（PROT_NONE，不计 commit，但计入 `mm->total_vm`），另有 arena 元数据 ~258 MB 的 `sysReserve`。
+  total_vm ≈770 MB → `min(total_vm/32, 15459)=15459` 被扣满。
+- 用同一个 `go build -overlay` 把这个 slice 改为空：`sysAlloc` 便落到 64-bit 同样使用的 arenaHints
+  按需 `sysReserve` 路径。真机 `ps` 的 panel VSZ 从 ~527 MB 降到 **16,060 kB**。
+- 该 overlay **只用于 center manager 的 `center_env`**（`center.py` 用它构建）；standalone/trial 的 `env`
+  仍只有第一层 entropy patch。原因：standalone 的 1024 块预算恰为零余量（原绿-log 正好 8388608 B），
+  任何块数+1 都会触发 `cold upgrade leaves less than 8 MiB`（#136）。
+- 改动：`scripts/merlin/package.py` 新增 `center_env = armv7_env(..., arena=True)`；`center.py` 用它。
+
+### 本轮真机复测（02:16–02:20 PST）
+
+- 先 `ks_app_remove.sh` 卸载旧 build3；上传 build4 并用 `ks_tar_install.sh` 安装成功（安装临时 sysctl 1024）。
+- 02:16 调度 reboot；02:20:21 DDNSTO 返回；uptime 207.47 s；`user_reserve_kbytes=15459`（默认）；
+  `/tmp/routepanel-center/manager` sha `6cbe99…`（新），`manager panel` PID 4727、VSZ 16,060 kB、`control.sock` 在；
+  dbus install=1。
+- 用 ego lite 浏览器（task space `routepanel-reboot-verify`）登录 → `/Module_routepanel.asp` →
+  **直接显示「已配对 / 网络总览 / 内核已停止 / 未接管」**，无需 sysctl。
+- 包 sha256 `d1ebaab8e9b6dd5dc75ae89fbff88605c92a031418e562a65b01882137005b2c`，2,657,665 B；
+  manager sha256 `6cbe994dc06de0af1cf783d2d2be329535f5ac4499f5338e34146602964a6a9b`（writable 1,551,032 B）。
+- 本地 `scripts/dev/verify` EXIT=0：standalone digest 不变 `d800c2e1…`；cold upgrade 8388608 B free；
+  center digest `d1ebaab8…`。
 ## 边界与未做
 
 - 重启后没有验证「自动启动内核/流量接管」：本次只验证插件注册/配置/配对保留与
   页面 RPC 能重新启动 manager；内核必须由用户启动（与当前「不自动开机」配置一致）。
-- 重启后未做真实浏览器完整加密 RPC 交互（用非法载荷走到 `rp2.locked`，证明 manager
-  已启动并拒绝；未重新走 complete UI run）。
-- 升级安装时的 `user_reserve_kbytes` 是现场手工临时改动（已恢复）；代码里尚无自动化。
+- 第三层修复后已用真实浏览器（ego lite）完成加密 status RPC，页面显示「已配对 / 网络总览」；
+  未做重启后的启动内核/四链路真实流量复测。
+- 升级安装时的 `user_reserve_kbytes` 仍是现场手工临时改动（安装时 1024，装后 15459；重启后默认 15459）；
+  代码里尚无自动化，默认 sysctl 下靠 arena overlay 工作。
 - IPv6、DNS/WebRTC、多终端并发、吞吐长稳等仍为 UNKNOWN。

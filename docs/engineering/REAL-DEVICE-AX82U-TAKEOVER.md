@@ -117,7 +117,8 @@
 
 - **重启回读**：在 main `a3a3514` 的 0.4.0 安装上整机 reboot；重启后 `softcenter_module_routepanel_install=1`、/koolshare 文件、`/jffs/routepanel-center` 状态与配对均保留；`/tmp` 清空（当前配置「不自动开机」）。随后通过 `/_api/` 的 `routepanel_center.sh` 触发页面路径，`/tmp/routepanel-center/manager` 被重新解出，得到预期 `rp2.locked`（非法 probe 载荷）；无参 manager rc=1、stderr 0 字节。**修复前**同一场景 manager 在 `internal/cpu.doinit` 处 OOM（`out of memory allocating heap arena map`）。
 - **修复**：`scripts/merlin/package.py` 用 Go `-overlay` 把 Go 1.26/1.27 的 `crypto/internal/entropy.ScratchBuffer` 从 32 MiB 缩到 1 MiB（`GOFIPS140=off` 不去掉该 BSS）；`scripts/merlin/verify.py` 增加可写 PT_LOAD ≤ 4 MiB 断言。manager 可写段 34,056,888 → 1,551,032 B。真机包 SHA-256 `59ff361b…`，manager `8a63f91c…`（2657963 B）。安装时另发现 Linux 4.19 严格 overcommit 的 `user_reserve_kbytes` 扣除（Go 32-bit arena 预留使 total_vm≈770 MB）；临时 `user_reserve_kbytes=1024` 后安装成功并已恢复 15459。
-- **边界**：重启后未自动启动内核/接管流量；未做重启后的完整真实浏览器加密 RPC 闭环（只走到 `rp2.locked`）；升级安装时 sysctl 是现场临时改动。详见 [ARMv7-GO-FIPS-OVERCOMMIT.md](ARMv7-GO-FIPS-OVERCOMMIT.md)。
+- **第三层（02:16–02:20 PST）**：真实 ego lite 浏览器复测发现 BSS 修复后「重新核对状态」仍失败（3 秒超时 → 待核对）：Go 32-bit arena 预占（512 MiB + 258 MiB 元数据）使 total_vm≈770 MB → overcommit 扣满 user_reserve 15459 kB → rpc manager(4 MiB) 与冷启动 panel(8.5 MB) 不能共存。overlay 仅对 center manager 把 32-bit `arenaSizes` 置空；build4（sha `d1ebaab8…`，manager `6cbe99…`）安装并整机 reboot 后，默认 sysctl 15459 下页面直接显示「已配对 / 网络总览 / 内核已停止」，panel VSZ 527 MB→16,060 kB。
+- **边界**：重启后未自动启动内核/接管流量；已用真实浏览器完成加密 status RPC（页面网络总览），未做重启后的四链流量复测；升级安装时 sysctl 1024 仍是现场临时改动（已恢复 15459）。详见 [ARMv7-GO-FIPS-OVERCOMMIT.md](ARMv7-GO-FIPS-OVERCOMMIT.md)。
 
 ## CI 回执
 
