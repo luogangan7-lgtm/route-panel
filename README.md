@@ -2,7 +2,7 @@
 
 管理多条订阅，用订阅池分流，在真实路径上测带宽。面向 ASUS RT-AX82U V2 的中文管理界面。
 
-**[软件中心配对版](docs/engineering/CENTER.md)** 可直接在路由器页面配对浏览器、预览单条订阅、选择节点、启停和回退。本机代理默认关闭。实机试装、家庭终端接管和多来源写回分别验收。
+**[软件中心配对版](docs/engineering/CENTER.md)** 可直接在路由器页面配对浏览器、预览单条订阅、选择节点、启停和回退；路由模式下「订阅管理」可录入多条订阅链接（`router_source_add`/`router_source_remove`；来源可加入节点池）。`engine_memory` / `network_conflict` 页面有一键前置按钮（`router_memory_fix`、`router_conflict_fix`）。本机代理默认关闭。实机试装、家庭终端接管和多来源写回分别验收。
 
 **[独立运行版](docs/engineering/STANDALONE.md)** 在 Linux 本机直接管理 Mihomo。可预览多来源和分流规则，确认后启动、读取流量及实际出口、回退或停止。自用 ARMv7 包独立校验，默认仅回环，未开放接管家中终端。
 
