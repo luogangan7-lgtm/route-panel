@@ -188,7 +188,11 @@ LAN 接口、地址和掩码来自 NVRAM，测试可以注入。地址必须是 
 | `router_rollback` / `rollback` | 预览上一份已确认配置。回到路由器文档时重新 `Apply`；回到版本 1 时只 `Cleanup` |
 | `router_start` / `start` | 拉起已保存的一代。若该代是路由器文档，启动后再套网络规则 |
 | `router_stop` / `stop` | 停止内核。该代曾经 `Apply` 成功时再 `Cleanup` |
+| `router_source_add` | 从当前已确认路由器文档追加一个 HTTP 来源：`SourceID`、`SourceURL`、`SourceInterval`（300–86400），可选 `SourcePools`（追加到这些池的成员）与 `AllowHTTP`。随后走同一个 `preview` 确认号流程，页面不需要重建整份文档（网址不回显） |
+| `router_source_remove` | 从当前文档移除 `SourceID` 指定的来源，并从引用它的池成员里删掉（会把池清空时返回 `router_pool`）；同样进入预览确认流程 |
 | `status` | 原视图；符合条件时带 `Router`。内核在运行且能读到本机控制器时另带 `Observe`，有记录时带 `Events`。页面据此显示模式、来源、池、规则、DNS、监听、版本、boot 和 applied，并保留本机回环与回退入口 |
+
+`router_source_add` / `router_source_remove` 先读回当前已确认的 `RouterRecord.Profile`（含不回显的 URL），仅在内存里合并来源/池成员，再走 `prepareRouter` 的同一套编译校验与预览/确认号/回退语义。`AllowHTTP` 时会把 `allowInsecureHTTP` 设为 true 后一并校验；没有勾选时明文地址返回 `http_denied`。
 
 确认顺序是：编译通过，内核预览，用户确认，私有保存，内核切换成功，然后 `Cleanup` + `Apply`。网络、开机、拉起或 `Cleanup` 失败时直接停止本次内核并再 `Cleanup`，不经过 `stop` 的版本号和运行中检查，也不把流量改成直连。若这次切换已经离开上一份已确认的路由器配置或版本 1 来源，会先尝试恢复那一份并重新套上它的网络；恢复成功也不把本次操作报成 `applied` 或 `started`。没有网络适配器时不恢复，只停内核。固定分类还有 `router_rejected`、`router_source`、`router_node`、`router_pool`、`router_group`、`router_provider`、`router_rule`、`router_fallback`、`router_dns`、`router_listen`、`http_denied`、`network_unavailable` 和 `network_failed`。过期、冲突、未改变、保存失败和内核失败仍用原来的 `expired`、`conflict`、`unchanged`、`save_failed` 和 `engine_failed`。
 
