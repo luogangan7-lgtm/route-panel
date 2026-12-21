@@ -16,6 +16,8 @@
 
 ### 真机验证
 
+- `DEVICE-A05-READINESS.md` 增加「2026-12-21 晚更新」：整机重启闭环、DNS 泄漏、资源/吞吐/并发验证结果与剩余 UNKNOWN。
+
 - 多客户端并发 TAP 复测（build5）：192.168.50.250 / .251 两客户端同时 DNS（均 DNS53_OK）与 TCP（均 LAN_HTTP_OK 节点出口 d64ec95317e2aad0）；计数器 DNAT udp53 2/118、REDIRECT tcp 2/80。
 
 - 主动吞吐对比（build5）：经 mixed 28741 的 3MB Cloudflare 下载 90s 超时 2.33MB → 25,891 B/s；同 URL 直连 3,000,000 B / 8.098s → 370,459 B/s（单目标单次）。
