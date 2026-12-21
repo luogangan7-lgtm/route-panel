@@ -24,6 +24,7 @@
 
 ### 真机验证
 
+- **build11 卸载残留核对（C7 部分）**：ks_app_remove 后 jffs free 26420KB；仅留 /jffs/routepanel-center config 与 /tmp engine 缓存；boot hook、koolshare bin、scripts 无残留；重装成功回版本6。见 BUILD11-UNINSTALL-RESIDUE.md。
 - **build11 15 分钟长稳 + 3 客户端并发**：07:42–07:58，MemFree ~131MB / Committed_AS ~356MB / load ~0.6–1.0；3/3 TAP 成功（前后各一次）；停止后 r7restore。见 BUILD11-STABILITY-15MIN-3CLIENT.md。
 - **build11 engine 缓存保留**（653fd35，2668273 B，d83dcc73…）：build11 卸载后 engine 仍在 → 重装 → 启动直接 engine_memory，无「首次准备内核」等待；r7restore 还原。
 - **build10 六页导航真机实测**（main 1506dc6，2668515 B，sha baf87b12…）：卸载→重装→页面六导航 → 启动前置 chain → 带宽实测观测读数（Mihomo v1.19.35/PID 12058/rule/sub:0）→ TAP 四链通过 → 停止还原。详见 docs/engineering/BUILD10-SIX-PAGE-DEVICE-TEST.md。
