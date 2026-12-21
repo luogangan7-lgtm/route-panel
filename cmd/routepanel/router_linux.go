@@ -16,6 +16,7 @@ import (
 
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/center"
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/coreconfig"
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/routernet"
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/standalone"
 )
 
@@ -75,6 +76,34 @@ func engineFailureCode() string {
 // failure. It is a variable so tests can observe it without touching /proc.
 var writeOvercommit = func() error {
 	return os.WriteFile("/proc/sys/vm/overcommit_memory", []byte("1\n"), 0o644)
+}
+
+// nvramExec is the injected nvram command runner for the conflict precondition fix.
+var nvramExec = func(args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := routernet.Exec().Run(ctx, append([]string{"nvram"}, args...))
+	return strings.TrimSpace(string(out)), err
+}
+
+// fixConflictPrecondition turns off the router features that would conflict with
+// the LAN forwarder (AiProtection/QoS/traffic analysis/flow cache) and commits
+// the nvram values. Called only by the explicit router_conflict_fix action.
+func fixConflictPrecondition() error {
+	for _, kv := range []string{"wrs_protect_enable=0", "qos_enable=0", "bwdpi_enable=0", "fc_disable=1"} {
+		if _, err := nvramExec("set", kv); err != nil {
+			return err
+		}
+	}
+	if v, err := nvramExec("get", "ctf_disable"); err == nil && v == "0" {
+		if _, err := nvramExec("set", "ctf_disable=1"); err != nil {
+			return err
+		}
+	}
+	if _, err := nvramExec("commit"); err != nil {
+		return err
+	}
+	return nil
 }
 
 // fixMemoryPrecondition makes the memory-accounting mode permissive enough for
@@ -291,7 +320,7 @@ func (p *panel) attachRouter(change string) string {
 func routerRevision(action string, routerDraft bool) bool {
 	switch action {
 	case "router_preview", "router_apply", "router_cancel", "router_rollback", "router_start", "router_stop",
-		"router_source_add", "router_source_remove", "router_memory_fix":
+		"router_source_add", "router_source_remove", "router_memory_fix", "router_conflict_fix":
 		return true
 	case "apply", "rollback", "cancel", "start", "stop":
 		return routerDraft

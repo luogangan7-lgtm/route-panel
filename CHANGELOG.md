@@ -36,6 +36,8 @@
 
 ### 修复
 
+- network_conflict 后新增「关闭冲突功能并重试」按钮与 `router_conflict_fix` 动作（写 nvram wrs/qos/bwdpi=0、fc_disable=1、commit 后重试 router_start；失败 precondition_failed）。Go/JS 测试。
+
 - engine_memory 后新增「自动调整内存并重试」按钮与 `router_memory_fix` 动作：写 `/proc/sys/vm/overcommit_memory=1` 后直接重试 `router_start`（写失败 `precondition_failed`）。Go/JS 测试。
 
 - 严格内存承诺下启动失败改报 `engine_memory`（提示把 `vm.overcommit_memory` 设为 1 后重试），不再笼统 `engine_failed`；Go/JS 测试补充（overcommit 探针用 TestMain 固定为 0，避免依赖 CI 环境）。
