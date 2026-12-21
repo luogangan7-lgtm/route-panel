@@ -979,3 +979,28 @@ func TestRouterSourceAddRemove(t *testing.T) {
 		t.Fatal("emptied pool should fail", code)
 	}
 }
+
+func TestRouterStartMemoryGuide(t *testing.T) {
+	eng := &memEngine{}
+	net := &memNet{}
+	p := testPanel(t, eng, net)
+	doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, false)
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	if code := p.execute(panelCommand{Action: "router_stop", Revision: 1}); code != "stopped" {
+		t.Fatal(code)
+	}
+	old := overcommitMemory
+	overcommitMemory = func() string { return "2" }
+	defer func() { overcommitMemory = old }()
+	p.launchFn = func(bool, string) bool { return false }
+	if code := p.execute(panelCommand{Action: "router_start", Revision: 1}); code != "engine_memory" {
+		t.Fatalf("strict overcommit start = %s", code)
+	}
+	overcommitMemory = func() string { return "0" }
+	if code := p.execute(panelCommand{Action: "router_start", Revision: 1}); code != "engine_failed" {
+		t.Fatalf("non-strict start = %s", code)
+	}
+}

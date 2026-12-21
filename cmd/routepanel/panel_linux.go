@@ -438,7 +438,7 @@ func (p *panel) execute(c panelCommand) (code string) {
 			}
 		}
 		if !p.holdCore(false) {
-			return p.failAttach(prev, prev.LastChange, "engine_failed")
+			return p.failAttach(prev, prev.LastChange, engineFailureCode())
 		}
 		current, err := p.inspect()
 		if err != nil || !current.Running || current.Revision != prev.Revision || current.LastChange != prev.LastChange {

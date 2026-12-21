@@ -194,7 +194,9 @@ LAN 接口、地址和掩码来自 NVRAM，测试可以注入。地址必须是 
 
 `router_source_add` / `router_source_remove` 先读回当前已确认的 `RouterRecord.Profile`（含不回显的 URL），仅在内存里合并来源/池成员，再走 `prepareRouter` 的同一套编译校验与预览/确认号/回退语义。`AllowHTTP` 时会把 `allowInsecureHTTP` 设为 true 后一并校验；没有勾选时明文地址返回 `http_denied`。
 
-确认顺序是：编译通过，内核预览，用户确认，私有保存，内核切换成功，然后 `Cleanup` + `Apply`。网络、开机、拉起或 `Cleanup` 失败时直接停止本次内核并再 `Cleanup`，不经过 `stop` 的版本号和运行中检查，也不把流量改成直连。若这次切换已经离开上一份已确认的路由器配置或版本 1 来源，会先尝试恢复那一份并重新套上它的网络；恢复成功也不把本次操作报成 `applied` 或 `started`。没有网络适配器时不恢复，只停内核。固定分类还有 `router_rejected`、`router_source`、`router_node`、`router_pool`、`router_group`、`router_provider`、`router_rule`、`router_fallback`、`router_dns`、`router_listen`、`http_denied`、`network_unavailable` 和 `network_failed`。过期、冲突、未改变、保存失败和内核失败仍用原来的 `expired`、`conflict`、`unchanged`、`save_failed` 和 `engine_failed`。
+确认顺序是：编译通过，内核预览，用户确认，私有保存，内核切换成功，然后 `Cleanup` + `Apply`。网络、开机、拉起或 `Cleanup` 失败时直接停止本次内核并再 `Cleanup`，不经过 `stop` 的版本号和运行中检查，也不把流量改成直连。若这次切换已经离开上一份已确认的路由器配置或版本 1 来源，会先尝试恢复那一份并重新套上它的网络；恢复成功也不把本次操作报成 `applied` 或 `started`。没有网络适配器时不恢复，只停内核。固定分类还有 `router_rejected`、`router_source`、`router_node`、`router_pool`、`router_group`、`router_provider`、`router_rule`、`router_fallback`、`router_dns`、`router_listen`、`http_denied`、`network_unavailable` 和 `network_failed`。
+
+当 `router_start` / `router_preview` / `router_rollback` 的 `holdCore` 失败且 `/proc/sys/vm/overcommit_memory` 是 `2`（严格内存承诺）时，结果码是 `engine_memory` 而不是 `engine_failed`；页面据此提示可用内存前置（将 vm.overcommit_memory 设为 1 后重试）。其它引擎失败仍是 `engine_failed`。过期、冲突、未改变、保存失败和内核失败仍用原来的 `expired`、`conflict`、`unchanged`、`save_failed` 和 `engine_failed`。
 
 `networkLifecycle` 只有 `Apply`、`Cleanup` 和 `SetBoot`。`Apply` 收到的计划有版本号、确认号、固定混合/控制器端口、`allowLan`、绑定地址、redir、tproxy、tun、DNS 开关，以及 DNS 监听主机和端口。空接口的三个方法都返回 `network_unavailable`。`boot` 省略或为 false 时不调用 `SetBoot`。
 

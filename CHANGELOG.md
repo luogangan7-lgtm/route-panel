@@ -32,6 +32,8 @@
 
 ### 修复
 
+- 严格内存承诺下启动失败改报 `engine_memory`（提示把 `vm.overcommit_memory` 设为 1 后重试），不再笼统 `engine_failed`；Go/JS 测试补充（overcommit 探针用 TestMain 固定为 0，避免依赖 CI 环境）。
+
 - 路由模式通配监听就绪判定与旧固件 iptables `-w` 兼容（#186，真机实测）。
 - 运行观测读取 core-* 工作区内的实际配置路径（#187，真机实测）。
 - 软件中心命令共享锁忙时无拒绝回传（#140）。

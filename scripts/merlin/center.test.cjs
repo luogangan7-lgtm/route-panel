@@ -1278,3 +1278,13 @@ test("router mode subscription links list/add/remove from subscription managemen
   assert.equal(calls.at(-1).Action,"router_source_remove");
   assert.equal(calls.at(-1).SourceID,"feed");
 });
+
+test("engine_memory explains the strict overcommit precondition", async () => {
+  const stopped = routerState({Running:false,Ready:false,Router:{Applied:false}});
+  const memory = routerState({Code:"engine_memory",Running:false,Ready:false,Router:{Applied:false}});
+  const {el,calls} = await session([stopped,memory]);
+  await el("toggle").onclick();
+  assert.equal(calls.at(-1).Action,"router_start");
+  assert.match(el("note").textContent,/vm\.overcommit_memory/);
+  assert.equal(el("lan").textContent,"未接管");
+});
