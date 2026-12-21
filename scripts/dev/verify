@@ -21,6 +21,7 @@ if [ "$(uname -s)" = Linux ]; then
   go test -count=1 -tags=routepanel_center -run '^TestStaleWorkspaceReclaim$' ./internal/control/adapters/coreproc
   go test -count=1 -tags=routepanel_center -run '^TestPanel' ./cmd/routepanel
   go test -count=1 -tags=routepanel_center,routepanel_router -run '^(TestPanel|TestRouter)' ./cmd/routepanel
+  go test -count=1 -tags=routepanel_center,routepanel_router -run '^(TestCoreStillRunning|TestReclaimOrphanManager|TestRemoveCenterWithReclaim)' ./cmd/routepanel
 fi
 node --check scripts/merlin/center.js
 node --check internal/telemetry/adapters/dashboard/dashboard.js
