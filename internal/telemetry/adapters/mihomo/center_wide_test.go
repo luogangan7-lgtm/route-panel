@@ -158,3 +158,21 @@ func TestCenterWidePrunesIdleMemo(t *testing.T) {
 		t.Fatal("active memo pruned")
 	}
 }
+
+// TestCenterWidePruneHonorsMemoClock proves the pruner reads each memo's own
+// injectable clock, not the wall clock. A frozen clock far in the past makes
+// the entry idle under its own time base; the reclaim must follow that clock
+// instead of letting a real time.Now() keep a dead entry alive indefinitely.
+func TestCenterWidePruneHonorsMemoClock(t *testing.T) {
+	frozen := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	idle := local(t, centerFixture)
+	im := memo(idle)
+	im.mu.Lock()
+	im.now = func() time.Time { return frozen }
+	im.seen = frozen.Add(-centerMemoIdleTTL - time.Second)
+	im.mu.Unlock()
+	pruneCenterMemos()
+	if _, ok := centerMemos.Load(idle); ok {
+		t.Fatal("idle memo retained despite frozen clock past the idle TTL")
+	}
+}

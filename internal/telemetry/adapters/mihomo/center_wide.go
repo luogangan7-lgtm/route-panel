@@ -43,13 +43,15 @@ func (m *centerMemo) freshWide() bool {
 
 // pruneCenterMemos drops memos that no read or write is using. A zero seen
 // means the last action intentionally invalidated the cache; it is safe to
-// discard once no read is in flight.
+// discard once no read is in flight. Each memo's own injectable clock drives
+// the idle test so a frozen clock in tests or a monotonic offset in production
+// yields the same reclaim decision instead of diverging on the wall clock.
 func pruneCenterMemos() {
-	cutoff := time.Now().Add(-centerMemoIdleTTL)
 	centerMemos.Range(func(key, value any) bool {
 		m := value.(*centerMemo)
 		m.mu.Lock()
-		idle := !m.busy && (m.seen.IsZero() || m.seen.Before(cutoff))
+		now := m.clock()
+		idle := !m.busy && (m.seen.IsZero() || !now.Before(m.seen) && now.Sub(m.seen) >= centerMemoIdleTTL)
 		m.mu.Unlock()
 		if idle {
 			// Clear the base memo's finalizer before dropping the strong key,
