@@ -8,6 +8,7 @@
 
 ### 新增
 
+- **六页导航 UI（Phase 1）**：顶部导航改为 网络总览 / 订阅池 / 订阅管理 / 分流规则 / 带宽实测 / 隐私检查；新增 4 个只读页面（池/来源、规则/规则集/策略组/兜底、运行观测观测值与带宽测速、隐私检查的事实项），并保留编辑路由配置入口；`center.test.cjs` 43/43、verify EXIT=0；页面 65472/65536 B。
 - UI 缺口分析（docs/design/UI-GAP-ANALYSIS.md）+ 4 个新 Figma 设计 Frame（PV 隐私检查 59:251、SM 订阅链接管理 59:322、PRM 内存承诺 59:405、PRC 冲突功能 59:458）；项目推进总览 docs/engineering/PROJECT-PROGRESS-2026-12-21.md。
 
 - 多订阅链接管理：订阅管理页（路由器模式）列出已保存来源，可追加 HTTP 订阅链接（SourceID/SourceURL/间隔，可指定加入哪些节点池）或删除来源；新增 `router_source_add` / `router_source_remove` 按当前已确认路由器文档合并后进入同一预览确认流程（#160 一部分）。含 Go/JS 单测。HTTP 来源在来源列表显示「订阅」而非「0 个节点」。
