@@ -102,12 +102,24 @@
 - **现场还原**：NVRAM 回读 `fc_disable=[0]`、`bwdpi_enable=[]`、`ctf_disable=[]`、`wrs_protect_enable=[0]`、`qos_enable=[0]`；设备保留 a22c84d 构建（服务停止、不自动开机）与内核缓存；未恢复配对前备份目录。
 - **边界**：本轮未做持续吞吐下的非零速率长时间采样、真实终端浏览器、重启持久化、IPv6、DNS/WebRTC 泄漏与多终端并发；DDNSTO 远程通道在测试中短暂返回子域名错误，重试后恢复，不影响上述设备侧回执。
 
+## 7518f56 复测（memo 回收改用可注入时钟后）
+
+2026-12-21 将 main `7518f56`（PR #199）构建为 ARMv7 软件中心包并在同一台 RT-AX82U V2 复测，重点核对软件中心 memo 回收时钟一致性优化后运行观测仍正常，并完整走一遍安装→接管→停止归还→现场还原闭环。
+
+- **包与运行实例**：包 SHA-256 `312b6cca69f6ddfb6ed5412c2440ceb64767847b9fd8a3cf66090a67b2294e98`（2656483 B）；设备上传日志 MD5 `c24206664115e2809203a239f05ea623` 与本地一致；设备回读 `manager` SHA-256 `f03125650dd128457d3cf6d34a3661f5978174346499955647aed0bf3f0bdc99`，与包内 manager 逐字节一致（本轮 memo 时钟优化使 manager 重新编译）。
+- **前置**：上一轮 a22c84d 结束时的「现场还原」把 dbus 注册清成了半卸载态（残留 `uninstall_routepanel.sh`/`webs/Module_routepanel.asp`/`bin/routepanel-center.tar.gz` 与运行中的 manager，但缺 `version`/`install` 键），导致新包 install.sh 静默 exit 1。先用诊断脚本彻底清理（停 manager、删残留、清 dbus），再离线安装新包；随后重新放入内核缓存 `mihomo-v1.19.35.gz`（摘要 `d25c9304...`，21064406 B，mode 0400），重启 manager 后首次内核准备成功。
+- **运行观测（本轮核心验收）**：软件中心显示「只读快照 · 缺读数显示未知。」；内核 `Mihomo v1.19.35`、PID `4468`、模式 `rule`、实际出口 `sub:0`、策略组 `GLOBAL→DIRECT、pool→sub:0`、来源 `p0`/`sub` 就绪、最近延迟 `sub:0 1405ms、sub:2 1649ms、sub:3 673ms、sub:4 949ms`。下行 `0 B/s`、上行 `0 B/s`、活跃连接 `0` 均为 `observed` 值，不再是「未知」；memo 回收时钟一致性优化未影响观测读数。
+- **停止归还**：页面显示「代理已停止。已确认配置仍保留，没有改成直连。」「内核已停止 / 未接管，没有改成直连」；设备回读两条 `routepanel_*` 链均 `No chain/target/match by that name`、`NO_ROUTEPANEL_SET`、`NO_RULE_159`，服务停止后无核心进程（仅保留插件守护进程 `manager panel`）。
+- **现场还原**：NVRAM 回读 `fc_disable=[0]`、`bwdpi_enable=[]`、`ctf_disable=[]`、`wrs_protect_enable=[0]`、`qos_enable=[0]`；设备保留 7518f56 构建（服务停止、不自动开机）与内核缓存；未恢复配对前备份目录。
+- **边界**：本轮为「服务启动→运行观测→停止归还」闭环，未做 LAN TAP 四链探针（前两轮已覆盖 TCP/DNS/UDP/bypass，本轮未重复）、持续吞吐非零速率采样、真实终端浏览器、重启持久化、IPv6、DNS/WebRTC 泄漏；DDNSTO 远程通道测试中偶发「无法读取路由器服务列表」，重试后恢复，不影响设备侧回执。
+
 ## CI 回执
 
 - main `1de5f93`（合并 PR #186）run `50617649334` 三 job 全 SUCCESS：`TAKEOVER_RESULT=PASS`、`PRE_APPLY_NOT_TAKEOVER=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`KERNEL_TAKEOVER_RESULT=PASS`、`TAKEOVER_VERDICT=PASS`、`KERNEL_TPROXY_COUNTER_PKTS=1`、`KERNEL_REDIRECT_COUNTER_PKTS=1`、`ARMV7_CENTER_RESULT=PASS (16 tests)`、`ARMV7_BOTH_RESULT=PASS (35 tests)`。
 - PR #186 检查 run（verify / takeover / armv7 panel / GitGuardian）全 SUCCESS。
 - main `8b3e978`（合并 PR #187）run `50618777968` 三 job（verify / takeover / armv7 panel）全 SUCCESS；PR #187 检查全 SUCCESS。
 - PR #198 检查 7/7 SUCCESS；main `a22c84d` run `50730163272` 三 job（verify / takeover / armv7 panel）全 SUCCESS；本地 Linux 容器 `go test ./...`/`go vet ./...`、center/router 标签测试、race、takeover、ARMv7 18/39 测试、Node 101/101 与独立包 digest `4cc3aba7` 均无回退。
+- PR #199 检查（verify / takeover / armv7 panel / GitGuardian）全 SUCCESS；main `7518f56` run `50735497737` 三 job 全 SUCCESS；本地 race、takeover（`TAKEOVER_VERDICT=PASS`）、ARMv7 18/39、Node 101/101、verify.py 独立包 digest `4cc3aba7` 不变、free 8388608 字节均无回退。memo 回收时钟一致性优化仅在 `routepanel_center` 标签内，零触碰独立包字节预算。
 
 ## 未做与 UNKNOWN（不把本次实测外推）
 
