@@ -1385,3 +1385,21 @@ test("six-section nav: returning to 网络总览 clears the extra nav page highl
   assert.equal(el("home").getAttribute("aria-current"),"page");
   assert.equal(el("pool").getAttribute("aria-current"),null);
 });
+
+
+test("overview uses observed actual exit and realtime traffic for router mode", async () => {
+  const st = {...routerState(), Observe: observeState().Observe};
+  const {el} = await session([st]);
+  assert.equal(el("active").textContent,"home:01");
+  assert.match(el("live").textContent,/内核运行中/);
+  assert.match(el("live").textContent,/↓2\.0 KiB\/s/);
+  assert.match(el("live").textContent,/↑1\.0 KiB\/s/);
+});
+
+test("overview keeps the pool summary when observation readouts are unknown", async () => {
+  const st = {...routerState(), Observe: {State:"unavailable"}};
+  const {el} = await session([st]);
+  assert.equal(el("active").textContent,"home · inline · 1 个节点；feed · http · 订阅");
+  assert.match(el("live").textContent,/内核运行中/);
+  assert.ok(!el("live").textContent.includes("↓"));
+});
