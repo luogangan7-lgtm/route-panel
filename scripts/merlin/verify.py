@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -13,6 +14,25 @@ import tempfile
 from package import build, digest, source
 import center
 import standalone
+
+
+def writable_load_bytes(image):
+    """Return total writable PT_LOAD memory size of a little-endian ARM ELF."""
+    assert image[:6] == b"\x7fELF\x01\x01" and image[18:20] == b"\x28\x00"
+    phoff = struct.unpack_from("<I", image, 28)[0]
+    phentsize, phnum = struct.unpack_from("<HH", image, 42)
+    assert phentsize == 32 and phnum <= 32
+    total = 0
+    for i in range(phnum):
+        p_type, _, _, _, _, memsz, flags, _ = struct.unpack_from("<IIIIIIII", image, phoff + i * phentsize)
+        if p_type == 1 and flags & 2:
+            total += memsz
+    return total
+
+
+def assert_small_writable_load(image, label):
+    writable = writable_load_bytes(image)
+    assert writable <= 4 << 20, f"{label} writable segment {writable} B exceeds 4 MiB (unpatched Go FIPS BSS reservation?)"
 
 
 def verify_center(blob):
@@ -30,6 +50,7 @@ def verify_center(blob):
         assert inner.getnames() == ["routepanel-center/manager"]
         manager = inner.extractfile("routepanel-center/manager").read()
     assert manager[:6] == b"\x7fELF\x01\x01" and manager[18:20] == b"\x28\x00"
+    assert_small_writable_load(manager, "software-center manager")
     assert standalone.compressed.encode() in manager and standalone.engine.encode() in manager
     html = contents["webs/Module_routepanel.asp"]
     for element in (b"style", b"script"):
@@ -78,6 +99,7 @@ def verify_portable(tmp):
     assert sums == "".join(f"{digest(files[n])}  {n}\n" for n in sorted(files)).encode()
     arm = files["bin/routepanel"]
     assert arm[:6] == b"\x7fELF\x01\x01" and arm[18:20] == b"\x28\x00"
+    assert_small_writable_load(arm, "standalone controller")
     assert b"routepanel serve" in arm and b"routepanel observe" in arm
     assert all(x not in arm.lower() for x in (b"merlinclash", b"routepanel_mc2_", b"routepanel_lan", b"bin/clash"))
     print("Standalone ARM controller, isolated payload and wrong core digest OK", digest(blob))

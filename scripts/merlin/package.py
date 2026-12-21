@@ -2,6 +2,7 @@
 import gzip
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -13,7 +14,46 @@ import tempfile
 
 source = Path(__file__).resolve().parent
 root = source.parents[1]
-env = {**os.environ, "GOTOOLCHAIN": "local", "GOWORK": "off", "CGO_ENABLED": "0"}
+_overlays = []
+
+
+def armv7_env(base):
+    # Go 1.26/1.27 leaves a 32 MiB FIPS entropy scratch buffer in .noptrbss.
+    # Strict-overcommit routers charge it at exec and refuse to start a binary
+    # that worked before reboot (golang/go#81505). The device build never
+    # enables FIPS mode, so shrink only the inert static reservation through
+    # Go's supported overlay hook; Go 1.28+ already allocates it transiently.
+    base["GOFIPS140"] = "off"
+    if "-overlay" in base.get("GOFLAGS", ""):
+        raise RuntimeError("GOFLAGS must not already select an overlay")
+    goroot = Path(subprocess.check_output(["go", "env", "GOROOT"], cwd=root, env=base, text=True).strip())
+    entropy = goroot / "src/crypto/internal/entropy/v1.0.0/entropy.go"
+    drbg = goroot / "src/crypto/internal/fips140/drbg/entropy_fips140.go"
+    if not entropy.is_file() or not drbg.is_file():
+        return base  # Go <1.26 has no FIPS buffer; verify's 4 MiB gate covers new layouts.
+    text, drbg_text = entropy.read_text(), drbg.read_text()
+    kind = "type ScratchBuffer [1 << 25]byte"
+    mask = "idx := (lcgState >> 6) & (1<<25 - 1)"
+    if kind not in text:
+        if "scratch.Acquire" in drbg_text:
+            return base
+        raise RuntimeError("unsupported Go entropy buffer layout; update the ARMv7 build overlay")
+    if mask not in text or "var memory entropy.ScratchBuffer" not in drbg_text:
+        raise RuntimeError("unexpected Go FIPS scratch buffer layout; refusing to patch")
+    overlay = tempfile.TemporaryDirectory(prefix="routepanel-go-overlay-")
+    patched = Path(overlay.name) / "entropy.go"
+    patched.write_text(text.replace(kind, "type ScratchBuffer [1 << 20]byte", 1).replace(
+        mask, "idx := (lcgState >> 6) & (1<<20 - 1)", 1))
+    spec = Path(overlay.name) / "overlay.json"
+    spec.write_text(json.dumps({"Replace": {str(entropy): str(patched)}}))
+    if any(c.isspace() for c in str(spec)):
+        raise RuntimeError("overlay path must not contain whitespace")
+    _overlays.append(overlay)
+    base["GOFLAGS"] = (base.get("GOFLAGS", "") + " -overlay=" + str(spec)).strip()
+    return base
+
+
+env = armv7_env({**os.environ, "GOTOOLCHAIN": "local", "GOWORK": "off", "CGO_ENABLED": "0"})
 env.pop("ROUTEPANEL_MIHOMO_TOKEN", None)
 
 

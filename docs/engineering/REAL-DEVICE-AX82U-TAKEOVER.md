@@ -113,6 +113,12 @@
 - **现场还原**：NVRAM 回读 `fc_disable=[0]`、`bwdpi_enable=[]`、`ctf_disable=[]`、`wrs_protect_enable=[0]`、`qos_enable=[0]`；设备保留 7518f56 构建（服务停止、不自动开机）与内核缓存；未恢复配对前备份目录。
 - **边界**：本轮为「服务启动→运行观测→停止归还」闭环，未做 LAN TAP 四链探针（前两轮已覆盖 TCP/DNS/UDP/bypass，本轮未重复）、持续吞吐非零速率采样、真实终端浏览器、重启持久化、IPv6、DNS/WebRTC 泄漏；DDNSTO 远程通道测试中偶发「无法读取路由器服务列表」，重试后恢复，不影响设备侧回执。
 
+## 整机重启持久化与 ARMv7 FIPS BSS 内存修复（2026-12-21）
+
+- **重启回读**：在 main `a3a3514` 的 0.4.0 安装上整机 reboot；重启后 `softcenter_module_routepanel_install=1`、/koolshare 文件、`/jffs/routepanel-center` 状态与配对均保留；`/tmp` 清空（当前配置「不自动开机」）。随后通过 `/_api/` 的 `routepanel_center.sh` 触发页面路径，`/tmp/routepanel-center/manager` 被重新解出，得到预期 `rp2.locked`（非法 probe 载荷）；无参 manager rc=1、stderr 0 字节。**修复前**同一场景 manager 在 `internal/cpu.doinit` 处 OOM（`out of memory allocating heap arena map`）。
+- **修复**：`scripts/merlin/package.py` 用 Go `-overlay` 把 Go 1.26/1.27 的 `crypto/internal/entropy.ScratchBuffer` 从 32 MiB 缩到 1 MiB（`GOFIPS140=off` 不去掉该 BSS）；`scripts/merlin/verify.py` 增加可写 PT_LOAD ≤ 4 MiB 断言。manager 可写段 34,056,888 → 1,551,032 B。真机包 SHA-256 `59ff361b…`，manager `8a63f91c…`（2657963 B）。安装时另发现 Linux 4.19 严格 overcommit 的 `user_reserve_kbytes` 扣除（Go 32-bit arena 预留使 total_vm≈770 MB）；临时 `user_reserve_kbytes=1024` 后安装成功并已恢复 15459。
+- **边界**：重启后未自动启动内核/接管流量；未做重启后的完整真实浏览器加密 RPC 闭环（只走到 `rp2.locked`）；升级安装时 sysctl 是现场临时改动。详见 [ARMv7-GO-FIPS-OVERCOMMIT.md](ARMv7-GO-FIPS-OVERCOMMIT.md)。
+
 ## CI 回执
 
 - main `1de5f93`（合并 PR #186）run `50617649334` 三 job 全 SUCCESS：`TAKEOVER_RESULT=PASS`、`PRE_APPLY_NOT_TAKEOVER=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`KERNEL_TAKEOVER_RESULT=PASS`、`TAKEOVER_VERDICT=PASS`、`KERNEL_TPROXY_COUNTER_PKTS=1`、`KERNEL_REDIRECT_COUNTER_PKTS=1`、`ARMV7_CENTER_RESULT=PASS (16 tests)`、`ARMV7_BOTH_RESULT=PASS (35 tests)`。
@@ -123,7 +129,7 @@
 
 ## 未做与 UNKNOWN（不把本次实测外推）
 
-- 未做重启路由器后的持久化/开机自启验证（当前配置为「不自动开机」）；未做断电/崩溃恢复演练。
+- 整机重启后注册/配置/配对保留与页面 RPC 可启动 manager 已做（2026-12-21）；未验证开机自启（当前配置为「不自动开机」）；未做断电/崩溃恢复演练。
 - 未做 IPv6 流量验证（配置固定 `ipv6: false`）。
 - 未做吞吐/CPU/RSS/长时间稳定性/主动带宽测速；未做 DNS 泄漏、WebRTC 检测；未做独立浏览器直达/视频播放对照。
 - 未验证多终端并发与不同操作系统真实终端；本次 LAN 客户端为 TAP 用户态构造帧。

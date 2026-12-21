@@ -27,14 +27,16 @@
 - 软件中心观测覆盖内核流量流首帧等待，修复流量/连接恒未知（#197）。
 - 软件中心观测并行读取并避免失败帧缓存（#198）。
 - 软件中心 memo 回收改用可注入时钟，避免空闲条目滞留（#199）。
+- ARMv7 设备构建用 Go `-overlay` 把 FIPS entropy `ScratchBuffer` 从 32 MiB 缩到 1 MiB，并在 `verify.py` 增加可写 PT_LOAD ≤ 4 MiB 断言，修复严格 overcommit 路由器整机重启后 manager OOM 无法启动（真机实测）。详见 `docs/engineering/ARMv7-GO-FIPS-OVERCOMMIT.md`。
 
 ### 真机实测
 
 - ASUS RT-AX82U V2（固件 3004.388.10_2，软件中心 1.9.67，ARMv7）上完成多轮闭环：LAN TCP REDIRECT、UDP 53 DNAT、UDP 非 53 TPROXY、bypass 负对照、停止清理、再次接管，以及运行观测读数（内核/模式/出口/来源/延迟/上下行/活跃连接）。详见 `docs/engineering/REAL-DEVICE-AX82U-TAKEOVER.md`。
+- 2026-12-21 在 main `a3a3514` 上完成整机重启回读：重启后注册、文件、状态与配对保留；页面路径可重新取出 manager，`rp2.locked`（非法载荷）与无参 `manager` rc=1 均回读（BSS 修复后）。
 
 ### 已知限制（仍为 UNKNOWN）
 
-- 重启后持久化与开机自启。
+- 开机自启（当前配置「不自动开机」；整机重启后注册/配置/配对保留、页面路径可启动 manager 已实测）。
 - IPv6 流量。
 - DNS/WebRTC 防泄漏。
 - 多终端并发与真实浏览器/视频对照。
