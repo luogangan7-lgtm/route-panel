@@ -16,7 +16,7 @@
 
 ### 真机验证
 
-- `DEVICE-A05-READINESS.md` 增加「2026-12-21 晚更新」：整机重启闭环、DNS 泄漏、资源/吞吐/并发验证结果与剩余 UNKNOWN。
+- `DEVICE-A05-READINESS.md` 增加「2026-12-21 后续更新」：整机重启闭环、DNS 泄漏、资源/吞吐/并发验证结果与剩余 UNKNOWN。
 
 - 多客户端并发 TAP 复测（build5）：192.168.50.250 / .251 两客户端同时 DNS（均 DNS53_OK）与 TCP（均 LAN_HTTP_OK 节点出口 d64ec95317e2aad0）；计数器 DNAT udp53 2/118、REDIRECT tcp 2/80。
 
