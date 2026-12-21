@@ -139,6 +139,14 @@
 - **DNS**：路由模式运行中，LAN TAP 客户端向外部解析器 `8.8.8.8:53` 与 `114.114.114.114:53` 发 UDP DNS 查询，均得 `DNS53_OK resp_len=116 id_match=true rcode=0 qd=1 an=4`（src 为原目标地址，conntrack 反向 NAT）；`routepanel_nat` 的 `DNAT udp dpt:domain` 计数器 2/118 即本次两次查询。→ 明文 UDP DNS 被 DNAT 到 192.168.50.1:23453，无泄漏到外部解析器。
 - 边界：未测 DoH/DoT/DoQ（客户端自带加密解析）与 WebRTC；未在启用 IPv6 的配置下验证。停止后清理并可回退（nvram 原值 / overcommit=2 / user_reserve=15459，Committed_AS 191,216）。
 
+## 主动吞吐对比采样（2026-12-21 04:14–04:17 PST）
+
+- 条件：build5，overcommit=1 + nvram 前置，服务运行中；mixed `:::28741`、controller `127.0.0.1:28742` 在听。
+- 路由器本机 curl 经 mixed 代理下载 `https://speed.cloudflare.com/__down?bytes=3000000`：90 s 超时，2,330,304 / 3,000,000 B → **25,891 B/s**（约 25 KiB/s）。
+- 同一 URL 不走代理：3,000,000 B / 8.098 s → **370,459 B/s**（约 362 KiB/s）。
+- → 这次采样中节点路径约慢 14 倍；单一目标、单次、单节点的对比，不代表总体带宽上限。
+- 随后停止 → 清理 → 还原（Committed_AS 191,620）。
+
 ## CI 回执
 
 - main `1de5f93`（合并 PR #186）run `50617649334` 三 job 全 SUCCESS：`TAKEOVER_RESULT=PASS`、`PRE_APPLY_NOT_TAKEOVER=PASS`、`PRODUCTION_TAKEOVER_RESULT=PASS`、`KERNEL_TAKEOVER_RESULT=PASS`、`TAKEOVER_VERDICT=PASS`、`KERNEL_TPROXY_COUNTER_PKTS=1`、`KERNEL_REDIRECT_COUNTER_PKTS=1`、`ARMV7_CENTER_RESULT=PASS (16 tests)`、`ARMV7_BOTH_RESULT=PASS (35 tests)`。
@@ -151,7 +159,7 @@
 
 - 整机重启后注册/配置/配对保留与页面 RPC 可启动 manager 已做（2026-12-21）；未验证开机自启（当前配置为「不自动开机」）；未做断电/崩溃恢复演练。
 - IPv6：`nvram ipv6_service=disabled`，br0 无 IPv6 地址/路由，当前配置（固定 `ipv6: false`）无 IPv6 泄漏面；未在启用 IPv6 的配置下做流量验证。
-- 已做 10 分钟 idle 资源采样（2026-12-21：RSS 42.6MB / VmHWM 46.2MB、约 0.74% 单核、线程 7–8）；未做持续吞吐 / 主动带宽测速 / 长于 10 分钟的稳定性；已做明文 UDP DNS 外部解析器泄漏测试（8.8.8.8 / 114.114.114.114 → DNAT 23453，OK）；未做 DoH/DoT、WebRTC 检测；未做独立浏览器直达/视频播放对照。
+- 已做 10 分钟 idle 资源采样（2026-12-21：RSS 42.6MB / VmHWM 46.2MB、约 0.74% 单核、线程 7–8）；已做一次 3MB 主动吞吐对比（节点约 25 KiB/s，直连约 362 KiB/s）；未做持续吞吐 / 多时段带宽 / 长于 10 分钟的稳定性；已做明文 UDP DNS 外部解析器泄漏测试（8.8.8.8 / 114.114.114.114 → DNAT 23453，OK）；未做 DoH/DoT、WebRTC 检测；未做独立浏览器直达/视频播放对照。
 - 未验证多终端并发与不同操作系统真实终端；本次 LAN 客户端为 TAP 用户态构造帧。
 - 未恢复既有配对备份 `/jffs/routepanel-center.pre-pair-reset`（保留在设备上）；当前配对为本次重装后的浏览器。
 - 节点订阅信息、出口地址、设备管理与登录信息不在文档与仓库中出现。
