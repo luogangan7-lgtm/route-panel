@@ -95,3 +95,8 @@
 
 ### C 项处置（本轮）
 - 新增 docs/engineering/REMAINING-C-DISPOSITION.md：C1 架构性不做；C2 未演练；C5/C6 未验证；C8 定策略（不自动恢复 nvram，只显式按钮改）。
+
+
+### build12 真机烟测（本轮，部分）
+- 新 UI 的中文 DNS 标签 + 来源池成员文本在 build12 真机 textContent 可见；安装成功。
+- **新问题**：build12 点启动多次→待核对→重检回已停止，无 events；未验到 engine_memory 文案。待排查（不是 JS 单测回归）。
