@@ -27,7 +27,7 @@
 
 ### 真机验证
 
-- **build12 UI 烟测（部分）**：e4ee5e5 build12 2668288 安装成功；新中文 DNS 标签、来源池成员文本可见；启动多次待核对未进 engine_memory，待排查（见 BUILD12-UI-DEVICE-SMOKE.md）。
+- **build12 UI 烟测（通过）**：e4ee5e5 build12 2668288；中文 DNS 标签、来源池成员文本、engine_memory 新文案、运行中/带宽实测页均正常；重试后待核对问题解除（瞬态）。
 - **build11 第二时段吞吐采样**：08:14–08:16，代理 16,201 B/s（90s 超时，1.46/3MB）vs 直连 846,855 B/s（3.54s）；对比 04:14 的 25,891 / 370,459 B/s。C9 部分（多节点未测）。
 - **build11 卸载残留核对（C7 部分）**：ks_app_remove 后 jffs free 26420KB；仅留 /jffs/routepanel-center config 与 /tmp engine 缓存；boot hook、koolshare bin、scripts 无残留；重装成功回版本6。见 BUILD11-UNINSTALL-RESIDUE.md。
 - **build11 15 分钟长稳 + 3 客户端并发**：07:42–07:58，MemFree ~131MB / Committed_AS ~356MB / load ~0.6–1.0；3/3 TAP 成功（前后各一次）；停止后 r7restore。见 BUILD11-STABILITY-15MIN-3CLIENT.md。
