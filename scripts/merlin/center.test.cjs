@@ -1414,3 +1414,12 @@ test("pool source line shows node count for http sources when the count is known
   await el("pool").onclick();
   assert.match(flat(el("moreBody")),/来源 feed · 订阅 · 4 个节点/);
 });
+
+
+test("DNS field labels are plain-language (A11)", () => {
+  for (const raw of ["defaultNameserver","proxyServerNameserver","directNameserver","nameserverPolicy","respectRules"]) {
+    assert.ok(!pageHtml.includes(">"+raw+"<"), raw);
+  }
+  assert.match(pageHtml, /默认 DNS/);
+  assert.match(pageHtml, /上游 DNS/);
+});
