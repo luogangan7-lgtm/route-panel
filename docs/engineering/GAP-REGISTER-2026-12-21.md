@@ -52,7 +52,7 @@
 | C6 | 启用 IPv6 的配置下验证 |
 | C7 | **部分已证**：卸载后仅留 config + engine cache（new by design）；无散落 scripts/bin；jffs free 26420KB；重装成功。升级旧包余量待做 |
 | C8 | nvram 前置长期取值策略 |
-| C9 | 多时段/多节点吞吐 |
+| C9 | **部分**：2 个时段的单节点采样（04:14 25.9→16.2 KiB/s 代理；直连 362→827 KiB/s）；多节点未测 |
 
 ## D. 其它开放 issue（review/p2，未在本轮范围）
 

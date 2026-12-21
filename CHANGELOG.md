@@ -24,6 +24,7 @@
 
 ### 真机验证
 
+- **build11 第二时段吞吐采样**：08:14–08:16，代理 16,201 B/s（90s 超时，1.46/3MB）vs 直连 846,855 B/s（3.54s）；对比 04:14 的 25,891 / 370,459 B/s。C9 部分（多节点未测）。
 - **build11 卸载残留核对（C7 部分）**：ks_app_remove 后 jffs free 26420KB；仅留 /jffs/routepanel-center config 与 /tmp engine 缓存；boot hook、koolshare bin、scripts 无残留；重装成功回版本6。见 BUILD11-UNINSTALL-RESIDUE.md。
 - **build11 15 分钟长稳 + 3 客户端并发**：07:42–07:58，MemFree ~131MB / Committed_AS ~356MB / load ~0.6–1.0；3/3 TAP 成功（前后各一次）；停止后 r7restore。见 BUILD11-STABILITY-15MIN-3CLIENT.md。
 - **build11 engine 缓存保留**（653fd35，2668273 B，d83dcc73…）：build11 卸载后 engine 仍在 → 重装 → 启动直接 engine_memory，无「首次准备内核」等待；r7restore 还原。
