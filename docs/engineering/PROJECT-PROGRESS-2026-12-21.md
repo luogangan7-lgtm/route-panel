@@ -100,3 +100,10 @@
 - **本轮补齐**：`center-parity.js` 用 `Observe.Providers` 真实 `UpdatedMS`/`Nodes`/`Health` 填订阅管理页「最近同步」「可用·全部」与总览用量卡；按 HTTP 来源加「检查更新」按钮；`rules` 按钮改名「检查订阅更新」以与后端能力一致。「本期用量/订阅到期」仍保持未采集。
 - **证据**：红测先红（65/66）后绿（66/66）；权威 gate `EXIT=0`、Node **135/135**、配对包 `6144d3dc…` / 2673220 B；ASP 内联页与 CSP hash 未变（改动落在外部 parity 脚本）。曾假设 `CenterAct` 400ms 前置读会阻断 refresh 并写 Go 红测，该红测改动前即绿，已删除且**不改后端超时**（无证据外推）。
 - **仍为 UNKNOWN / BLOCKED**：ddnsto 通道 503，`6144d3dc…` 未部署真机；`observe_refresh` 端到端与 2s `actCtx`/2.5s `observeAct` 预算在设备上是否足够未复核；M1 合并订阅/UA、M2 节点覆写筛选、M4 配置文件管理、M7 访问控制/日志页、M8 开机自启仍未覆盖。
+
+## 阻塞登记与常驻接续（2026-12-22 07:33 起 · 用户确认设备无外网）
+
+- **用户原话**：「并没有网络」。据此确认 503 不是通道抖动而是设备侧外网/ddnsto 客户端不可用，远程侧无法自行恢复；宿主机在线但不在设备 LAN（`en1` 192.168.51.73；`192.168.50.1` 走 `utun8`、100% 丢包、TCP/80 不通），**没有可绕过 ddnsto 的直连路径**。`curl -k` 三路径仍全为 `HTTP=503 SIZE=1676`。状态：**WAITING_APPROVAL**（需现场恢复设备网络或在 ddnsto 管理后台确认在线）。
+- **常驻自动接续**：值守 `rp-channel-watch.sh` 去掉 240 次上限，改为无限循环 + 单实例锁；旧任务 `KSXmZP` 已停，新后台任务 `ozz2R2` 07:37:29 启动并持续 25s 探测。通道一旦满足判据即自动跑 `rp-resume-all.sh` 12 步链：`overcommit=1` → 重装 `6144d3dc…` → 页面自举到运行中 → 六页 UI / 点击不跳 / 测速 → 四链 TAP → parity SHA 回读 → 订阅检查更新 → 最终运行态回读 → 13 项证据判定。详见 [MC2-REVERSE-AND-GAP.md](MC2-REVERSE-AND-GAP.md) §6。
+- **本轮复核证据**：HEAD `ff5a9de` 权威 Docker gate `EXIT=0`、Node **135/135**、配对包摘要 `6144d3dc…`/2673220 B 一致；`rp-resume-verdict.test.py` 回归 PASS（13 项齐全→`DELIVERY_READY`，12 组单项缺失→`INCOMPLETE`）；当前判定 `VERDICT: INCOMPLETE`（13 项全缺）。
+- **诚实边界不变**：以上均为本地代码与判定器证据；`6144d3dc…` 未部署真机，真机全链复核、UI/Figma/点击、运行态交付与 `VERDICT: DELIVERY_READY` 仍为 UNKNOWN。M8 开机自启按 ADR 0002 / BASELINE / CENTER §169 不越界实现，方案留在 §7 待授权。

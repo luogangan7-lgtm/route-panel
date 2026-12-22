@@ -50,6 +50,7 @@
 - 真机 `observe_refresh` 端到端（按钮 → 加密 RPC → `PUT /providers/proxies/<name>` → 页面回读刷新后的 `UpdatedMS`）未复核；2s `actCtx` 与 2.5s 非 measure `observeAct` 预算在设备订阅下载耗时下是否足够为 UNKNOWN。
 - M1 合并订阅/UA、M2 节点覆写筛选、M4 配置文件管理、M7 访问控制/日志页、M8 开机自启仍为未覆盖；其中 M8 是「重启后整个系统可用」的最大架构性缺口，需新的常驻入口与真机断电/重启演练，不能靠页面文案补齐。
 - MC2 原件已丢失，本节 M1–M9 以官方文档 + 仓内 2026-12-14 核对结论为据；不声称重新打开了 `clash_config.sh` 原件。
+- **2026-12-22 07:33 PST 用户明确「并没有网络」**：设备侧外网不可用，ddnsto 客户端无法回连，远程通道没有自行恢复条件。宿主机在线（`en1` 192.168.51.73，可到达 ddnsto 边缘 FakeIP 198.18.3.53 并收到 1676 B 的 503 错误页），但本机不在设备 LAN（`192.168.50.1/32` 走 `utun8`，`ping` 100% 丢包、TCP/80 不通），不存在绕过 ddnsto 的直连替代路径。故部署与真机全链复核只能等现场恢复设备网络/在 ddnsto 管理后台确认设备在线。
 
 ## 6 · 通道恢复后的复核清单
 
@@ -68,6 +69,10 @@
 恢复链另补两个可靠性环节：通道若是靠**重启设备**恢复，`/tmp` 会被清空，故在四链复核前用 `rp-probe-upload.js` 重新上传 `rpu`/`rpprobe_tap` 探针（`diag_final_tap.sh` 的 PREP 从 `/tmp/upload` 拷贝）；链末用 `rp-resume-verdict.py` 对 13 项字面证据逐条判定，全通过才打印 `VERDICT: DELIVERY_READY`，否则 `VERDICT: INCOMPLETE missing=…`，避免把「脚本跑完」误当成「交付达标」。链首再留 20 秒稳定缓冲并二次确认 ASP 可达（通道刚恢复时常见抖动）；判定器支持传入日志路径，`rp-resume-verdict.test.py` 回归验证「13 项齐全 → DELIVERY_READY」与 12 组单项缺失 → INCOMPLETE（`PASS verdict regression: full=DELIVERY_READY, 12 single-removal=INCOMPLETE`），排除判定器恒假阴性的可能。
 
 同时排除两处疑似缺陷（未改代码）：`observe_refresh` 回执经 `viewFrom → attachRuntime` 必带 `Observe`，满足 `center.js` `K(t)` 的重渲染条件；`p.router` 是待确认的 `*routerDraft`，已确认运行态为 nil，故 `observeAct` 的 `conflict` 分支不会拦掉「检查更新」。这两点仍需真机端到端证实。
+
+**值守常驻化（2026-12-22 07:37 PST）**：用户确认设备无网络后，值守从「240 次 × 25s 上限」改为**常驻无限循环**（`while :`）+ 单实例锁 `/private/tmp/rp-channel-watch.lock`（`mkdir` 原子创建、`trap` 清理）+ 日志追加不覆盖；旧值守 `KSXmZP`（13m52s，try=1..24 全 503）已停，新后台任务 `ozz2R2` 于 07:37:29 启动，07:37:39 `try=1 http=503`。理由是设备侧无外网属于现场处置项，任意超时都会让「通道恢复后自动跑 `rp-resume-all.sh` 12 步链」的接续链消失；无限循环 + 锁既不误并发也不丢自动接续能力。恢复链 13 项脚本已逐项核齐。
+
+**本轮本地复核（HEAD `ff5a9de`）**：权威 Docker gate（`golang:1.26.11` + linux-arm64 Node v22.23.4）`EXIT=0`、Node **135/135**、配对包摘要 `6144d3dc…` / 2673220 B 一致；`rp-resume-verdict.test.py` 回归 `PASS verdict regression: full=DELIVERY_READY, 12 single-removal=INCOMPLETE`；当前 `rp-resume-verdict.py` 为 `VERDICT: INCOMPLETE`（13 项字面证据全缺）。这些只是本地代码与判定器证据，**不外推设备可用**；`6144d3dc…` 仍未部署真机，真机全链复核与运行态交付仍为 UNKNOWN。
 
 ## 7 · M8 补齐方案（待授权，未实现）
 
