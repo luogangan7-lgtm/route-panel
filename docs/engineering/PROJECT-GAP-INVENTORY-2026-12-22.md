@@ -146,3 +146,31 @@
 
 ### 10.5 边界
 本轮只让「恢复后」的链、值守与**每轮真机实测**共用同一权威基址与更全的恢复候选，并把这三者的一致性用真实浏览器直证与回归固定下来；**不产生目标设备真机证据**。唯一解除条件仍是目标 RT-AX82U V2 外网 / ddnsto 恢复（或 `192.168.50.1` 可达），随后 15 步链 + 13 项字面证据全通过才打印 `VERDICT: DELIVERY_READY` 与全链回读。
+
+## 11 · 09:37–09:46 PST 会话自举与监督器单实例修复（权威）
+
+本轮继续做**实际真机尝试**，并定位/修复两个会让「设备恢复后仍拿不到 `VERDICT: DELIVERY_READY`」的真实缺陷。链由 15 步扩为 **16 步**（新增第 0a 步）。
+
+### 11.1 真机直证（本轮）
+`rp-live-probe.js` `17:40:04Z`：`base=https://luolimo.gd.ddnsto.com`、`baseSource=default`、`title=DDNSTO 错误提示`、**1256 B**、`parityLoaded:false`、`navIds:[]`、`/_api/` 4s `AbortError`；同刻 `curl -k` 三路径 `HTTP=503 SIZE=1676`（一次 `000`）。值守三路径直证 `try=N 503(ddnsto)` / `extra 502(192.168.50.1)` / `extra 404(192.168.51.1)` 全 `match=no`。**L4 全 UNKNOWN、`VERDICT: INCOMPLETE`（13 项全缺）**，真机实测仍被阻断。
+
+### 11.2 P0：恢复后链会带着「另一台路由器」的 token 启动
+实测 `router-cookies-ddnsto.txt` 内容：`#HttpOnly_192.168.51.1 ... asus_token ...`（§9 在另一台 TUF WiFi7 上取到的会话）。恢复后基址会是 ddnsto 或 `192.168.50.1`，而链第 0 步 `rp-ensure-taskspace.js` 用 CDP `Network.setCookie` 把该 token 注入**目标域**（`new URL(base).hostname`）——**跨域 token 无效**，固件对每次 `/_api/`、`/_upload` 返回 88 B `Main_Login` 重定向；第 0b 步只「记录」登录态不修复，于是即使设备恢复，装包/六页/TAP 全败、13 项判定仍 INCOMPLETE。
+
+**修复**：新增 `rp-device-login.py` 作为链**第 0a 步**（在第 0 步注入前执行）：
+- 凭据只从 `RP_ROUTER_USER` / `RP_ROUTER_PASS` **env** 读取，不落盘、不入仓；缺失则 `NO_CREDENTIALS_IN_ENV` 安全跳过（链继续）。
+- 基址沿用同一 `rp-device-base.txt`（或 `RP_DEVICE_BASE` 注入），按固件官方协议 `GET /Main_Login.asp` → `POST /get_Nonce.cgi`(JSON) → `sha256(user:nonce:pass:cnonce)` → `POST /login_v2.cgi` 取新 `asus_token`；写回 jar 时带 `#HttpOnly_<host>` 前缀（curl 才发送），UA 与值守/登录一致。
+- 以 `/index.asp` 实读验证（>2000 B 且无 `window.top.location.href='/Main_Login.asp'`）才算 `DEVICE_LOGIN_OK`；同域有效 token 幂等复用（`DEVICE_LOGIN_REUSED`），避免重复失败登录**触发验证码**；页面含 `captcha_text` 时 `CAPTCHA_REQUIRED` 硬停（非零退出、不写 token），**绝不绕过**；回执只报域名与状态，token 值脱敏。
+- 集成/就绪度同步：链 15→**16 步**，集成断言 `16 chain steps EXIT=0` + `step0a session self-heal executed`，就绪度 `all_16_step_dependencies_verified`。
+
+**红测→绿测**：临时移走脚本复现旧行为，`rp-device-login.test.sh` **10 项 FAIL**（无 fresh login / 无 HttpOnly jar / 无 nonce 协议 / 无 index 验证 / 无复用 / 无 captcha 硬停）；修复后 **20 项 PASS、0 FAIL**（本地桩模拟 `get_Nonce.cgi`/`login_v2.cgi`/`index.asp`，校验 UA、Cookie、jar 前缀、token 不打印、生产 jar/日志不被污染）。
+
+### 11.3 P1：多个监督器并存会拉起无凭据的值守
+给值守加「凭据 env 就绪态」可观测日志（只记名字、值永不入日志）后，实测重启的 watcher 打印 `CREDENTIALS_ENV_MISSING` —— 说明拉起它的不是带 env 的新监督器，而是**旧会话遗留的监督器**。`rp-watch-supervisor.sh` 原先无单实例锁，跨会话可并存；旧实例无凭据 env，其 fork 链上的第 0a 步必然跳过会话自愈。
+
+**修复**：监督器新增 pid 文件 + `kill -0` 单实例锁（`RP_SUPERVISOR_LOCK`，默认 `/private/tmp/rp-watch-supervisor.lock`）、陈旧锁回收、退出 trap 清理；`rp-watch-supervisor.test.sh` 增 CASE 4（第二实例被拒、锁 pid 写入）。清理全部并存实例后，以 `RP_ROUTER_USER`/`RP_ROUTER_PASS` env 启动**唯一**监督器，实测 `SUPERVISOR START pid=75163`（句柄 `ugpNSC`）、`SUPERVISOR WATCH MISSING` → `WATCH START pid=75178` 且 **`CREDENTIALS_ENV_READY`**，锁内 pid=75163、`WATCHER_ALIVE`，三路径探测照常不误判。
+
+### 11.4 证据与边界
+- **十四套**本地回归 `SUITES_PASS=14 SUITE_FAILS=0`；集成 `INTEGRATION_FAILS=0`；`READINESS: INPUTS_READY all_16_step_dependencies_verified`；`sh -n` 三脚本 OK；全链 DRY-RUN 后生产 base/verdict/jar 均未被污染。
+- 决策演进（**supersedes §7 的「登录自愈只做只读取证」**）：条件已变（Python 助手可承载 env 凭据；同类华硕固件实测 `error_num=0` 无验证码），故升级为「env 凭据 + 官方 nonce 协议的会话自举」；**验证码仍为 `WAITING_APPROVAL` 硬停**，凭据不落盘不入仓、日志只记名字。属重要偏离，已记 Humaux decision。
+- 本轮只消除「设备恢复后链因登录态/多监督器仍失败」的确定性风险，**不产生目标设备真机证据**。唯一解除条件仍是目标 RT-AX82U V2 外网/ddnsto 恢复（或 `192.168.50.1` 可达）→ 16 步链 → 13 项字面证据全通过，才有 `VERDICT: DELIVERY_READY` 与全链回读。
