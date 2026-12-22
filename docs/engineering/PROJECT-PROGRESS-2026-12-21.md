@@ -172,3 +172,6 @@
 
 ## 2026-12-22 10:2x · 状态更新
 **10:2x 状态更新**：设备仍 `DEVICE_OFFLINE`、ddnsto 503/1676、`VERDICT: INCOMPLETE` 13 项全缺，真机实测仍被设备断电阻断。本轮修**判定层 P0**：`no_jump` 契约原有备选 `"y": 200`，而链第 9 步 `rp-click-check.js` 的 `snap("scrolled-200")` 在刷新前必输出该字面，导致「UI 已跳」（`afterStatus:0`）仍能 PASS，可能在坏 UI 上误报 `DELIVERY_READY`。收紧为唯一权威 `"afterStatus": 200`；新 `rp-no-jump-contract.test.sh` 红测 2 FAIL → 绿测 14 项全 PASS，集成正/负例不变。**十八套**回归 `SUITE_FAILS=0`、就绪度 `all_16`、权威 gate `EXIT=0`/Node 135/135/配对包不变。详见 `PROJECT-GAP-INVENTORY-2026-12-22.md` §15（权威）。
+
+## 2026-12-22 10:3x · 状态更新
+**10:3x 状态更新**：设备仍 `DEVICE_OFFLINE`、ddnsto 503/1676、`VERDICT: INCOMPLETE` 13 项全缺，真机实测仍被设备断电阻断。本轮把 §15 的假阳性审计扩到其余 12 项，修第二个判定层 P0：`subs_refresh` 原契约 `refreshed|subs-refresh-` 会被 `rp-mc2gap-subs-check.js` 点击前采集的 `buttons` 满足，`clicked:false`/`replies:[]` 也 PASS → 订阅更新从未跑通也可能误报 `DELIVERY_READY`（UI-PARITY 早已标注 `observe_refresh` 端到端待复核）。收紧为 `"clicked": true` + (`refreshed` | `来源已检查更新`)，穿透到 `observe_linux.go` 的 `observeCode`、`center.js` 消息表确认权威信号；stub 与三套合成夹具升级为真实形状。新 `rp-subs-refresh-contract.test.sh` 红测 6 FAIL → 绿测 17 PASS；十九套回归 `SUITE_FAILS=0`、集成正/负例不变、就绪度 `all_16`、权威 gate `EXIT=0`/Node 135/135/配对包不变。详见 `PROJECT-GAP-INVENTORY-2026-12-22.md` §16（权威）。

@@ -129,3 +129,6 @@
 
 ## 2026-12-22 10:2x · 状态更新
 **10:2x 状态更新**：真机实测仍被目标设备断电阻断（`DEVICE_OFFLINE`、ddnsto 503/1676、10:26 新鲜 `DEVICE_REALTIME_PROBE` 1256B/parity=false/`AbortError`、`VERDICT: INCOMPLETE` 13 项全缺）。本轮修判定层 P0：`no_jump` 的 `"y": 200` 备选会被链第 9 步刷新前基线快照满足，跳顶回归也能 PASS；收紧为 `rp-final-e2e.js` 的 `"afterStatus": 200`。红测 2 FAIL → 绿测 14 PASS；十八套回归、集成、就绪度、权威 gate（`EXIT=0`/Node 135/135/`6144d3dc…` 2673220 不变）全绿。详见 `PROJECT-GAP-INVENTORY-2026-12-22.md` §15（权威）。
+
+## 2026-12-22 10:3x · 状态更新
+**10:3x 状态更新**：真机实测仍被目标设备断电阻断（`DEVICE_OFFLINE`、ddnsto 503/1676、10:36 新鲜 `DEVICE_REALTIME_PROBE` 1256B/parity=false/`AbortError`、`VERDICT: INCOMPLETE` 13 项全缺）。本轮修第二个判定层 P0：`subs_refresh` 裸 `subs-refresh-` 备选可由点击前 `buttons` 数组满足，未点击/无 RPC 回执也 PASS；收紧为 `"clicked": true` + 成功回执（`observeCode` → `refreshed` 或 `来源已检查更新`）。§6/前文「`subs_refresh`（`subs-refresh-` / `refreshed`）」口径以 §16 为准。红测 6 FAIL → 绿测 17 PASS；十九套回归、集成、就绪度、权威 gate（`EXIT=0`/Node 135/135/`6144d3dc…` 2673220 不变）全绿。详见 `PROJECT-GAP-INVENTORY-2026-12-22.md` §16（权威）。

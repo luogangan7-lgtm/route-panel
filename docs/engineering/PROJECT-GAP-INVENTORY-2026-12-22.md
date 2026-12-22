@@ -291,3 +291,37 @@ chinami-nid6pbk windows online=True   relay=sfo  subs=[]  CurAddr/Addrs 为空�
 - **十八套**本地回归 `SUITES_PASS=18 SUITE_FAILS=0`；就绪度 `INPUTS_READY all_16_step_dependencies_verified`；权威 Docker gate（golang:1.26.11 + linux-arm64 Node v22.23.4）`COMMITTED_VERIFY_EXIT=0`、Node **135/135**、`Paired edition … OK 6144d3dc… 2673220` 不变，日志 `/private/tmp/rp-gate-nojump.log`。
 - 本轮新鲜真机实测直证（10:26）：`DEVICE_REALTIME_PROBE {"at":"2026-12-22T18:26:00.477Z","base":"https://luolimo.gd.ddnsto.com","title":"DDNSTO 错误提示","bytes":1256,"parityLoaded":false,"navIds":[],"api":{"error":"AbortError: signal is aborted without reason"}}`；同刻 curl `503/1676`；`DEVICE_PRESENCE ... DEVICE_OFFLINE`；值守 try=38 三路径 `503/502/404` 全 `match=no`；`VERDICT: INCOMPLETE` 13 项全缺；`NO_BASE_FILE_GOOD`。
 - 本轮**不产生**目标设备真机全链证据。唯一解除条件不变：现场恢复 RT-AX82U-8FD0 供电/联网 → 值守识别真实 ASP → 16 步链 → 13 项字面证据全通过 → `VERDICT: DELIVERY_READY` 与全链回读。
+
+## 16 · 10:28–10:36 PST 证据契约 P0：`subs_refresh` 仅凭「按钮存在」即通过（权威）
+
+本轮先复核（10:28）：`DEVICE_PRESENCE Online=False LastSeen=2026-12-21T17:54:31.1Z`、ddnsto `503/1676`、`VERDICT: INCOMPLETE` 13 项全缺、监督器 75163 / watcher 91166 存活；`10:36` 又做一次新鲜真机只读探测（见 16.4）。随后把 §15 的「判定字面是否被非证据别名满足」审计扩展到其余 12 项，发现第二个同族 P0 并修复。
+
+### 16.1 直证：没有发生任何订阅更新，判定器仍然 PASS
+`rp-resume-verdict.py` 原 `subs_refresh` 契约：`r"refreshed|subs-refresh-"`。但链第 12 步真实脚本 `rp-mc2gap-subs-check.js` 在**点击之前**就采集了 `buttons`（`const buttons = [...].map(b => ({ id: b.id, text: ... }))` 在第 19 行），其 id 形如 `subs-refresh-<i>`；`const upd = ...find(b => /^subs-refresh-/)`、`const clicked = !!upd`、`if (upd) { upd.click(); await … 10000 }` 在 24–27 行。构造一条**真实形状**的「更新从未发生」日志：
+```
+"buttons": [ { "id": "subs-refresh-0", "text": "检查更新" } ],
+"clicked": false, "replies": [], "note": ""
+```
+喂未修复判定器：`PASS subs_refresh 订阅检查更新端到端`。即**只要其余 12 项齐备，一个订阅更新从未端到端跑通的设备也会打印 `DELIVERY_READY`**。`docs/design/UI-PARITY-IMPLEMENTATION.md` §「`subs` 订阅管理」早已标注「`observe_refresh` 端到端仍待复核」，本轮证实判定层确实没有在验端到端。§14 把 `subs_refresh` 的产出方记为「按钮 id 前缀」是**审计口径不足**：它只证明按钮存在，不证明点击与 RPC 成功（此处以 §16 为准）。
+
+### 16.2 修复：绑定到「点击 + 成功回执」的合取契约
+穿透到仓内一手来源确认权威成功信号：`cmd/routepanel/observe_linux.go` 的 `observeCode("refresh","ok")` 返回 `"refreshed"`，经 `panelView.Code` 进入加密 RPC 回执；`rp-mc2gap-subs-check.js` 钩住 `crypto.subtle.decrypt` 把解密后的 JSON 文本推入 `replies`；`scripts/merlin/center.js` 的消息表 `refreshed:"来源已检查更新。"` 会渲染到 `note`。
+
+`subs_refresh` 收紧为：
+```
+r"\"clicked\"\s*:\s*true[\s\S]{0,8000}(refreshed|来源已检查更新)"
+```
+要求**真实点击已发生**（`clicked` 由 `!!upd` 得出，隐含按钮存在）**且**出现端到端成功信号（RPC `Code=refreshed` 或成功 note）。裸 `subs-refresh-` / 裸 `refreshed` 备选删除。链步数、恢复判据、凭据边界不变。
+
+### 16.3 红测 → 绿测，及三套旧测试的口径升级
+新增 `rp-subs-refresh-contract.test.sh`：5 个运行时夹具（A1 按钮存在但未点击 → MISS；A2 有成功 note 但未点击 → MISS；A3 健康 RPC 回执 → PASS；A4 健康 note → PASS；A5 DRY-RUN stub 健康回执 → PASS）+ 11 条静态契约（绑定 `clicked`/`find(/^subs-refresh-/)`/`upd.click()`/`replies.push`、Go `observeCode`、center.js 消息表、stub、链调用、`buttons` 行号早于 `upd.click`）+ 1 项非空转控制。
+- 红测（未修）：`SUBS_REFRESH_CONTRACT_TEST_FAILS=6`（A1/A2 假阳性、B1/B2 缺点击要求、B9 stub 未升级；B3 因字段写法校准一并调整）。
+- 修复后 **17 项全 PASS / 0 FAIL**。
+- `rp-stub-ego-browser.sh` 的 `MC2-gap fill` 分支由裸 `refreshed` 升级为健康回执 `{"clicked": true, "replies": ["{\"Code\":\"refreshed\"}"], "note": "来源已检查更新。"}`；三套原本依赖弱字面的合成夹具（`rp-resume-verdict.test.py`、`rp-real-receipt.test.py`、`rp-resume-with-retry.test.sh`）同步升级为真实形状，且前者新增 `"clicked": true` 单删探针（现 **13 个单删全 INCOMPLETE**）。这些是**测试口径修正**，不是放宽判定。
+- `rp-evidence-emitters.test.sh` 增 4 条断言绑定新产出方（点击标志、解密回执、Go `observeCode`、center.js note），仍 `EVIDENCE_EMITTER_TEST_FAILS=0`。
+- 集成演练正例仍 `RESUME VERDICT attempt=1 DELIVERY_READY`、负例仍 `INCOMPLETE missing=tap_tcp`，`INTEGRATION_FAILS=0`。
+
+### 16.4 证据与边界
+- **十九套**本地回归 `SUITES_PASS=19 SUITE_FAILS=0`；就绪度 `INPUTS_READY all_16_step_dependencies_verified`；权威 Docker gate（golang:1.26.11 + linux-arm64 Node v22.23.4）`COMMITTED_VERIFY_EXIT=0`、Node **135/135**、`Paired edition … OK 6144d3dc… 2673220` 不变，日志 `/private/tmp/rp-gate-subs.log`。
+- 本轮新鲜真机实测直证（10:36）：`DEVICE_REALTIME_PROBE {"at":"2026-12-22T18:36:15.771Z","title":"DDNSTO 错误提示","bytes":1256,"parityLoaded":false,"navIds":[],"api":{"error":"AbortError: signal is aborted without reason"}}`；同刻 curl `503/1676`；`DEVICE_PRESENCE ... DEVICE_OFFLINE`；值守 try=52 三路径 `503/502/404` 全 `match=no`；`VERDICT: INCOMPLETE` 13 项全缺。
+- 本轮**不产生**目标设备真机全链证据。唯一解除条件不变：现场恢复 RT-AX82U-8FD0 供电/联网 → 值守识别真实 ASP → 16 步链 → 13 项字面证据全通过 → `VERDICT: DELIVERY_READY` 与全链回读。
