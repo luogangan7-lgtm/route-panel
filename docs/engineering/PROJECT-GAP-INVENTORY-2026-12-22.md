@@ -434,3 +434,29 @@ cn.workbuddy.rp-diag-min : ProgramArguments=[/usr/bin/true], RunAtLoad=true
 
 ### 20.4 边界与解除条件
 缺口分类 §1–§5 已逐项穿透到代码核实，无新增可自行实现的缺口（L1 需授权、L2/L3 需新契约或设计决策、L4 需设备）。本轮**不产生**目标设备真机全链证据，「然后真机实测」仍未满足，不宣称完成。唯一解除条件不变：现场恢复 RT-AX82U V2 供电/联网 → 常驻值守识别真实 ASP → 自动跑 16 步链 → `VERDICT: DELIVERY_READY` 与 14 项字面证据全通过。
+
+## 21 · 11:48–11:55 PST 凭据实测、值守凭据修复与项目完善（状态记录，不构成完成）
+
+### 21.1 用户提供凭据后的全路径登录实测（env 注入，值不落盘）
+以 `RP_ROUTER_USER` / `RP_ROUTER_PASS` 调 `rp-device-login.py` 对 5 个候选 base 逐一实测：
+
+| base | 结果 |
+| --- | --- |
+| `https://luolimo.gd.ddnsto.com` | `HTTP 503 Service Unavailable` |
+| `http://192.168.50.1` | `URLError: timed out` |
+| `http://192.168.51.1` | `DEVICE_LOGIN_REUSED`（另一台 TUF WiFi7 路由器，非目标 RT-AX82U-8FD0；其 `/appGet.cgi` 仍跳 `Main_Login.asp`，不能作为跳板） |
+| `http://100.111.223.62` / `https://100.111.223.62` | `URLError: timed out` |
+
+目标设备 `DEVICE_PRESENCE` 仍 `DEVICE_OFFLINE`（`lastSeen=2026-12-21T17:54:31.1Z`、`hint=no host-side action can restore it`）。凭据不改变物理供电状态，真机实测仍被阻断。
+
+### 21.2 修复值守重启丢失凭据的运维缺口
+§20 复核发现 11:28 PST 重启后的值守句柄 `85481` 日志为 `CREDENTIALS_ENV_MISSING`（启动 supervisor 时未带 env），会导致设备恢复后第 0a 步自动登录被跳过。已 TERM 旧句柄 `85468`/`85481` 并以 `RP_ROUTER_USER`/`RP_ROUTER_PASS` env 重启 supervisor `90794` + watcher `90809`，日志确认 `CREDENTIALS_ENV_READY (session self-heal step 0a enabled; values never logged)`，`kill -0` 双活。凭据仍只走 env，不写盘、不入库、不打印。
+
+### 21.3 项目完善：跨平台测试夹具修复（不改生产安全约束）
+`go test ./...` 在 macOS 原生运行时 `internal/control/adapters/center` 有 2 项失败（`TestOneBrowser`、`TestPairingGrantOwnership`，报 `unavailable operation`）。根因是 `private()` 严格要求 `filepath.EvalSymlinks(dir) == dir`（安全红线），而 macOS `t.TempDir()` 返回 `/var/folders/...` → `/private/var/folders/...` 符号链接。修复 `pair_test.go` 的 `isolated()` 夹具，对测试根做 `EvalSymlinks` 解析，**不放宽 `private()` 的任何校验**。修复后 `go test -count=1 ./...` 全绿、`go vet ./...` 干净；仅改 `_test.go`，待部署包 `6144d3dc…` 与 gate 证据不变。
+
+### 21.4 UI 真实浏览器复核（E2/E4）
+对当前 HEAD 渲染页（65491 B / 65536 B，余量 45 B）在真实浏览器复核：`aside` 背景 `rgb(255,255,255)`、`.hero` 文字 `rgb(255,255,255)`、`body` `rgb(245,247,249)`，CSS token 全部解析；长页面滚动至 `scrollY=1200` 后触发 `focus({preventScroll:true})` 与同页重绘，滚动位移 `jump=0`；正常布局下 fixed toast `[850,814,1058,868]` 与 `#enroll` 提交按钮 `[1046,346,1198,390]` 无重叠、不遮挡。未发现需改码的新 UI 缺陷。
+
+### 21.5 边界
+「整个项目完善」已落地测试夹具与值守凭据两项可验证改进；「然后真机实测」**仍未满足**（`VERDICT: INCOMPLETE` 14 项全缺、`NOT_READY`）。唯一解除条件同 §20.4：现场恢复 RT-AX82U V2 供电/联网，带凭据的常驻值守将自动跑 16 步链。

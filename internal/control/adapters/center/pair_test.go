@@ -16,6 +16,12 @@ const testOrigin = "https://router.example.org"
 func isolated(t *testing.T) Files {
 	t.Helper()
 	root := t.TempDir()
+	// private() requires EvalSymlinks(dir) == dir. On macOS t.TempDir() lives
+	// under /var -> /private/var, so resolve the fixture root to its real path
+	// without weakening the production ownership/symlink check.
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
 	f := Files{Home: filepath.Join(root, "home"), Run: filepath.Join(root, "work"), Grant: filepath.Join(root, "pair.asp")}
 	for _, d := range []string{f.Home, f.Run} {
 		if os.Mkdir(d, 0700) != nil {
