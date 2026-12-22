@@ -382,3 +382,30 @@ r"\"clicked\"\s*:\s*true[\s\S]{0,8000}(refreshed|来源已检查更新)"
 - 权威 Docker gate（`golang:1.26.11` + linux-arm64 Node v22.23.4）`COMMITTED_VERIFY_EXIT=0`、Node **135/135**、`Paired edition … OK 6144d3dcba07280a6bcd33c28002df7044cb9fb612648856f1cc317f1e51cf1e 2673220` 不变（本轮只改 `/private/tmp/rp-device-tools/` 值守工具与文档，仓内代码与待部署包未变）。
 - 本轮新鲜设备复核：`DEVICE_PRESENCE ... "online": false, "lastSeen": "2026-12-21T17:54:31.1Z", "verdict": "DEVICE_OFFLINE"`；ddnsto `/Module_routepanel.asp` 超时 / `/index.asp` `503/1676`；`VERDICT: INCOMPLETE` 13 项全缺；值守 `try=73/74` 三路径 `503/502/404` 全 `match=no`。
 - 本轮**不产生**目标设备真机全链证据，「然后真机实测」仍未满足；改进的是「设备恢复后自动触发真机实测」的可靠性，不是完成真机实测本身。唯一解除条件与 §17.5 一致，画布维持 `WAITING_APPROVAL`。
+
+## 19 · 18:57–19:03 UTC 值守耐久性：launchd 对照定论与互守护（状态记录，不构成完成）
+
+### 19.1 对照实验：launchd 失败是环境限制，不是 plist 内容
+上一轮只试了生产 plist，无法区分「内容错误」与「环境限制」。本轮做最小对照：
+```
+cn.workbuddy.rp-diag-min : ProgramArguments=[/usr/bin/true], RunAtLoad=true
+                           无 EnvironmentVariables / KeepAlive / 日志路径 / ProcessType
+```
+- `plutil -lint OK`；A 从 `/private/tmp/rp-launchd-diag/min.plist` bootstrap，B 复制到 `~/Library/LaunchAgents/` 后 bootstrap：**两者均 `Bootstrap failed: 5: Input/output error`**，`launchctl print gui/501/cn.workbuddy.rp-diag-min` 均查无服务。
+- `launchctl managername=Aqua`，`plutil -lint` 生产 plist `OK`、权限 `644 luolimo:staff`、去 `com.apple.provenance` 后仍失败（§18.4）。结论：**本执行环境无法 bootstrap gui 域服务**，属权限/上下文限制，不是 plist 可修问题；不提权绕过。诊断临时 plist 已清理。
+
+### 19.2 风险与方案：互守护替代 launchd 常驻
+活句柄（supervisor `75163`）已经跨 9 小时、多轮会话存活，但「supervisor 与 watcher 同时消失」时无人拉起，设备恢复后 16 步链不会启动。方案：让 **watcher 每 12 轮检查 supervisor 锁内 pid，若 `kill -0` 失败则后台重启 supervisor**（继承 watcher env，故第 0a 步凭据仍可用）；配合 supervisor 原有的孤锁自愈与单实例锁，任一存活即可恢复二者，且不依赖 launchd、不提权。新增 `RP_SUPERVISOR_BIN` / `RP_SUPERVISOR_LOCK` / `RP_SUPERVISOR_LOG` / `RP_GUARD_EVERY` 可注入。
+
+### 19.3 红测 → 绿测，及一个真实周期 bug
+- 新 `rp-supervisor-guard.test.sh`：隔离注入监督器锁/二进制/日志、presence stub、值守锁/日志与不可达本地探测 URL，跑生产值守脚本本体；用 stub 二进制写标记文件判定「是否真的重启」。
+- 红测（未修）：`SUPERVISOR_GUARD_TEST_FAILS=8`，精确命中 A1–A5 静态契约、B2/B3 运行时与 C1 存活判定。
+- 首次修复后 B2/B3 仍 FAIL，暴露**实现 bug**：`[ $((i % GUARD_EVERY)) -eq 1 ]` 在注入周期 `1` 时 `1%1=0` 永不成立（同族 `PRESENCE_EVERY` 亦然）。改为 `[ $(((i - 1) % N)) -eq 0 ]`（第 1 轮及每 N 轮触发）。最终 **14 项全 PASS / `SUPERVISOR_GUARD_TEST_FAILS=0`**，含 B3 死监督器确实调用重启二进制、B5 活监督器不误重启、C5 生产监督器锁未被写入。
+- 测试自身未放水：删掉了「占位 PASS」，marker 状态由专用运行判定，不靠调用序列推断。
+
+### 19.4 生效与边界
+- 经 supervisor 自愈重载生产 watcher：`48307` → `WATCH START … pid=57538`，`CREDENTIALS_ENV_READY` 保持；日志 `SUPERVISOR GUARD` 计数 **0**（监督器存活，守卫不误动作）；supervisor `75163` 仍 ALIVE、锁内 pid 不变；`NO_BASE_FILE_GOOD`。
+- **决策**：不做「杀生产 supervisor」的破坏性实测 —— 当前工具 shell 无 `RP_ROUTER_USER/PASS`（只查存在性、不打印值），唯一活凭据在生产 supervisor 的 env 中；杀掉后无法在不落盘凭据的前提下安全恢复。互守护用隔离实例验证到「真实调用 supervisor 二进制」的边界，生产侧只验证守卫不误动作。
+- 二十一套本地回归 `SUITES_PASS=21 SUITE_FAILS=0`（日志 `/private/tmp/rp-suites-1900.log`）；权威 Docker gate `COMMITTED_VERIFY_EXIT=0`、Node **135/135**、`Paired edition … OK 6144d3dc… 2673220` 不变（仓内代码与待部署包未改）。
+- 本轮新鲜设备复核：`DEVICE_OFFLINE`（`Online=False`、`LastSeen=2026-12-21T17:54:31.1Z`）、ddnsto `503/1676`、`192.168.50.1` `502`、`192.168.51.1` `404` 全 `match=no`；`VERDICT: INCOMPLETE` 13 项全缺。
+- 本轮**不产生**目标设备真机全链证据，「然后真机实测」仍未满足；改进的是会话/进程被杀后值守仍能自愈、设备一恢复即自动跑链的确定性。唯一解除条件与 §17.5 一致，画布维持 `WAITING_APPROVAL`。
