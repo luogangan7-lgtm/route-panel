@@ -88,3 +88,13 @@
 - **修复**：值守与稳定性检查均带 `-b "$RP_ROUTER_COOKIE_FILE:-/private/tmp/router-cookies-ddnsto.txt"`；判据扩展为「真实 ASP 页」或「登录页（`Main_Login` 且无 `routepanel`）」，后者打印 `CHANNEL BACKEND REACHABLE (login required)` 并照样触发链，但绝不伪造证据。新增链第 0b 步 `rp-login-readback.js`（只读回读 `loginPage` / `captchaRequired` / `parityLoaded` / `routepanelMarkers` / `bytes`），把「会话失效需登录（可能需验证码）」显式留痕；验证码登录属现场授权项，不擅自写凭据或绕过。
 - **绿测与证据**：红测转绿 `WATCH_AUTH_REGRESSION_FAIL=0`；十套本地回归 `SUITE_FAILS=0`；集成 DRY-RUN `INTEGRATION_FAILS=0`（24 项 PASS）；就绪度 `READINESS: INPUTS_READY all_15_step_dependencies_verified`；`sh -n` 双脚本语法 OK。旧值守 pid 12074 已停，修复后值守以 `WATCH START 2026-12-22 09:02:52 PST pid=45075`（后台句柄 `dyEALR`）常驻，锁内 pid 45075、`kill -0` 存活。
 - **仍待现场**：设备外网/ddnsto 恢复 → 触发 15 步链 → 13 项判定 `VERDICT: DELIVERY_READY` 与全链回读；若第 0b 步报 `loginPage=true`/`captchaRequired=true`，需人工登录后由重试器继续。
+
+## 8 · 值守常驻化：从「会话级活句柄」升级为「受监督作业」（09:0x PST）
+
+**缺口**：此前值守 `dyEALR`/pid 45075 是会话级后台任务；会话结束进程即失效，设备恢复时可能没有任何进程触发 15 步链。hook 要求「verified wait 需当下确认存活的进程/作业句柄」，仅靠会话句柄不够稳。
+
+- 新增 `rp-watch-supervisor.sh`：循环检查值守锁内 pid 的 `kill -0`；仅当 pid 缺失/死亡才启动 `rp-channel-watch.sh`（避免双实例，复用既有单实例锁）；出现 `rp-delivery-ready.flag` 即 `SUPERVISOR DONE` 退出 0，**交付成功后绝不重跑部署链**；日志 `/private/tmp/rp-watch-supervisor.log`。
+- 红绿回归 `rp-watch-supervisor.test.sh`（活 pid 不重复启动 / 死 pid 自愈重启 / ready flag 干净退出）`SUPERVISOR_REGRESSION_FAIL=0`；十一套本地回归 `SUITES_PASS=11 SUITE_FAILS=0`，集成 `INTEGRATION_FAILS=0`、就绪度 `all_15_step_dependencies_verified`。顺带修掉超时回执 `http=000000` 的重复拼接（现 `|| code=000`），`sh -n` 三脚本 OK。
+- **真实自愈演练（非 dry-run）**：09:09:13 停止会话值守 pid 45075 → `09:09:28 SUPERVISOR WATCH MISSING pid=none, start watcher` → `WATCH START 2026-12-22 09:09:28 PST pid=47040`。当前核到 `SUPERVISOR_ALIVE_PID=46850`（后台句柄 `k1zYiW`）、`lock_pid=47040`、`WATCHER_ALIVE`，两者均为当下确认存活的进程句柄。
+- **LaunchAgent（跨登录/重启的更稳路径，UNVERIFIED）**：写入 `~/Library/LaunchAgents/cn.workbuddy.rp-channel-watch.plist`（`plutil -lint OK`；`ProgramArguments` 指向 supervisor，注入 `PATH`/`HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`，`RunAtLoad=true`，`KeepAlive.SuccessfulExit=false`，`ProcessType=Background`）。本环境 `launchctl bootstrap gui/501` 与 `user/501` 均返回 `Bootstrap failed: 5: Input/output error`（最小 plist 同样失败，属环境限制，非 plist 语法问题）；`launchctl print gui/501` 仅见 `cn.workbuddy.rp-channel-watch => enabled` 覆盖项，`launchctl list` 未列出作业，故**不能宣称 launchd 作业已运行**。plist 保留供下次登录由 launchd 自行加载，待登录后用 `launchctl print gui/501/cn.workbuddy.rp-channel-watch` 复核（E4 待验）。回滚：`launchctl bootout gui/501/cn.workbuddy.rp-channel-watch; rm ~/Library/LaunchAgents/cn.workbuddy.rp-channel-watch.plist`。
+- **诚实边界**：以上只强化「恢复时一定有进程接住并跑完全链」，**不产生任何真机证据**；09:0x 通道仍 `503/1676`，`VERDICT: INCOMPLETE` 13 项全缺，L4 全 UNKNOWN，真机实测未完成。
