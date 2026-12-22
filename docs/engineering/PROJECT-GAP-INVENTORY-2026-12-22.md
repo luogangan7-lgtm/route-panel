@@ -458,5 +458,8 @@ cn.workbuddy.rp-diag-min : ProgramArguments=[/usr/bin/true], RunAtLoad=true
 ### 21.4 UI 真实浏览器复核（E2/E4）
 对当前 HEAD 渲染页（65491 B / 65536 B，余量 45 B）在真实浏览器复核：`aside` 背景 `rgb(255,255,255)`、`.hero` 文字 `rgb(255,255,255)`、`body` `rgb(245,247,249)`，CSS token 全部解析；长页面滚动至 `scrollY=1200` 后触发 `focus({preventScroll:true})` 与同页重绘，滚动位移 `jump=0`；正常布局下 fixed toast `[850,814,1058,868]` 与 `#enroll` 提交按钮 `[1046,346,1198,390]` 无重叠、不遮挡。未发现需改码的新 UI 缺陷。
 
-### 21.5 边界
+### 21.5 相邻路由器跳板排除（captcha 硬停止）
+尝试以用户提供凭据只读登录 `192.168.51.1`（另一台 TUF WiFi7）以排查是否与目标同物理网络：`Main_Login.asp` 检出 `captcha_text`，虽 nonce 登录拿到 `asus_token`，但 `/appGet.cgi`（`get_system_info`/`get_clientlist`/`get_wan_info`/`get_lan_info`）全部返回 88 B `Main_Login.asp` 跳转。按 `rp-device-login.py` 契约「A captcha is a hard stop, never bypassed」立即停止，不做验证码绕过、不写该设备配置；该路径不构成目标设备的跳板或真机证据。
+
+### 21.6 边界
 「整个项目完善」已落地测试夹具与值守凭据两项可验证改进；「然后真机实测」**仍未满足**（`VERDICT: INCOMPLETE` 14 项全缺、`NOT_READY`）。唯一解除条件同 §20.4：现场恢复 RT-AX82U V2 供电/联网，带凭据的常驻值守将自动跑 16 步链。
