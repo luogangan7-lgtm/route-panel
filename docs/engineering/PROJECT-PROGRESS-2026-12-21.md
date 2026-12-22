@@ -138,7 +138,7 @@
 | --- | --- | --- | --- |
 | 梳理 + 诊断修复 | 已闭环（代码/文档层） | `BUILD13-FINAL-DEVICE-E2E.md`、`BUILD14-DELIVERY-BOOTSTRAP.md`、`MC2-REVERSE-AND-GAP.md`、`GAP-REGISTER`、CHANGELOG；HEAD gate `EXIT=0` | 新包真机侧复核未做 |
 | 达到真机可用 | 旧包已真机验证 / 新包 UNKNOWN | 旧包 `661f5dbee…`（BUILD13：六页 UI/EMPTY/点击不跳/测速 measured/四链 TAP）、`dc16e615…`（BUILD14：页面按钮自举到运行中） | `6144d3dc…` 未部署，不能外推旧包结论 |
-| 完善整个项目进度 | 已闭环 | 本文、`GAP-REGISTER`、CHANGELOG、`UI-PARITY-IMPLEMENTATION.md` §6、Humaux 画布、八套本地回归 | 每轮文档提交后均复核 gate |
+| 完善整个项目进度 | 已闭环 | 本文、`GAP-REGISTER`、CHANGELOG、`UI-PARITY-IMPLEMENTATION.md` §6/§7、Humaux 画布、九套本地回归 | 每轮文档提交后均复核 gate |
 | 自动完成真机测试 | 链已就绪，待通道触发 | 值守 `SH61Xv`/pid 12074 每 25s 探测；**13 步**恢复链 + 判定驱动 3 次重试 + 13 项字面证据判定；DRY-RUN 集成演练、就绪度审计、任务空间自愈回归 | 需设备在线才会实际执行 |
 | UI 对标 Figma、缺口在 Figma 补齐 | 缺帧已补、映射已建 | `EF` 69:532 / `WAIT` 69:585 / `EMPTY` 69:733（顶层 89→92）、`FIGMA-PARITY-EVIDENCE.json`、逐帧截图、`UI-PARITY-IMPLEMENTATION.md` §6 六页映射表 | 4 项设计未决项属 Figma owner 决策（PV/P 权威冲突等），不擅改画布 |
 | 控制页面点击跳动 | 已修复并真机复核（旧包） | `center.js` 仅 section 切换才 `window.scrollTo(0,0)`、同 section 保持位置；`APP_NO_JUMP`；判定项 `no_jump`（`"afterStatus":200`） | 新包待通道恢复后逐页复核 |
@@ -148,5 +148,7 @@
 **一致性核查**：`scripts/merlin/verify.py` 的 `Paired edition ... <digest> <size>` 从当前 HEAD 代码现场重建包并断言固定页面哈希，故 gate 输出 `6144d3dcba07… / 2673220` 同时证明**当前代码 == 待部署包**。网络侧复查无替代路径：`192.168.50.1/32` 走 `utun8`、100% 丢包、TCP/80 不通，域名解析到 FakeIP `198.18.3.53`。
 
 **本轮修掉的真实缺陷**：`useTaskSpace("routepanel-final-verify")` 报 `not found (may have been closed or deleted)`——长期下线后 ego-browser 任务空间被回收，恢复链每步都依赖它，通道恢复后自动接续链会在首步崩溃且重试无法自愈（DRY-RUN 用 stub 绕过、就绪度审计只查文件的最后盲区）。新增 `rp-ensure-taskspace.js` 作为 `rp-resume-all.sh` 第 0 步（幂等复用/`createTaskSpace` + `p1.goto` 回同源 ASP + `TASKSPACE_READY`），链 12→13 步；`rp-taskspace.test.sh` 用真实 ego-browser 验证自举与跨 round 重开，4 项全 PASS；就绪度与集成演练断言同步更新，**八套回归全绿**。值守 `SH61Xv` 无需重启（它每次 `sh "$RETRY"` / `sh "$CHAIN"` 都会读最新脚本）。
+
+**本轮补上的 UI/点击直证（08:3x）**：用当前 HEAD 源码现场重建本地预览（mock `/_api/` 配对后端），预览 parity SHA `2e1d5273…` 与交付包 `6144d3dc…` 内文件及判定器 `parity_sha` token 逐字节一致，故验证对象就是待部署代码。真实 ego-browser 渲染结果：六页 `RPParity` 函数齐备且标题互异、无内部术语泄漏、CSP 存在；同 section 刷新 `scrollY` 保持 200；**真·当前导航点击**（先切 home、滚到 200、再点 home）保持 200 且 `window.scrollTo` spy 记录零次调用；EMPTY 四页有三步引导与两颗 CTA，与 Figma `EMPTY 69:733` 一致；六页截图 `head-ui-<id>.png` 已留存并抽查版式。新增 `rp-local-ui.test.sh` + `rp-local-ui-assert.py`（15 项断言 + 去页负控），**九套本地回归全绿**。另登记一项 P2 口径不一致：`empty()` 的适用范围说明与 Figma EMPTY 帧都写「也适用于带宽实测」，但 `RPParity.bandwidth()` 不调用 `empty()`，而是显示测量路径/预算/读数四卡 + 「内核未运行或暂无观测读数」；属设计文案决策，改代码会作废交付包 SHA 与全部关联证据，故只登记不改码。以上仍是本地渲染直证，不替代新包真机复核。
 
 **解除路径**（无需再发起对话）：现场恢复设备外网 / 在 ddnsto 后台确认在线 → 值守判据（HTTP 200 + >20000 B + 含 `routepanel`）触发 → `rp-resume-with-retry.sh` 最多 3 次跑 13 步链 → 链末 13 项判定全通过才打印 `VERDICT: DELIVERY_READY`，并保持运行态交付。M8 开机自启仍需单独授权与断电/重启演练。

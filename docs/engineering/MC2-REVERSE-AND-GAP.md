@@ -99,7 +99,7 @@
 
 修复：新增 `rp-ensure-taskspace.js`（幂等——`useTaskSpace` 成功则复用，失败才 `createTaskSpace`，随后 `p1.goto` 回同源 ASP 页并打印 `TASKSPACE_READY`），插到 `rp-resume-all.sh` 稳定缓冲之后、原第 1 步之前作为**第 0 步**；链由 12 步变为 **13 步**。真实通路验证：`createTaskSpace` / `page.goto` 可用，创建后新 round `useTaskSpace` 重开成功且 `p1.evaluate` 为 function（当前 p1 显示 ddnsto 503 错误页，属预期，设备恢复后第 0 步会重新导航）。新增 `rp-taskspace.test.sh` 用**真实** ego-browser 跑自举脚本并验证跨 round 重开，4 项断言全 PASS；`rp-resume-readiness.test.py` 步数断言改 13 且自动推导会纳入新脚本，`rp-resume-chain-integration.test.sh` 加 `TASKSPACE_READY` 断言与 13 步 `EXIT=0`。
 
-至此本地共**八套回归全绿**：`rp-resume-verdict.test.py`、`rp-resume-with-retry.test.sh`、`rp-watch-lock.test.sh`、`rp-final-state-window.test.py`、`rp-real-receipt.test.py`、`rp-resume-chain-integration.test.sh`、`rp-resume-readiness.test.py`、`rp-taskspace.test.sh`。这些只证明恢复链在通道恢复后能正确编排、采集与判定证据，且输入依赖与运行时会话齐备，**不替代真机部署与全链测试**。
+至此本地共**九套回归全绿**：`rp-resume-verdict.test.py`、`rp-resume-with-retry.test.sh`、`rp-watch-lock.test.sh`、`rp-final-state-window.test.py`、`rp-real-receipt.test.py`、`rp-resume-chain-integration.test.sh`、`rp-resume-readiness.test.py`、`rp-taskspace.test.sh`、`rp-local-ui.test.sh`。第九套是当前 HEAD 的真实浏览器渲染验证（预览 parity SHA `2e1d5273…` 与交付包逐字节一致），覆盖六页 `RPParity` 渲染、点击不跳（`scrollTo` 零调用）、EMPTY 三步引导与两 CTA，详见 [UI-PARITY-IMPLEMENTATION.md](../design/UI-PARITY-IMPLEMENTATION.md) §7。这些只证明恢复链在通道恢复后能正确编排、采集与判定证据，且输入依赖、运行时会话与待部署 UI 代码齐备，**不替代真机部署与全链测试**。
 
 ## 7 · M8 补齐方案（待授权，未实现）
 

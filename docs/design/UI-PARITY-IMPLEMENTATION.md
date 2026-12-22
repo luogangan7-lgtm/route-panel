@@ -73,3 +73,15 @@
 4. `EF` 的解释文案、`EMPTY` 的 CTA/步骤为补帧时的设计建议；`EMPTY` 已落到代码，`EF` 解释文案尚未在代码落实。
 
 **本轮 Figma 通路核查（2026-12-22 07:5x PST）**：DSH 本地服务 `127.0.0.1:58067` 与凭据 `~/.dsh/.credentials.yaml` 的 `client-remote-connection/browser-session` secret 仍可用（沿用历史 `dsh_auth.js` 签发 cookie 后 API 返回 404 而非 401），Figma 插件写入需经 DSH web 任务投递；但上述 4 项是「定权威版本/统一设计口径」的决策项，不是缺帧，且 [FIGMA-PARITY-REVIEW.md](FIGMA-PARITY-REVIEW.md) §2.6 明确「建议 Figma owner 明确弃用或标注 PV；本轮不擅自删除该帧」，故本轮**不新增/不改 Figma 画布**，只登记为待授权设计项。用户目标「有缺口需在 Figma 补齐」在缺帧层面已由 69:532/69:585/69:733 完成（见报告 §3、§8）。
+
+## 7 · 当前 HEAD 的真实浏览器渲染直证（2026-12-22 08:3x PST）
+
+此前 UI 证据分两类：仓内 Node 单测（源码级）与旧包 `661f5dbee…` 的真机截图（设备级）。本轮补上**中间层**：用当前 HEAD 的 `center.html`/`center.css`/`center.js`/`center-parity.js` 现场重建本地预览（mock `/_api/` 配对后端，无设备接触），在真实 ego-browser 浏览器里渲染并采集。预览内 `Module_routepanel_parity.js` 的 SHA256 为 `2e1d5273732b378025447f7d7a9bc00722fa26aac0b1bcf72120fe0a6ded7716`，与交付包 `6144d3dc…` 内该文件及判定器 `parity_sha` token **逐字节一致**，所以本轮验证的就是待部署的同一份 parity 代码。
+
+- **六页**：`window.RPParity` 6 个函数加载；`home/pool/subs/rules/bandwidth/navPrivacy` 均渲染出各自标题、卡片、按钮与 `aria-current`，六页标题互异，`hasInternalJargon` 全为 false，CSP meta 存在。`subs` 页 HTTP 来源出现「检查更新」按钮（MC2 补齐项），`home` 有「最近 60 秒 / 家庭订阅用量」卡。
+- **点击不跳**：同 section 状态刷新 `before/mid/after` 均为 `scrollY=200`；**真·当前导航点击**（先切到 `home`，滚到 200，再点 `home`）保持 200 且 `window.scrollTo` 被 spy 记录为**零次调用**——这是「整个控制页面点击总是会跳」的直接反证。跨 section 切换按设计才 `scrollTo(0,0)`（如 `pool` 的 `after=0`），不属缺陷。
+- **EMPTY 空态**：把 fixture 改为 `Revision=1` 且无 `Router` 后，`pool/subs/rules/navPrivacy` 四页均出现「还没有路由器配置」、三步引导（`1 添加来源 / 2 建立节点池 / 3 核对当前出口`）、两颗 CTA（编辑路由配置 / 管理订阅）与适用范围说明，与 Figma `EMPTY 69:733` 一致。
+- **视觉证据**：六页真实浏览器截图 `head-ui-<id>.png`（本地工具目录，非仓内产物）；抽查 `head-ui-home.png` / `head-ui-subs.png` 与 Figma 主帧版式（带图标侧栏、深蓝主卡、卡栅格）一致。
+- **可重复回归**：`rp-local-ui.test.sh`（重建预览 → 跑 `rp-local-ui-verify.js` / `rp-local-ui-edge.js` → `rp-local-ui-assert.py` 15 项断言 + 去掉一页的负控），`LOCAL_UI_TEST_FAILS=0`；本地回归由八套增至**九套**。
+
+**新登记 P2 措辞不一致（本轮不代码）**：`empty()` 的适用范围说明与 Figma `EMPTY 69:733` 都写「同一空态也适用于 分流规则、带宽实测、隐私检查 页」，但 `RPParity.bandwidth(c)` 从不调用 `empty()`；无 `Router` 且无 `Observe` 时它显示测量路径/预算/当前读数四张卡，并在「当前读数」里给出「内核未运行或暂无观测读数」（已真实浏览器复核），与 `local-empty-no-router.png` 口径一致。即**带宽实测有专属空态呈现，共用空态说明中的「带宽实测」不准确**。这是设计文案/口径问题，不是功能缺陷；且改 `center-parity.js` 会改变 parity SHA、作废交付包 `6144d3dc…` 的 gate/就绪度/判定 token 全部证据，故按「只改范围内、越界记画布不修」登记为 Figma owner + 文案决策项，与 §6 第 3–6 项并列，待授权后统一处理。
