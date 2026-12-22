@@ -233,3 +233,32 @@ DEVICE_BASE https://luolimo.gd.ddnsto.com AUTH no-token-in-jar
 - **十六套**本地回归 `SUITES_PASS=16 SUITE_FAILS=0`；就绪度 `INPUTS_READY all_16_step_dependencies_verified`；权威 Docker gate（golang:1.26.11 + linux-arm64 Node v22.23.4）`COMMITTED_VERIFY_EXIT=0`、Node **135/135**、`Paired edition … OK 6144d3dc… 2673220` 不变，日志 `/private/tmp/rp-gate-httponly.log`。
 - 本轮**不产生**目标设备真机全链证据：10:10 复核 `DEVICE_PRESENCE ... Online=False LastSeen=2026-12-21T17:54:31.1Z verdict=DEVICE_OFFLINE`、ddnsto `503/1676`、值守三路径 `503/502/404` 全 `match=no`、`VERDICT: INCOMPLETE` 13 项全缺。
 - 唯一解除条件不变：现场恢复 RT-AX82U-8FD0 供电/联网 → 值守识别真实 ASP → 16 步链（此时 0a 写入的新 token 才能被第 0 步正确读出并注入）→ 13 项字面证据全通过 → `VERDICT: DELIVERY_READY` 与全链回读。
+
+## 14 · 10:13–10:2x PST 备用网络路径排除与 13 项证据产出方审计（权威）
+
+本轮先复核（10:13）：`DEVICE_PRESENCE Online=False LastSeen=2026-12-21T17:54:31.1Z`、ddnsto `503/1676`、值守 try=21 三路径 `503/502/404` 全 `match=no`、监督器 75163 / watcher 91166 存活、`VERDICT: INCOMPLETE` 13 项全缺。随后做了两项不依赖设备侧、但直接决定「恢复后能否拿到 `DELIVERY_READY`」的授权工作。
+
+### 14.1 排除「宿主机侧自行恢复设备」的全部备用路径
+`Tailscale status --json` 全 peer 枚举（含子网路由）：
+```
+rt-ax82u-8fd0   linux   online=False  lastSeen=2026-12-21T17:54:31.1Z  relay=sfo  subs=['192.168.50.1/32']
+macbook-pro     macOS   online=True   relay=tok  subs=[]  CurAddr=192.168.51.185:41641（本机同一 LAN）
+cs-20240627ncqa windows online=False  offline 20d  subs=[]
+chinami-nid6pbk windows online=True   relay=sfo  subs=[]  CurAddr/Addrs 为空、LastHandshake 零值、Rx/Tx=0
+```
+结论：**只有离线的目标设备自身发布 `192.168.50.1/32` 子网路由**；两个在线节点都不发布任何子网路由，`macbook-pro` 就在本机 `192.168.51.0/24`，`chinami-nid6pbk` 无实际端点/握手流量。没有可借道的在线节点，也没有第二条到目标 LAN 的路由；借道需对他人主机做远程执行，属越界且无授权。结合 §12 的 ddnsto「设备已下线」、该 /32 100% 丢包与 LAN 全段扫描，**宿主机侧不存在恢复设备的路径，现场开机/接网是唯一解除条件**（此前只是「判断」，本轮给出控制面路由级排除证据）。
+
+### 14.2 审计 13 项字面证据的**真实产出方**（堵住 DRY-RUN 的观测盲区）
+集成演练用 `rp-stub-ego-browser.sh` 直接吐出 13 项字面串喂给判定器，只能证明链编排/重试/判定，不能证明真实 16 步链在恢复后**产得出**这些串。逐一追溯到一手产出方：
+- `install_pkg` ← `scripts/merlin/center.py` 的 `RoutePanel 0.4.0 已安装`（设备侧安装器）；`overcommit1` ← `diag_delivery_overcommit1.sh` 的 `RP-OVERCOMMIT1-BEGIN` + `echo -n 'AFTER '`。
+- `bootstrap_running`/`parity_loaded` ← `rp-final-state.js` 的 `FINAL_STATE` + `live:`/`parity:`；`parity_sha` ← `diag_final_check.sh` 的 `sha256sum … Module_routepanel_parity.js`。
+- `ui_six_pages`/`no_jump` ← `rp-final-e2e.js` 的 `navPrivacy` / `afterStatus`；`measure` ← 同文件 `Code: v.Code`（解密回执经 `JSON.stringify` 输出 `"Code":"measured"`）+ 交付 `center.js` 的 `带宽测速完成` UI 文案。
+- 四链：`LAN_HTTP_OK` 在 ARM32 `rpprobe_tap` 二进制内；`DNS53_OK`/`BYPASS_DONE` 在 ARM32 `rpu` 内；**`UDP123_OK` 不在二进制字符串里**，而是 `rpprobe-src14/main.go` 的 `fmt.Printf("UDP%d_OK …", targetPort, …)` 在 `diag_final_tap.sh` 以 `ntp 162.159.200.123 123` 调用时动态生成（`targetPort=123`），故运行时会打印 `UDP123_OK`——静态 grep 会误判为缺件，已按源码+调用参数确认。
+- `subs_refresh` ← `rp-mc2gap-subs-check.js` 的 `subs-refresh-` 按钮 id 前缀（`buttons` 数组经 `JSON.stringify` 输出）。
+- 全部 8 个载体（`rp-redeploy-mc2gap.js`、`rp-final-e2e.js`、`rp-final-state.js`、`rp-mc2gap-subs-check.js`、`rp_diag.js`、三个 diag 脚本）都在 `rp-resume-all.sh` 的 `run` 步中被调用。
+
+**固化为回归**：新增 `rp-evidence-emitters.test.sh`，13 项证据逐项绑定真实产出文件（二进制用 `strings`）、8 个链载体、判定器 13 项契约与两项控制（检查函数非空转、stub 不计入产出方），**29 项断言全 PASS**。若日后改链/改判定器造成「判定要的字面没人产出」，该测试立即失败，避免等到设备恢复才发现恒 INCOMPLETE。
+
+### 14.3 证据与边界
+- **十七套**本地回归 `SUITES_PASS=17 SUITE_FAILS=0`；集成 `INTEGRATION_FAILS=0`；就绪度 `INPUTS_READY all_16_step_dependencies_verified`；权威 Docker gate（golang:1.26.11 + linux-arm64 Node v22.23.4）`COMMITTED_VERIFY_EXIT=0`、Node **135/135**、`Paired edition … OK 6144d3dc… 2673220` 不变。
+- 本轮**不产生**目标设备真机全链证据，`VERDICT: INCOMPLETE` 13 项全缺；上述均为「恢复后链能跑通」的确定性加固。**唯一解除条件**：现场恢复 RT-AX82U-8FD0 供电/联网 → 值守识别真实 ASP → 16 步链 → 13 项字面证据全通过 → `VERDICT: DELIVERY_READY` 与全链回读。

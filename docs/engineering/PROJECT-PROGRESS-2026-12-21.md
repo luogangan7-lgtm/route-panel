@@ -166,3 +166,6 @@
 
 ## 2026-12-22 10:1x · 状态更新
 **10:1x 状态更新**：设备仍在控制面 `Online=False`、ddnsto 503/1676、`VERDICT: INCOMPLETE` 13 项全缺，真机实测仍被设备断电阻断。本轮审计 16 步链跨步契约，定位并修 **P0**：链第 0 步 `rp-ensure-taskspace.js` 用 `!l.startsWith('#')` 过滤掉了 curl 必需的 `#HttpOnly_` cookie 行（真实运行回执 `AUTH no-token-in-jar`），导致第 0a 步会话自举写回的新 token 在设备恢复后仍读不到、全链必然失败。改为解析 Netscape 7 列 + 域校验（`jar-domain-mismatch` 拒注外来 token）。红测 6 FAIL → 绿测 8 项 PASS（真实 ego-browser + 本地 ASP 桩实收 `asus_token`），生产态回执变为 `AUTH jar-domain-mismatch`。**十六套**回归 `SUITES_PASS=16 SUITE_FAILS=0`、集成 `INTEGRATION_FAILS=0`、就绪度 `all_16_step_dependencies_verified`、权威 gate `EXIT=0`/Node 135/135/配对包不变。详见 `PROJECT-GAP-INVENTORY-2026-12-22.md` §13（权威）。仍需现场恢复设备才能取得 `VERDICT: DELIVERY_READY`。
+
+## 2026-12-22 10:2x · 状态更新
+**10:2x 状态更新**：设备仍 `DEVICE_OFFLINE`、ddnsto 503/1676、`VERDICT: INCOMPLETE` 13 项全缺。本轮枚举全部 Tailscale peer 与子网路由，确认**只有离线的目标设备发布 `192.168.50.1/32`**，两个在线节点均无子网路由（一个在本机 LAN、一个无实际端点/握手），宿主机侧无备用路径可自行恢复设备，现场开机是唯一解除条件。另审计 13 项判定字面证据的**真实产出方**（安装器 center.py、diag 脚本、ARM32 探针二进制/源码、链 JS），特别确认 `UDP123_OK` 由 `UDP%d_OK` + 端口 123 动态生成；新增 `rp-evidence-emitters.test.sh` 29 项断言全 PASS，堵住 DRY-RUN stub 造成的观测盲区。**十七套**回归 `SUITE_FAILS=0`、集成 `INTEGRATION_FAILS=0`、就绪度 `all_16`、权威 gate `EXIT=0`/Node 135/135/配对包不变。详见 `PROJECT-GAP-INVENTORY-2026-12-22.md` §14（权威）。真机实测仍被设备断电阻断，不宣称完成。

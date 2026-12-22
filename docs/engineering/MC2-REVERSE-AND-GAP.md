@@ -123,3 +123,6 @@
 
 ## 2026-12-22 10:1x · 状态更新
 **10:1x 状态更新**：真机实测仍被目标设备断电阻断（Tailscale `Online=False`、ddnsto 503/1676、`VERDICT: INCOMPLETE` 13 项全缺）。本轮修恢复链 P0：第 0 步过滤 `#` 开头行导致读不到第 0a 步写回的 `#HttpOnly_` cookie（真实回执 `AUTH no-token-in-jar`），改为 Netscape 7 列解析 + 域校验；红测 6 FAIL → 绿测 8 项 PASS（真实 ego-browser 实测请求带 token）。十六套回归 `SUITE_FAILS=0`、集成 `INTEGRATION_FAILS=0`、就绪度 `all_16_step_dependencies_verified`、权威 gate `EXIT=0`/Node 135/135/`6144d3dc…` 2673220 不变。详见 `PROJECT-GAP-INVENTORY-2026-12-22.md` §13（权威）。
+
+## 2026-12-22 10:2x · 状态更新
+**10:2x 状态更新**：真机实测仍被目标设备断电阻断（`DEVICE_OFFLINE`、ddnsto 503/1676、`VERDICT: INCOMPLETE` 13 项全缺）。本轮给出路由级排除证据：Tailscale 全 peer 中仅离线的 `rt-ax82u-8fd0` 发布 `192.168.50.1/32`，在线节点无子网路由，宿主机侧无备用路径。并审计 13 项字面证据的真实产出方（含 `UDP123_OK` 动态格式），新增 `rp-evidence-emitters.test.sh` 29 项 PASS；十七套回归、集成、就绪度、权威 gate（`EXIT=0`/Node 135/135/`6144d3dc…` 2673220 不变）全绿。详见 `PROJECT-GAP-INVENTORY-2026-12-22.md` §14（权威）。
