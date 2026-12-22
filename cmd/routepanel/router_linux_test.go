@@ -1057,6 +1057,31 @@ func TestRouterStartMemoryGuide(t *testing.T) {
 	}
 }
 
+func TestRouterStartStrictMemorySkipsCoreLaunch(t *testing.T) {
+	eng := &memEngine{}
+	net := &memNet{}
+	p := testPanel(t, eng, net)
+	doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, false)
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	if code := p.execute(panelCommand{Action: "router_stop", Revision: 1}); code != "stopped" {
+		t.Fatal(code)
+	}
+	old := overcommitMemory
+	overcommitMemory = func() string { return "2" }
+	defer func() { overcommitMemory = old }()
+	called := false
+	p.launchFn = func(bool, string) bool { called = true; return false }
+	if code := p.execute(panelCommand{Action: "router_start", Revision: 1}); code != "engine_memory" {
+		t.Fatalf("strict overcommit start = %s", code)
+	}
+	if called {
+		t.Fatal("strict overcommit start entered core launch; on device the launch blocks until the RPC budget expires and the page only sees unknown")
+	}
+}
+
 func TestRouterMemoryFixAction(t *testing.T) {
 	eng := &memEngine{}
 	net := &memNet{}

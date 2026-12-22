@@ -462,6 +462,13 @@ func (p *panel) execute(c panelCommand) (code string) {
 			if _, err := p.files.Router(prev.LastChange); err != nil {
 				return "conflict"
 			}
+			// Strict accounting is a precondition, not a core failure. Checking it
+			// before holdCore keeps the reply inside the panel RPC budget: on the
+			// RT-AX82U V2 the launch itself blocks under overcommit=2, so waiting
+			// for it to fail turns the actionable engine_memory guide into unknown.
+			if overcommitMemory() == "2" {
+				return "engine_memory"
+			}
 		}
 		if !p.holdCore(false) {
 			return p.failAttach(prev, prev.LastChange, engineFailureCode())

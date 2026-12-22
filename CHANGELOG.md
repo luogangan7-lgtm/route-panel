@@ -8,6 +8,7 @@
 
 ### 修复
 
+- **严格内存承诺下冷启动自举死锁（交付态）**：固件默认 `vm.overcommit_memory=2` 时，`router_start` 先 `holdCore` 再报告 `engine_memory`，而 launch 本身会阻塞到 `panelRequestBudget=15s` 耗尽，页面只收到 `unknown`，一键修复按钮永不出现；`panel_linux.go` 改为在 `holdCore` 前快速检查并返回 `engine_memory`。红测 `TestRouterStartStrictMemorySkipsCoreLaunch` 先复现「进入内核启动」再转绿；真机见 [BUILD14-DELIVERY-BOOTSTRAP.md](docs/engineering/BUILD14-DELIVERY-BOOTSTRAP.md)。
 - **带宽实测读数丢失（真机 `unknown` → `timeout` → `measured`）**：`panel_linux.go` 拆出 `viewFrom` 让只读观测复用动作前已验证的 status，避免测速窗口期间二次 `inspect()` 失败把成功读数变成 `unknown`；`center_linux.go` 增加 `panelRequestBudget=15s`（`sendPanel` context 与 `listenPanel` deadline，原 4s 会截断 `observe_measure` 回执）；`observe_linux.go` measure 动作超时 3s→6s；`internal/telemetry/adapters/mihomo/center.go` `readCtx` 400ms→1s、`windowCtx` 2s→4s（真机 `/traffic` 两帧约 1s 间隔）。新增 `TestPanelObserveMeasureKeepsReadingWhenStatusRereadFails`、`TestPanelRequestBudgetCoversObserveWindow` 回归测试。
 - **带宽实测页面不显示 0 读数**：`center-parity.js` 数值守卫兼容十进制字符串（后端回执 `DownloadBPS:"0"`），页面从「本次读数未知」改为「本次读数 0 B/s」；先写红测复现再修，`center.test.cjs` 新增对应用例。
 - **HEX-COVERAGE 被 Python 字节码污染**：`architecture/boundaries_test.go` 跳过 `__pycache__` 目录，`.gitignore` 增加 `__pycache__/` 与 `*.pyc`。
@@ -37,6 +38,7 @@
 
 ### 真机验证
 
+- **交付态自举包 `dc16e615…`（2026-12-22，部分）**：把上一轮「停止 + 现场还原」的验收态恢复为可用运行态；离线安装成功（md5 与 gate 一致），从固件默认 nvram 冲突前置按页面按钮「启动 → 一键关闭冲突功能 → 运行中」，得到 `路由器模式运行中 / lan=已记录套用 / exitName=sub:0`，回执无 `unknown`；gate `EXIT=0`、Node 134/134。后续为验证内存前置修复把 overcommit 改回 2 时 ddnsto 远程通道断开（宿主机直连同 503），新包的六页/测速/四链复核未执行，见 [BUILD14-DELIVERY-BOOTSTRAP.md](docs/engineering/BUILD14-DELIVERY-BOOTSTRAP.md) §5-6，不宣称该包全链验收通过。
 - **最终包 `661f5dbee…` 完整 E2E（2026-12-22，通过）**：离线安装 → 启动 → 六页 UI 对标 Figma（含 `EMPTY` 空态）→ 点击不跳 → 带宽实测 `measured` → 路由模式四链 TAP 接管（节点出口 `d64ec95317e2aad0`、DNS53/UDP123/bypass、计数器从 0 增长）→ 停止 → 现场还原。设备 parity JS SHA 与仓内一致，代理取回 100,000 B；权威 gate `EXIT=0`、Node 134/134。见 [BUILD13-FINAL-DEVICE-E2E.md](docs/engineering/BUILD13-FINAL-DEVICE-E2E.md) 与 [UI-PARITY-IMPLEMENTATION.md](docs/design/UI-PARITY-IMPLEMENTATION.md) §4。
 - **build12 UI 烟测（通过）**：e4ee5e5 build12 2668288；中文 DNS 标签、来源池成员文本、engine_memory 新文案、运行中/带宽实测页均正常；重试后待核对问题解除（瞬态）。
 - **build11 第二时段吞吐采样**：08:14–08:16，代理 16,201 B/s（90s 超时，1.46/3MB）vs 直连 846,855 B/s（3.54s）；对比 04:14 的 25,891 / 370,459 B/s。C9 部分（多节点未测）。

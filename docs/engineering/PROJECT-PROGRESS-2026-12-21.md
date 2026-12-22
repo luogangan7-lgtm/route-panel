@@ -80,3 +80,13 @@
 - **外部脚本**：设备 `/koolshare/webs/Module_routepanel_parity.js` SHA-256 `1a2244eb…b6806cc` 与仓内一致，`window.RPParity` 加载成功；Figma `EMPTY` 空态（三步引导 + CTA）在真机呈现并有截图。
 - **本轮修复并回归**：`viewFrom` 复用已验证状态、`panelRequestBudget=15s`、`observeAct` measure 6s、mihomo `readCtx=1s`/`windowCtx=4s`、`center-parity.js` 十进制字符串读数守卫、`__pycache__` 不污染 HEX-COVERAGE。
 - **仍为 UNKNOWN**：真实 OS 终端浏览器、>2 终端并发、开机自启/断电恢复、IPv6、DoH/DoT/WebRTC、长稳与多时段吞吐、后端用量/到期/规则顺序/测速档位字段。
+
+## 交付态推进（2026-12-22 · 最终交付整个系统可用）
+
+完整回执：[BUILD14-DELIVERY-BOOTSTRAP.md](BUILD14-DELIVERY-BOOTSTRAP.md)。
+
+- **起点问题**：上一轮收口把设备停在「内核已停止 / 未接管」并还原成固件默认前置（`overcommit=2`、nvram 原值），是验收态不是交付态。
+- **根因**：严格内存承诺下 `router_start` 先启动内核才报告 `engine_memory`，launch 阻塞到 15s RPC 预算耗尽，页面只收到 `unknown`，修复按钮不可达；连隐藏 `prep` 触发的 `router_memory_fix` 也被截断。
+- **修复**：`panel_linux.go` 在 `holdCore` 前快速返回 `engine_memory`；红测 `TestRouterStartStrictMemorySkipsCoreLaunch` 先红后绿；包 `dc16e615…` / 2,672,954 B，gate `EXIT=0`、Node 134/134。
+- **真机自举（成功）**：`overcommit=1` 运行前置 → 安装 `dc16e615…` → 还原固件默认 → 按用户可点按钮「启动 → 关闭冲突功能并重试」→ `内核运行中 / 路由器模式运行中 / lan=已记录套用 / exitName=sub:0`，回执无 `unknown`。
+- **中断边界**：为验证内存前置修复把 overcommit 改回 2 后，ddnsto 远程通道断开（页面 `/Module_routepanel.asp` 挂起、`/_upload` `/_api/` 503，宿主机 `curl` 同 503，多次等待未恢复）。新包的六页 UI/点击/测速/四链复核与修复特有场景设备验收**未完成**；按产物变旧证据作废，不外推 `661f5dbee…` 的 BUILD13 全链结论。恢复步骤见 BUILD14 §6。
