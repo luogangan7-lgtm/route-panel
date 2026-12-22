@@ -356,3 +356,29 @@ r"\"clicked\"\s*:\s*true[\s\S]{0,8000}(refreshed|来源已检查更新)"
 - 「缺口梳理」已由 `6751de4` 起的 §7–§16 直接证据满足；「然后真机实测」**未满足**：本轮只有离线/不可达的实测直证，没有 `VERDICT: DELIVERY_READY` 与全链回读，不宣称完成、不把值守/文档/本地 gate 当完成。
 - 现场恢复 RT-AX82U-8FD0 供电/联网属需人工的现场动作（无宿主机侧等价手段），画布维持 `WAITING_APPROVAL`。
 - 唯一解除条件不变：现场恢复供电/联网 → 值守识别真实 ASP（`200 + >20000 B + routepanel`）→ 写 `rp-device-base.txt` → `rp-resume-with-retry.sh`（最多 3 次）跑 16 步链 → 13 项字面证据全通过 → `VERDICT: DELIVERY_READY` 与全链回读。值守已常驻且凭据齐备，无需本会话在线即可自动完成。
+
+## 18 · 18:48–18:55 UTC 恢复链覆盖缺口：Tailscale tsIp 动态候选（状态记录，不构成完成）
+
+### 18.1 直证：恢复通道只有 3 个固定 URL，存在漏检
+`rp-channel-watch.sh` 原 `EXTRA` 只含 `http://192.168.50.1/Module_routepanel.asp` 与 `http://192.168.51.1/Module_routepanel.asp`，主探测固定 ddnsto。而 `rp-device-presence.py` 每轮已能读到目标节点的 `tsIp`（`100.111.223.62`），却只用于日志，不参与探测。若现场恢复供电/联网后 Tailscale 先上线、ddnsto 仍报 503 或 LAN 网段发生变化，值守会一直 `match=no`，16 步链永不启动 —— 即「设备已恢复但自动真机实测不触发」的覆盖缺口。`rp-device-login.py` 的 `write_jar(host, token)` 按 base 主机写同域 `#HttpOnly_` token，因此 tsIp base 与第 0a/0/0b 步契约自洽，可直接接入。
+
+### 18.2 修复：动态候选 + 可注入的探测超时
+- 新增 `PRESENCE_LATEST`（`RP_PRESENCE_LATEST` 可注入）与 `presence_snapshot()`：每轮只读刷新最新 presence 回执到临时文件；探针失败写标记回执，**不会**产生 tsIp 候选、不会崩值守。
+- 循环构造 `CANDS="$EXTRA"`，仅当回执同时含 `"online": true` 与合法 `tsIp` 时追加 `http://<tsIp>/Module_routepanel.asp`，去重后供 `probe "$u" no` 探测；所有 extra 候选仍受 `classify()` 的 `200 + >20000 B + routepanel` 与 `allow=no` 约束，`Main_Login` 跳转页不能伪造恢复。新增 `dynamic candidate online=true tsIp=…` 日志行便于审计。
+- 新增 `RP_PROBE_TIMEOUT`（默认 12）并把两处 `curl -m 12` 改为 `-m "$TIMEOUT"`，使多候选轮次可快速收敛。
+
+### 18.3 红测 → 绿测，以及两处测试口径/工具修正
+- 新 `rp-dynamic-candidate.test.sh` 用注入的锁/日志/base/flag/cookie 路径、不可达本地探测 URL 与 stub 的 Tailscale CLI 跑**生产值守脚本本体**（隔离实例，不碰生产 watcher 与 `rp-device-base.txt`）。
+- 红测（未修）：`DYNAMIC_CANDIDATE_TEST_FAILS=6`，精确命中 A1–A5 静态契约与 B1 运行时。
+- 首次绿测 14 PASS 后发现**测试预言假阳性**（与 §15/§16 同族）：B1 原断言 `grep -q "url=$TSURL"` 被 `dynamic candidate` 宣布行满足，并未证明候选被真实探测。收紧为 `extra http=.* url=$TSURL`（`extra` 行写在 `probe` 之后），并新增 B4 单独验宣布行；在线夹具日志直证 `extra http=502 match=no url=http://100.111.223.62/Module_routepanel.asp`，离线夹具不出现该 URL。
+- 新增 A6/A7 验超时注入；A7 首轮 FAIL 是 `has()` 把 `-m` 当 grep 选项所致，修为 `grep -q -- "$2"`（测试工具修正，非放宽判定）。最终 **17 项全 PASS / `DYNAMIC_CANDIDATE_TEST_FAILS=0`**。
+
+### 18.4 生效与复核
+- 经 supervisor 自愈通道重启生产 watcher：旧 `91166` TERM → `SUPERVISOR WATCH EXIT=0` → `SUPERVISOR WATCH MISSING` → `WATCH START … pid=48307`，`CREDENTIALS_ENV_READY` 保持；离线回执下**无** `dynamic candidate` 行，`NO_BASE_FILE_GOOD`；supervisor `75163` 仍 ALIVE。新脚本已在活句柄上生效。
+- 二十套本地回归 `SUITES_PASS=20 SUITE_FAILS=0`（日志 `/private/tmp/rp-suites-1852.log`），含 `rp-resume-chain-integration.test.sh` 正/负例与就绪度 `all_16`；权威 gate 见 §18.5。
+- launchd 常驻仍 `UNVERIFIED`：`launchctl managername=Aqua`，`bootstrap gui/501` 与 `bootstrap user/501` 均 `Bootstrap failed: 5: Input/output error`，`print` 均查无服务；`xattr -d com.apple.provenance` 后重试仍失败，`launchctl submit` 也未创建服务。不越过权限去 root 提权，沿用唯一受监督后台句柄（其单实例锁 + 孤锁自愈已由回归验证）。
+
+### 18.5 证据与边界
+- 权威 Docker gate（`golang:1.26.11` + linux-arm64 Node v22.23.4）`COMMITTED_VERIFY_EXIT=0`、Node **135/135**、`Paired edition … OK 6144d3dcba07280a6bcd33c28002df7044cb9fb612648856f1cc317f1e51cf1e 2673220` 不变（本轮只改 `/private/tmp/rp-device-tools/` 值守工具与文档，仓内代码与待部署包未变）。
+- 本轮新鲜设备复核：`DEVICE_PRESENCE ... "online": false, "lastSeen": "2026-12-21T17:54:31.1Z", "verdict": "DEVICE_OFFLINE"`；ddnsto `/Module_routepanel.asp` 超时 / `/index.asp` `503/1676`；`VERDICT: INCOMPLETE` 13 项全缺；值守 `try=73/74` 三路径 `503/502/404` 全 `match=no`。
+- 本轮**不产生**目标设备真机全链证据，「然后真机实测」仍未满足；改进的是「设备恢复后自动触发真机实测」的可靠性，不是完成真机实测本身。唯一解除条件与 §17.5 一致，画布维持 `WAITING_APPROVAL`。
