@@ -53,8 +53,12 @@
 
 ## 6 · 通道恢复后的复核清单
 
-1. `diag_delivery_overcommit1.sh` 把 `vm.overcommit_memory` 设回 1（固件默认 2 下软件中心 fork 不稳）。
-2. 卸载并安装 `6144d3dc…` 新包，回读设备 `/koolshare/webs/Module_routepanel_parity.js` SHA 应为 `2e1d5273…`。
-3. 重载插件页、核对状态，必要时按页面按钮自举到运行中；核对六页 UI、点击不跳、带宽测速、路由模式四链 TAP。
-4. 在订阅管理页对 HTTP 来源点「检查更新」，抓 `crypto.subtle.decrypt` 明文回执确认 `refreshed`，并回读「最近同步」是否更新。
+**前置（WAITING_APPROVAL）**：ddnsto 网关 503 正文明确列出「您的设备连接未知原因已下线，请在管理后台确认您的设备是否还在线」，且宿主机 `curl -k` 对 `/`、`/index.asp`、`/Module_routepanel.asp`、`/_temp/soft_log.txt` 全为 503，浏览器上下文 `fetch` 挂起。等待远超其建议的 10–50 秒仍未恢复，说明是设备侧或 ddnsto 客户端下线，**远程无法自行恢复**，需用户在 ddnsto 管理后台确认设备在线（亮色并有连接速度），必要时重启设备/ddnsto 客户端。这是本轮「最终交付整个系统可用」的唯一硬阻塞。
+
+通道恢复后按序执行（脚本在 `/private/tmp/`，不入库；均通过 `ego-browser nodejs < 脚本` 或 `rp_diag.js` 离线诊断包运行）：
+
+1. `cd /private/tmp/rp-device-tools && python3 build_diag.py rpdiagresume diag_delivery_overcommit1.sh <pkg>.tar.gz && printf '%s' '<绝对路径>' > diag-target.txt && ego-browser nodejs < rp_diag.js`：把 `vm.overcommit_memory` 设回 1（固件默认 2 下软件中心 fork 不稳）。
+2. `cd /private/tmp && ego-browser nodejs < rp-redeploy-mc2gap.js`：卸载并安装 `6144d3dc…` 新包，日志应出现 `RoutePanel 0.4.0 已安装`；回读设备 `/koolshare/webs/Module_routepanel_parity.js` SHA 应为 `2e1d5273732b378025447f7d7a9bc00722fa26aac0b1bcf72120fe0a6ded7716`。
+3. `rp-delivery-resume.js`（在 `rp-device-tools/`）重载插件页、核对状态并按需自举到运行中；随后 `rp-ui-check.js` / `rp-click-check.js` / `rp-final-e2e.js` 复核六页 UI、点击不跳、带宽测速，`diag_final_tap.sh` 复核路由模式四链 TAP。
+4. `cd /private/tmp && ego-browser nodejs < rp-mc2gap-subs-check.js`：订阅管理页应显示真实「最近同步」与按来源「检查更新」按钮；点击后抓 `crypto.subtle.decrypt` 明文回执确认 `refreshed`，并回读「最近同步」是否变化、总览用量卡是否同步。
 5. 保持运行态交付；停止/还原只作为验收动作。
