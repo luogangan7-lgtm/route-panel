@@ -17,6 +17,8 @@
 3. 连隐藏 `prep` 按钮触发的 `router_memory_fix` 也返回 `unknown`（该动作修完 overcommit 会立刻继续 `router_start`，同样被截断），回读 `/proc/sys/vm/overcommit_memory` 仍为 `2`：自举死锁成立。
 4. 同一状态下 `/_api/` 的 `ks_tar_install.sh` 安装最终包被软件中心判为「插件安装包名：routepanel.tar.gz错误！」，是严格承诺下外部命令 fork 不稳的表现；把 overcommit 调回 1 后同名安装立即成功。
 
+既有权威证据 [ARMv7-GO-FIPS-OVERCOMMIT.md](ARMv7-GO-FIPS-OVERCOMMIT.md) 已记载同一设备 `CommitLimit 254704 kB`、`Committed_AS 236–239 MB`、严格承诺下 Go 32-bit runtime 的 commit charge 会让「真实浏览器的一次 status 调用（rpc manager + 冷启动 panel）」OOM，第三层用 `center_env` overlay 去掉 512 MiB arena 预占后整机重启默认 sysctl 下页面才能直接读状态。本轮现象与该文档的「严格承诺下 RPC 链路余量只剩几 MB」一致；`dc16e615…` 的修复不是取代 overlay，而是避免 launch 阻塞把已有的 `engine_memory` 引导变成 `unknown`。
+
 **代码层放大点**：`engine_memory` 是启动前置条件，不该等内核启动失败后才报告。
 
 ## 3 · 修复（红测先行）
@@ -54,10 +56,20 @@
 
 ## 6 · 恢复后待执行清单（下次接续）
 
-远程通道恢复后，按序执行（脚本在 `/private/tmp/`，不入库）：
+远程通道恢复后，按序执行（脚本在 `/private/tmp/`，不入库；已备好 `rp-device-tools/rp-delivery-resume.js` 作为通道探测 + 页面自举的一键入口）：
 
-1. 诊断包 `diag_delivery_overcommit1.sh` 把 overcommit 设回 1（若设备重启过，固件默认又是 2）。
+1. 诊断包 `diag_delivery_overcommit1.sh` 把 overcommit 设回 1（若设备重启过，固件默认又是 2），再跑 `rp-delivery-resume.js` 确认页面可用。
 2. 重载插件页 → 「重新核对状态」→ 必要时走 `conflictfix` / `prep` 一键修复 → 运行中。
 3. `rp-final-e2e.js`（六页 / 点击 / 测速）、`rp-ui-check.js`、`rp-click-check.js`、`diag_final_tap.sh` 四链与计数器、`curl --proxy 127.0.0.1:28741` 代理取回。
 4. 在 center 存活时把 overcommit 改回 2，停服务 → 启服务，确认快速返回 `engine_memory` 且 `prep` 出现，再点 `prep` 恢复运行中（§3 修复的设备侧验收）。
 5. 保持运行态交付；停止/还原只作为验收动作，不再是最终状态。
+
+## 7 · 交付使用入口（面向使用者）
+
+- **访问**：在已登录的路由器管理页从软件中心进入 **RoutePanel**（`/Module_routepanel.asp`），使用受信任的 HTTPS 管理地址与已配对的常用浏览器；配对数据保存在该浏览器的网站数据中，重装保留原配对，其他浏览器需十分钟内首次配对（详见 [CENTER.md](CENTER.md)「从安装到使用」）。
+- **启动**：点「启动服务」。若设备处于固件默认前置，页面会给出明确提示与**一键修复按钮**：`自动调整内存并重试`（`vm.overcommit_memory` 设为 1，重启后恢复固件值）与 `关闭冲突功能并重试`（关闭 AiProtection / QoS / 流量分析 / 硬件加速）。本轮 `dc16e615…` 已把严格内存承诺改成启动前的快速前置检查，避免提示被 RPC 预算截断成 `unknown`。
+- **六页导航**：网络总览 / 订阅池 / 订阅管理 / 分流规则 / 带宽实测 / 隐私检查；切换页面滚顶，同页刷新保持滚动位置，点当前页不跳。无路由器配置时显示 Figma `EMPTY` 帧设计的三步引导与两颗 CTA。
+- **核对与测速**：「重新核对状态」只读；「带宽测速」为控制器固定窗口的只读读数，页面不提供档位切换，未知如实显示「未知 / 未采集」。
+- **停止**：「停止服务」保留订阅与配置，不改成直连；现场还原（nvram / overcommit / 规则）只是验收动作，不是日常使用步骤。
+- **已知边界**：不自动开机启动（重启后需在页面点启动）；真实 OS 终端、>2 终端并发、IPv6、DoH/DoT/WebRTC、长稳多时段吞吐、后端用量/到期/规则顺序/测速档位字段仍 UNKNOWN（见 [BUILD13](BUILD13-FINAL-DEVICE-E2E.md) §6 与 [DEVICE-A05-READINESS.md](DEVICE-A05-READINESS.md)）。
+- **证据索引**：权威 gate 输出 `/private/tmp/rp-gate-committed-b2e4f74.log`（临时，不入库）；设备自举回执 `/private/tmp/rp-delivery-bootstrap2.json`；安装包 `/private/tmp/rp-device-delivery/routepanel.tar.gz`（`dc16e615…`）；代码提交 `b2e4f74`。
