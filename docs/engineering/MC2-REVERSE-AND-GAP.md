@@ -91,7 +91,11 @@
 
 结果：`INTEGRATION_FAILS=0`，**21 项断言全 PASS**。正控 14 项含 `CHANNEL RECOVERED`、`RESUME ATTEMPT=1/3`、`RESUME VERDICT attempt=1 VERDICT: DELIVERY_READY`、`RETRY RUNNER EXIT=0`、`RESUME CHAIN FINISHED`、12 个链步骤 `EXIT=0`、真判定器对链日志输出 `DELIVERY_READY` 且无 `MISS`、recovered/ready flag 落盘；并断言**生产默认判定器仍为 INCOMPLETE**，证明演练隔离、未伪造真机证据。负控 7 项（`RP_STUB_DROP=LAN_HTTP_OK`）：2 次尝试均 INCOMPLETE、`RESUME CHAIN STILL INCOMPLETE`、无 ready flag、`attempt2` 日志留存、判定 `INCOMPLETE missing=tap_tcp`。另把 `sleep 300` 长退避改为 `RP_LONG_BACKOFF` 注入，回归耗时由 5m7s 降到 **10s**。
 
-至此本地共**六套回归全绿**：`rp-resume-verdict.test.py`、`rp-resume-with-retry.test.sh`、`rp-watch-lock.test.sh`、`rp-final-state-window.test.py`、`rp-real-receipt.test.py`、`rp-resume-chain-integration.test.sh`。这些只证明恢复链在通道恢复后能正确编排、采集与判定证据，**不替代真机部署与全链测试**。
+**恢复就绪度审计（2026-12-22 08:1x PST，无设备依赖）**：此前检查的是「脚本是否存在且语法正确」，未检查**链运行时读取的输入**是否还在——若 `/private/tmp` 被清理导致包或探针丢失，通道恢复后 12 步链必失败，重试 3 次也无用。新增 `rp-resume-readiness.test.py`：从 `rp-resume-all.sh` 的 `run "..."` 行自动推导 12 步与 14 个脚本引用（在 `cd` 对应的两个目录下解析），并只扫描**链实际调用的 JS** 中的 `readFile` 字面量，加两个变量路径探针；再校验包 SHA/大小、9 个 tar 成员、包内 `Module_routepanel_parity.js` SHA、ASP 字节预算、两个探针为 ARM32 ELF、`ego-browser` 与判定器可用、生产判定仍 INCOMPLETE。
+
+结果 `READINESS: INPUTS_READY all_12_step_dependencies_verified`，**16 项全 PASS**：包 `6144d3dc…` / 2673220 B 精确匹配、9 个成员齐全、包内 parity SHA `2e1d5273…` 与判定器 token 一致、ASP 65491 B ≤ 65536 B 预算、`rpu` 与 `rpprobe_tap` 均为 `ELF 32-bit LSB ARM` 静态 Go 二进制、`rpu` 2293922 B / `rpprobe_tap` 3781689 B。负控 `RP_READINESS_PKG=/private/tmp/does-not-exist.tar.gz` 返回 rc=1 且精确列出 6 项包相关缺失，不误报其他依赖。审计脚本自身 3 个假阴性（`${RP_VERDICT_BIN:-/...}` 的前导 `-` 被正则吃掉、glob 扫描了 8 个历史重部署包、`readFile('/…/' + fn)` 拼接目录被当成文件）已定位修复，并加 `audit covers package + 2 probes` 断言防止「提取到空清单而假绿」。
+
+至此本地共**七套回归全绿**：`rp-resume-verdict.test.py`、`rp-resume-with-retry.test.sh`、`rp-watch-lock.test.sh`、`rp-final-state-window.test.py`、`rp-real-receipt.test.py`、`rp-resume-chain-integration.test.sh`、`rp-resume-readiness.test.py`。这些只证明恢复链在通道恢复后能正确编排、采集与判定证据，且输入依赖齐备，**不替代真机部署与全链测试**。
 
 ## 7 · M8 补齐方案（待授权，未实现）
 

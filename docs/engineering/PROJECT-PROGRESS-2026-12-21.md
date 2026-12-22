@@ -122,3 +122,10 @@
 - 新增 `rp-stub-ego-browser.sh`（按 stdin 特征与 `diag-target.txt` 分发 13 项字面证据）与 `rp-resume-chain-integration.test.sh`（本地 HTTP stub 提供 >20000 B 含 `routepanel` 的恢复页）。演练跑同一批生产脚本，全部路径注入临时目录。
 - 结果 `INTEGRATION_FAILS=0`，21 项断言全 PASS：正控 14 项（CHANNEL RECOVERED、12 步 `EXIT=0`、`RESUME VERDICT attempt=1 VERDICT: DELIVERY_READY`、`RETRY RUNNER EXIT=0`、`RESUME CHAIN FINISHED`、真判定器对该日志 DELIVERY_READY 且无 MISS、ready/recovered flag 落盘、**生产默认判定器仍 INCOMPLETE 证明隔离**）；负控 7 项（缺 `LAN_HTTP_OK` → 2 次尝试均 INCOMPLETE、无 ready flag、`attempt2` 日志留存、`missing=tap_tcp`）。`RP_LONG_BACKOFF` 注入使回归 5m7s→10s。六套本地回归全绿。
 - **诚实边界**：这是 dry-run 编排证据，合成字面证据不写生产路径；`6144d3dc…` 仍未部署真机，真机全链复核、UI/Figma/点击、运行态交付与 `VERDICT: DELIVERY_READY` 仍 UNKNOWN。
+
+### 恢复就绪度审计（2026-12-22 08:1x PST，无设备依赖）
+- 补上此前缺的一类检查：脚本语法与编排之外，**链运行时读取的输入**是否仍在。若 `/private/tmp` 被清理导致交付包或探针丢失，通道恢复后 12 步链必失败，重试 3 次也无法补救。
+- 新增 `rp-resume-readiness.test.py`：从 `rp-resume-all.sh` 的 `run "..."` 自动推导 12 步与 14 个脚本引用，只扫描链实际调用 JS 的 `readFile` 字面量，加两个变量路径探针；校验包 SHA/大小/9 个 tar 成员、包内 parity SHA、ASP 字节预算、探针 ELF 格式、工具与判定器、生产判定无 dry-run 泄漏。
+- `READINESS: INPUTS_READY`，16 项全 PASS：包 `6144d3dc…`/2673220 B、9 成员齐全、包内 parity SHA `2e1d5273…` 与判定器 token 一致、ASP 65491 B ≤ 65536 B、`rpu`(2293922 B) 与 `rpprobe_tap`(3781689 B) 均为 `ELF 32-bit LSB ARM` 静态 Go 二进制。缺包负控 rc=1 精确列 6 项缺失。
+- 审计脚本自身 3 个假阴性（`${RP_VERDICT_BIN:-/...}` 前导 `-` 被正则吃掉、glob 扫到 8 个历史重部署包、`readFile('/…/' + fn)` 拼接目录）已修，并加 `audit covers package + 2 probes` 防「提取空清单而假绿」。**七套本地回归全绿**。
+- 诚实边界不变：输入齐备只说明恢复链具备执行条件，`6144d3dc…` 未部署真机，真机全链复核与运行态交付仍 UNKNOWN。
