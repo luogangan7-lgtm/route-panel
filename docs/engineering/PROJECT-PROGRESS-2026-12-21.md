@@ -107,3 +107,9 @@
 - **常驻自动接续**：值守 `rp-channel-watch.sh` 去掉 240 次上限，改为无限循环 + 单实例锁；旧任务 `KSXmZP` 已停，新后台任务 `ozz2R2` 07:37:29 启动并持续 25s 探测。通道一旦满足判据即自动跑 `rp-resume-all.sh` 12 步链：`overcommit=1` → 重装 `6144d3dc…` → 页面自举到运行中 → 六页 UI / 点击不跳 / 测速 → 四链 TAP → parity SHA 回读 → 订阅检查更新 → 最终运行态回读 → 13 项证据判定。详见 [MC2-REVERSE-AND-GAP.md](MC2-REVERSE-AND-GAP.md) §6。
 - **本轮复核证据**：HEAD `ff5a9de` 权威 Docker gate `EXIT=0`、Node **135/135**、配对包摘要 `6144d3dc…`/2673220 B 一致；`rp-resume-verdict.test.py` 回归 PASS（13 项齐全→`DELIVERY_READY`，12 组单项缺失→`INCOMPLETE`）；当前判定 `VERDICT: INCOMPLETE`（13 项全缺）。
 - **诚实边界不变**：以上均为本地代码与判定器证据；`6144d3dc…` 未部署真机，真机全链复核、UI/Figma/点击、运行态交付与 `VERDICT: DELIVERY_READY` 仍为 UNKNOWN。M8 开机自启按 ADR 0002 / BASELINE / CENTER §169 不越界实现，方案留在 §7 待授权。
+
+### 值守链可靠性加固（2026-12-22 07:4x PST，无设备依赖）
+- 恢复链体检：15 个 JS/sh 脚本 `node --check` / `sh -n` 全通过，两个 Python 脚本 `py_compile` 通过，`ego-browser` 在 PATH；4 个无关临时美化脚本的 `JS_FAIL` 不在链内。
+- 修真实缺陷「恢复后只跑一次链」：新增 `rp-resume-with-retry.sh`，用真判定器抓 `VERDICT:` 驱动最多 3 次重试、逐次留存 `attempt<N>` 日志、成功写 `rp-delivery-ready.flag`；值守 3 次仍 INCOMPLETE 则长退避后继续常驻。回归 `rp-resume-with-retry.test.sh` 24 项断言全 PASS。
+- 修真实缺陷「孤儿锁挡住新值守」：`TaskStop` 后 `trap` 未执行留下锁目录，新值守误报 `WATCH ALREADY RUNNING` 退出，实际活着的是旧逻辑。现以锁内 `pid` 文件 + `kill -0` 自愈回收、`INT/TERM` trap 显式 `exit 0`；`rp-watch-lock.test.sh` 10 项断言全 PASS。
+- 当前已验证活句柄：后台任务 `LleVqk`，`07:48:49 STALE LOCK reclaim` → `WATCH START pid=3230 ... retry-runner` → `07:49:00 try=1 http=503`，`kill -0 3230` 存活；`NOT_RECOVERED`/`NOT_READY`。仍是等待证据，不是真机交付证据。

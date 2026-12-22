@@ -116,4 +116,5 @@
 ### 2026-12-22 07:33 起：设备无外网与常驻接续链（本轮）
 - 用户明确「并没有网络」：设备侧外网/ddnsto 客户端不可用；宿主机 `curl -k` 对 `/`、`/Module_routepanel.asp`、`/_temp/soft_log.txt` 全 `HTTP=503 SIZE=1676`，值守 try=1..24 连续 503，`192.168.50.1` 走 `utun8` 且 100% 丢包、80 端口不通，无直连替代路径。登记为 **WAITING_APPROVAL**（现场恢复设备在线），不外推本地证据。
 - 值守改为常驻无限循环 + 单实例锁（后台任务 `ozz2R2`，07:37:29 启动），去掉 240 次上限以免自动接续链因超时消失；判据仍为 HTTP 200 + >20000 B + 含 `routepanel`。恢复链 13 项脚本逐项核齐。
-- 本轮证据：HEAD `ff5a9de` 权威 gate `EXIT=0`、Node 135/135、包 `6144d3dc…`/2673220 B 复核一致；判定器回归 PASS；当前 `VERDICT: INCOMPLETE`（13 项全缺）。不宣称「最终交付整个系统可用」。
+- 本轮证据：HEAD `ff5a9de`/`6641107` 权威 gate `EXIT=0`、Node 135/135、包 `6144d3dc…`/2673220 B 复核一致；判定器回归 PASS；当前 `VERDICT: INCOMPLETE`（13 项全缺）。不宣称「最终交付整个系统可用」。
+- 值守三重加固（不依赖设备）：恢复链 15 脚本 `node --check`/`sh -n` + `py_compile` 全通过、`ego-browser` 在 PATH；新增判定驱动 3 次重试 `rp-resume-with-retry.sh`（24 项断言全 PASS，逐次留存日志 + `rp-delivery-ready.flag`）；值守加 pid 文件 + `kill -0` 孤儿锁自愈与 TERM 显式 exit（10 项断言全 PASS）。当前活句柄 `LleVqk`/pid 3230，`07:49:00 try=1 http=503`，`NOT_RECOVERED`/`NOT_READY`。

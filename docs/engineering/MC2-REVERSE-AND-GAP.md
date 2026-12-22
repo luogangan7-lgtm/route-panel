@@ -74,6 +74,13 @@
 
 **本轮本地复核（HEAD `ff5a9de`）**：权威 Docker gate（`golang:1.26.11` + linux-arm64 Node v22.23.4）`EXIT=0`、Node **135/135**、配对包摘要 `6144d3dc…` / 2673220 B 一致；`rp-resume-verdict.test.py` 回归 `PASS verdict regression: full=DELIVERY_READY, 12 single-removal=INCOMPLETE`；当前 `rp-resume-verdict.py` 为 `VERDICT: INCOMPLETE`（13 项字面证据全缺）。这些只是本地代码与判定器证据，**不外推设备可用**；`6144d3dc…` 仍未部署真机，真机全链复核与运行态交付仍为 UNKNOWN。
 
+**值守三重加固（2026-12-22 07:4x PST，均不依赖设备）**：
+1. 恢复链体检：15 个 JS/sh 脚本 `node --check` / `sh -n` 全通过，`rp-resume-verdict.py` 与 `build_diag.py` `py_compile` 通过，`ego-browser` 在 `PATH`（`/Users/luolimo/.local/bin/ego-browser`）。4 个 `JS_FAIL` 来自 `/private/tmp/*pretty*.js` 等无关临时美化脚本，不在链内。
+2. 判定驱动有限重试：旧逻辑「通道恢复只跑一次 `rp-resume-all.sh` 就退出」，任一瞬态失败（上传抖动、重启清 `/tmp`、ASP 未就绪）会让 `VERDICT: INCOMPLETE` 永久化、自动接续链消失。新增 `rp-resume-with-retry.sh`：每次跑链后以真判定器读 `rp-resume-all.log` 抓 `VERDICT:`，最多 3 次，逐次留存 `resume.log.attempt<N>`，成功写 `rp-delivery-ready.flag` 并退出，失败退避 30s；值守在 3 次仍 INCOMPLETE 时 `sleep 300` 后继续常驻。`rp-resume-with-retry.test.sh` 用真判定器 + 完整/缺项字面日志做 24 项断言，全 PASS（首次成功、第 3 次成功、3 次全失败、单项缺 `LAN_HTTP_OK` 永不误报）。测试自身 `&&`/`||` 优先级写错造成的假阴性已修正，与被测脚本无关。
+3. 孤儿锁自愈：`TaskStop` 杀掉值守父进程后 `trap` 未执行，残留 `/private/tmp/rp-channel-watch.lock`，导致下一值守打印 `WATCH ALREADY RUNNING, exit` 而**真正活着的仍是旧逻辑**。现 `rp-channel-watch.sh` 在锁内写 `pid` 文件并用 `kill -0` 判定：持有者已死则 `rm -rf` 回收锁重启，存活则拒绝第二实例；`INT/TERM` trap 显式 `exit 0`（否则被 kill 的脚本会继续跑、测试 `wait` 永不返回）。`rp-watch-lock.test.sh` 10 项断言全 PASS（孤儿锁回收、pid 文件匹配、退出清理、活实例不被抢占）。`rmdir` 在沙箱临时目录下被拒（`Operation not permitted`），故清理用 `rm -rf`。
+
+**当前已验证活句柄**：后台任务 `LleVqk`，日志 `07:48:49 STALE LOCK pid=none, reclaim` → `WATCH START ... pid=3230 persistent no-try-cap retry-runner` → `07:49:00 try=1 http=503`，`kill -0 3230` 存活且 `lock/pid` 内容一致；`NOT_RECOVERED` / `NOT_READY`。这满足「有进程句柄的已验证等待」，但**不是真机交付证据**。
+
 ## 7 · M8 补齐方案（待授权，未实现）
 
 现行契约明确**不授权**注册开机项/常驻入口：`docs/adr/0002-standalone.md`「把这份配置应用到设备、改写路由或注册开机项仍须单独授权和验证。本决定不授权这些动作」；`docs/architecture/BASELINE.md`「设备接管、重刷固件、重配远程入口、常驻外置盘…均不在本次权限内」；`docs/engineering/CENTER.md` §169「软件中心的管理程序只在处理配对命令时解到内存盘，没有可以在开机时复核并重新套用已确认规则的常驻入口，所以开机项只做安全登记和撤销」。按冲突优先级（gate/契约 > 原话），即使 `/goal` 要求「补足整个系统的不足」，也不能越过 ADR 直接写开机拉起逻辑。
