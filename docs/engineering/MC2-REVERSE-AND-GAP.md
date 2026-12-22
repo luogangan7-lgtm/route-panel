@@ -101,6 +101,8 @@
 
 至此本地共**九套回归全绿**：`rp-resume-verdict.test.py`、`rp-resume-with-retry.test.sh`、`rp-watch-lock.test.sh`、`rp-final-state-window.test.py`、`rp-real-receipt.test.py`、`rp-resume-chain-integration.test.sh`、`rp-resume-readiness.test.py`、`rp-taskspace.test.sh`、`rp-local-ui.test.sh`。第九套是当前 HEAD 的真实浏览器渲染验证（预览 parity SHA `2e1d5273…` 与交付包逐字节一致），覆盖六页 `RPParity` 渲染、点击不跳（`scrollTo` 零调用）、EMPTY 三步引导与两 CTA，详见 [UI-PARITY-IMPLEMENTATION.md](../design/UI-PARITY-IMPLEMENTATION.md) §7。这些只证明恢复链在通道恢复后能正确编排、采集与判定证据，且输入依赖、运行时会话与待部署 UI 代码齐备，**不替代真机部署与全链测试**。
 
+**2026-12-22 08:4x 追加：全项目缺口梳理与真机实测尝试**：新增 [PROJECT-GAP-INVENTORY-2026-12-22.md](PROJECT-GAP-INVENTORY-2026-12-22.md)，按「可否自行实现」六层归并全部缺口并绑定代码级证据（`internal/telemetry/domain/center.go:150` 的 `Bandwidth is the unimplemented transfer measurement`、`:159` `NotMeasured()`、`CenterProvider` 无用量/到期、`network_linux.go:47` boot helper `exit 1`、25 条动作白名单无 `rule_source_add`、parity 中 15 处 `未采集`）。真机实测尝试从 ego-browser 真实浏览器导航到设备 ASP：浏览器内 `fetch` 15s 超时，无 fetch 的只读回读得到 `title=DDNSTO 错误提示` / 1256 B / 正文「您的设备连接未知原因已下线」，与 curl 503/1676 B 一致——设备侧外网断开仍是唯一硬阻塞。为让恢复后的实测直接对照缺口清单，新增 `rp-gap-readback.js`（设备侧只读 DOM 回读）作为 `rp-resume-all.sh` 第 13 步，链 13→**14 步**；就绪度步数断言改 14、集成演练加 `GAP_INVENTORY_READBACK` 断言（`INTEGRATION_FAILS=0`、23 项全 PASS），九套回归全绿。L1 授权边界（M8）与 L4 真机 UNKNOWN 均不外推为已实现。
+
 ## 7 · M8 补齐方案（待授权，未实现）
 
 现行契约明确**不授权**注册开机项/常驻入口：`docs/adr/0002-standalone.md`「把这份配置应用到设备、改写路由或注册开机项仍须单独授权和验证。本决定不授权这些动作」；`docs/architecture/BASELINE.md`「设备接管、重刷固件、重配远程入口、常驻外置盘…均不在本次权限内」；`docs/engineering/CENTER.md` §169「软件中心的管理程序只在处理配对命令时解到内存盘，没有可以在开机时复核并重新套用已确认规则的常驻入口，所以开机项只做安全登记和撤销」。按冲突优先级（gate/契约 > 原话），即使 `/goal` 要求「补足整个系统的不足」，也不能越过 ADR 直接写开机拉起逻辑。

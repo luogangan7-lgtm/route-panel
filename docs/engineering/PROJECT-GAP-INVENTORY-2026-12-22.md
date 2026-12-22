@@ -1,0 +1,78 @@
+# RoutePanel 全项目缺口与未实现清单（2026-12-22 复核）
+
+代码基准：main `f6edc50`（权威 gate `scripts/dev/verify` 在 `golang:1.26.11` + linux-arm64 Node v22.23.4 下 `EXIT=0`、Node 135/135）。待部署包 `6144d3dcba07280a6bcd33c28002df7044cb9fb612648856f1cc317f1e51cf1e` / 2673220 B，包内 `Module_routepanel_parity.js` SHA `2e1d5273732b378025447f7d7a9bc00722fa26aac0b1bcf72120fe0a6ded7716`；`verify.py` 的 `Paired edition` 从当前 HEAD 现场重建包，故**代码 == 待部署包**（E3）。
+
+本文把 [GAP-REGISTER](GAP-REGISTER-2026-12-21.md)、[MC2-REVERSE-AND-GAP](MC2-REVERSE-AND-GAP.md)、[DEVICE-A05-READINESS](DEVICE-A05-READINESS.md)、[REMAINING-C-DISPOSITION](REMAINING-C-DISPOSITION.md)、[BUILD14](BUILD14-DELIVERY-BOOTSTRAP.md)、[UI-PARITY-IMPLEMENTATION §7](../design/UI-PARITY-IMPLEMENTATION.md) 中分散的缺口，按**是否可自行实现**重新归并为六层；每项给一手定位，不外推。
+
+## 0 · 核查方法（穿透到根）
+
+| 层次 | 一手来源 | 本轮核对动作 |
+| --- | --- | --- |
+| 需求/授权 | [ADR 0002](../adr/0002-standalone.md) §19/§23、[BASELINE](../architecture/BASELINE.md)「交付门槛」、[CENTER](CENTER.md) §169 | 逐条比对「注册开机项/改写路由须单独授权」 |
+| 架构/契约 | `internal/{control,subscriptions,routing,telemetry,measurement}/CONTRACT.md`、`architecture/*_test.go` | 五个限界上下文与六边形约束 |
+| 实现 | `cmd/routepanel/*.go`、`scripts/merlin/center*.js`、25 条动作白名单 | 直接 grep 代码，不靠文档转述 |
+| 证据 | `scripts/dev/verify`、`docs/engineering/BUILD13-FINAL-DEVICE-E2E.md`、[REAL-DEVICE-AX82U-TAKEOVER](REAL-DEVICE-AX82U-TAKEOVER.md) | gate 回执与真机记录 |
+| 进度 | CHANGELOG、PROJECT-PROGRESS、GAP-REGISTER、Humaux 画布 | 与当前状态对齐 |
+
+**已证/已实现（不列为缺口）**：六页 IA 与外部 `RPParity` 渲染（本地真实浏览器直证见 `UI-PARITY-IMPLEMENTATION.md` §7）、点击不跳、EMPTY 空态、配对加密 RPC 与 25 条白名单动作、四链 TAP 接管与 bypass 负对照、停止清理/再次接管、整机重启后注册与配置保留、一键内存/冲突前置修复、按来源「检查更新」与真实同步读数、交付包与 ASP 65536 B 预算、九套本地回归。
+
+## 1 · L1 契约/授权边界类（**不应自行实现**）
+
+| ID | 缺口 | 一手定位 | 处置 |
+| --- | --- | --- | --- |
+| L1-1 (M8/C1) | 开机自启：软件中心插件机制开机拉起内核 | `cmd/routepanel/network_linux.go:47` `bootHelperBody` 固定 `exit 1`；`CENTER.md` §169「没有可以在开机时复核并重新套用已确认规则的常驻入口，所以开机项只做安全登记和撤销」；`ADR 0002` §19「注册开机项仍须单独授权和验证。本决定不授权这些动作」 | 架构性不做；`boot:false`。补齐方案见 `MC2-REVERSE-AND-GAP.md` §7（待授权 + 真机断电/重启演练） |
+| L1-2 | 断电/崩溃恢复演练（C2） | 代码有 `readback_required`/`pending` 64B + recovery ID 与 `recover` action，单测覆盖；`REMAINING-C-DISPOSITION.md` C2 | 未在真机注入演练，单测不作真机证据 |
+| L1-3 | 真实设备写入/启用固件事件/公开发布/真实订阅与真实测速 | `DEVICE-A05-READINESS.md`「明令不做的部分（L3 红线）」 | 不在本轮权限内；按三级自治 L3，执行前需授权 |
+| L1-4 | 设备接管、重刷固件、重配远程入口、常驻外置盘、向第三方转发订阅 | `BASELINE.md`「先做哪些事」末段 | BASELINE 明确「不在本次权限内」 |
+
+## 2 · L2 后端能力缺失（**需新契约才能做**，代码层可直接验证）
+
+| ID | 缺口 | 代码级证据 | 关联登记 |
+| --- | --- | --- | --- |
+| L2-1 (B7/A05 主动测速) | 真实路径带宽实测：预算、下载+上传、取消/超时 | `internal/telemetry/domain/center.go:150` 注释 `// Bandwidth is the unimplemented transfer measurement. This card does not fill it.`；`:159` `NotMeasured()` 返回 `not_measured`「No bytes are transferred」；`cmd/routepanel/observe_linux.go:185` `observe_measure` 只映射为 `measure`，实现是控制器 `/traffic` 6s 只读窗口 | B7、C9、`OBSERVE-MEASURE-ISOLATED.md` |
+| L2-2 | 用量 / 到期 / 更新历史 / 差异预览 | `internal/telemetry/domain/center.go:60` `CenterProvider` 仅 `ID/Vehicle/Status/Nodes/UpdatedMS/Health`，无用量/到期字段；`center-parity.js` 中「本期用量」「订阅到期」仍是 `未采集`（全文 15 处 `未采集`） | A7、B9、BUILD13 §6 |
+| L2-3 | 规则集主动更新 / 从链接添加规则（MRS）/ 逐条规则顺序 / 首条命中预览 | 25 条动作白名单无 `rule_source_add` / `rule_refresh`；`internal/routing/domain/policy.go:142` 有 `FirstHit`/`Impact` 领域模型但未暴露到面板动作；`center-parity.js` `rulesRefresh` 实为 `observe_refresh`（只刷 proxy-provider） | A8、A9、B4、B5、MC2 §3 |
+| L2-4 | provider 失败原因 / 启用状态 / 定时档位与「更新后自动重启插件」 | 白名单只有 `observe_refresh`；`sources[].interval` 300–86400 交 Mihomo proxy-provider；无 cron 档位动作 | B1、B2、M3 |
+| L2-5 | 配置文件上传/下载/删除/重命名、独立 Dashboard、访问控制/日志页 | 白名单只有 `router_preview/apply/rollback` 与六页只读；无配置管理动作 | M4、M5、M7 |
+| L2-6 | 合并订阅 `|` / 自定义 UA / 节点覆写（Emoji、skip-cert-verify、udp、TFO）/ 包含排除正则 | 版本 2 编译器只保留受限白名单字段；无订阅内容加工入口 | M1、M2 |
+| L2-7 | 「清除路由自定义 DNS」开关 | 接管只把 LAN 53 DNAT 到自有监听器，`BASELINE.md` 明确不改 dnsmasq / 固件 DNS 配置 | M6 |
+
+**25 条动作白名单（本轮从代码提取，作为「有无入口」的判据）**：`observe_auto`、`observe_delay`、`observe_measure`、`observe_refresh`、`observe_select`、`router_apply`、`router_cancel`、`router_conflict_fix`、`router_dns`、`router_fallback`、`router_group`、`router_listen`、`router_memory_fix`、`router_node`、`router_pool`、`router_preview`、`router_provider`、`router_rejected`、`router_rollback`、`router_rule`、`router_source`、`router_source_add`、`router_source_remove`、`router_start`、`router_stop`。
+
+## 3 · L3 前端/交互只读（**有后端动作但页面无编辑入口**）
+
+| ID | 缺口 | 定位 |
+| --- | --- | --- |
+| L3-1 (B3) | 节点池来源勾选 / `url-test` 自动优选的页面编辑入口 | `center-parity.js` `pool()` 只渲染候选与「编辑节点池」跳转长表单；`router_pool` 动作已在白名单 |
+| L3-2 (A6) | 网络总览「最近切换 / 订阅用量 / 分流与隐私摘要」卡 | `UI-GAP-ANALYSIS.md` A6；`center-parity.js` `overview()` 已有用量/最近同步卡但无切换历史与隐私摘要 |
+| L3-3 (B6) | 节点延迟结果 / 健康检查完整展示 | 仅运行观测 recent delay 与 `Observe.Providers[].Health` 摘要 |
+| L3-4 (A10) | PRC / SM 等设计帧文案落回页面 | 仅 `engine_memory` 文案已对齐设计 |
+| L3-5 (P2 新增) | 「同一空态也适用于…带宽实测…」措辞与实现不符 | `center-parity.js` `empty()` 的 `parityNote`；`RPParity.bandwidth()` 不调用 `empty()`，无 Router/Observe 时显示测量路径/预算/当前读数四卡 + 「内核未运行或暂无观测读数」。属设计文案口径，改 parity 会作废交付包 SHA 与 gate/就绪度/判定 token，故只登记不改码（`UI-PARITY-IMPLEMENTATION.md` §7） |
+| L3-6 | Figma 侧 4 项设计未决（PV/P 权威冲突、旧帧侧栏不统一、演示数据/重新核对状态/footer 口径、EF 解释文案未落码） | `FIGMA-PARITY-REVIEW.md` §6 第 3–6 项；需 Figma owner 决策，不擅改画布 |
+
+## 4 · L4 真机 UNKNOWN（**只能靠设备实测关闭**）
+
+| ID | 未验证项 | 定位 |
+| --- | --- | --- |
+| L4-1 | 新包 `6144d3dc…` 的真机部署 + 13 项字面证据全链复核 + `VERDICT: DELIVERY_READY` + 运行态交付 | `MC2-REVERSE-AND-GAP.md` §6；`rp-resume-verdict.py` 当前 `VERDICT: INCOMPLETE`（13 项全缺） |
+| L4-2 | 真机 `observe_refresh` 端到端；2s `actCtx` / 2.5s `observeAct` 预算在设备订阅下载耗时下是否足够 | `MC2-REVERSE-AND-GAP.md` §5；无效 Go 红测已删除，未改后端 |
+| L4-3 (C5) | DoH / DoT / DoQ / WebRTC（仅明文 UDP DNS 已证：DNAT 到 `192.168.50.1:23453`） | `REMAINING-C-DISPOSITION.md` C5 |
+| L4-4 (C6) | 启用 IPv6 的配置下验证 | 当前 `ipv6_service=disabled`、br0 无 IPv6 地址；代码固定 `ipv6:false` |
+| L4-5 (C8/C9) | nvram 前置长期取值策略；多节点 / 多时段吞吐；>2 终端真实 OS 并发 | `REMAINING-C-DISPOSITION.md` C8；`GAP-REGISTER` C9；BUILD13 §6 |
+| L4-6 | CPU/RSS/JFFS 高峰转发量测、升级含旧包后 8 MiB 余量、长于 15 分钟稳定性 | `DEVICE-A05-READINESS.md`「尚未验证」；A05 门槛 |
+| L4-7 (C1/C2) | 开机自启与断电/崩溃恢复演练 | 同 L1-1 / L1-2，需授权 |
+
+**当前通道事实（08:43 PST）**：`curl -k` 对 `/`、`/Module_routepanel.asp`、`/_temp/soft_log.txt` 全 `HTTP=503 SIZE=1676`（正文「您的设备连接未知原因已下线」）；值守 `SH61Xv`/pid 12074 每 25s 探测，`try=58` 全 503；`NOT_RECOVERED`/`NOT_READY`。宿主机在线但 `192.168.50.1/32` 走 `utun8`、100% 丢包、TCP/80 不通，域名解析到 FakeIP `198.18.3.53`，无绕过 ddnsto 的直连替代路径；用户 07:33 已明确「并没有网络」。**以上 L4 全部无法在本轮真机实测中关闭**，属现场处置项。
+
+**本轮「真机实测」尝试的直接回执（08:45 PST）**：用 ego-browser 的 `routepanel-final-verify` 空间 `p1` 真实导航到 `https://luolimo.gd.ddnsto.com/Module_routepanel.asp`，浏览器内同源 `fetch` 15s 超时（`PageEvaluationTimeoutError`，与历史「浏览器上下文 fetch 挂起」一致）；改用不依赖 fetch 的最简只读 `page.evaluate` 回读成功——`title=DDNSTO 错误提示`、`documentElement.outerHTML.length=1256`、正文「您请求的地址的连接已断开…3. 您的设备连接未知原因已下线，请在管理后台确认您的设备是否还在线（有亮色并有连接速度显示表示还在线）…」。这是**设备侧当前时刻的浏览器直证**：不是本地推断，而是真机通道不可用；同刻 `curl -k` 仍 `HTTP=503 SIZE=1676`。据此本轮无法做「安装新包 → 六页/点击/测速 → 四链 TAP → 运行态交付」的实机复核，只能保留已验证的自动接续链与有进程句柄的等待（`SH61Xv`/pid 12074）。
+
+## 5 · L5 历史 review / p2（不阻塞主线）
+
+`#136` 升级预算 935 字节、`#122` 日志写主忙碌、`#120` 测量中止口径、`#75` ARM32 计时偏差、`#70` 私网地址一致性、`#35` 组选择/实际连接口径、`#33` 慢控制器来源链说明。见 `GAP-REGISTER` D 节。
+
+## 6 · 解除路径与边界
+
+- **L1**：按 `MC2-REVERSE-AND-GAP.md` §7 单独授权后再动；授权前保持 `boot:false` 与 helper `exit 1`，不越界实现。
+- **L2/L3**：需各自新后端契约 + 红测 + gate；不得用页面文案伪装已实现能力（`BASELINE.md`「能力先于按钮」）。
+- **L4**：现场恢复设备外网 / 在 ddnsto 后台确认在线后，常驻值守 `SH61Xv` 判据（HTTP 200 且 >20000 B 且含 `routepanel`）触发 → `rp-resume-with-retry.sh` 最多 3 次跑 **14 步链**（第 0 步 ego-browser 任务空间自愈 → `overcommit=1` → 重装 `6144d3dc…` → 页面自举 → 六页/点击/测速 → 四链 TAP → parity SHA → 订阅检查更新 → 运行态回读 → **新增第 13 步 `rp-gap-readback.js` 真机缺口回读**）→ 链末 `rp-resume-verdict.py` 13 项字面证据全通过才打印 `VERDICT: DELIVERY_READY`。新增的只读回读脚本从设备真实 DOM 采集 `parityKeys` / `navIds` / `可见按钮` / `未采集` 计数 / `由控制器决定` / `待终端复测` / 用量与到期标签 / 配置文件、cron、访问控制入口存在性，使本文 L2/L3 的「缺后端能力 / 只读交互」在通道恢复后能拿到**设备侧**对照证据，而不只是本地代码审计。九套本地回归已验证该链的语法、编排、输入依赖、运行时会话、判定契约与 14 步编排（集成演练 `INTEGRATION_FAILS=0`、23 项断言全 PASS；就绪度 `all_14_step_dependencies_verified`），但**dry-run 不替代真机实测**。
+- 本文只登记可核验事实；不把本地 gate、Node 135/135、真实浏览器渲染直证或九套回归外推为「整个系统已真机可用」。
