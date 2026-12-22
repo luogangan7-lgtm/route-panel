@@ -121,3 +121,28 @@
 
 ### 9.4 边界
 本轮所有工作只提高「设备一恢复就能带正确登录态、走正确基址、跑完 15 步链」的确定性，**不产生目标设备真机证据**。唯一解除条件仍是目标 RT-AX82U V2 的外网 / ddnsto 恢复（或 `192.168.50.1` 可达），随后 13 项字面证据全通过才打印 `VERDICT: DELIVERY_READY` 与全链回读。
+
+## 10 · 09:27–09:35 PST 真机实测再尝试与「恢复后实测一致性」加固（权威）
+
+本轮继续按目标做**实际真机尝试**（非计划、非 dry-run），并修掉两个会让「设备恢复后仍拿不到真机实测」的覆盖/一致性缺口。
+
+### 10.1 真机直证（本轮）
+- `rp-live-probe.js` 两次只读实测：`17:28:36Z` 与修复后 `17:30:36Z`，均为 `title=DDNSTO 错误提示`、**1256 B**、`parityLoaded:false`、`navIds:[]`、`/_api/` 4s `AbortError`；修复后回执新增 `base=https://luolimo.gd.ddnsto.com`、`baseSource=default`、`url=.../Module_routepanel.asp`，明确标注所测基址。同刻 `curl -k` 三路径 `/`、`/Module_routepanel.asp`、`/_temp/soft_log.txt` 仍 `HTTP=503 SIZE=1676`（一次 `000` 超时）。
+- 目标可达性再复核：完整路由表显示 `192.168.50.1/32` 静态走 `utun8`（该接口 `100.126.75.45`、`100.64/10` 与 `100.100.100.100/32` 亦走 utun8）；`curl --interface en1/en0` 绑定源接口均 `000`，路由不受接口绑定影响；主路由已鉴权端点 `/ajax_status.xml` 200、`/update_clients.asp` 200、`/Main_AStatus_Content.asp` 404，回执中**无** `192.168.50.x` / `AX82U` / `ddnsto` / `3004.388` 线索。新值守对该地址的真实探测返回 `extra http=502 match=no url=http://192.168.50.1/Module_routepanel.asp`，与 `192.168.51.1` 的 `404` 一样不构成恢复（判据要求真实 ASP 页）。
+- 因此 **L4 全 UNKNOWN、`VERDICT: INCOMPLETE`（13 项全缺）、无 `rp-delivery-ready.flag`**；「然后真机实测」仍被目标设备外网/ddnsto 下线阻断，不宣称完成。
+
+### 10.2 审计结论：链脚本已无硬编码域名，但实测/助手脚本有
+逐个审计 15 步链的全部 JS（`/private/tmp/rp-*.js` 与 `rp-device-tools/rp-*.js`）：**没有** `ddnsto.com` 字面量，全部靠第 0 步 `rp-ensure-taskspace.js` 把 p1 导航到 `base + '/Module_routepanel.asp'`，后续 14 步用同源相对 `fetch('/_api/')`、`page.fetch('/_temp/...')`。但 `rp-live-probe.js`、`rp_api.py`、`rp_install_tar.py` 仍把 `https://luolimo.gd.ddnsto.com` 写死为请求基址 —— 若设备经 LAN/VPN 路径恢复，值守写 `rp-device-base.txt` 并跑完 15 步链，而**每轮的新鲜真机实测仍打 ddnsto 503 页**，会得出「设备仍下线」的错误结论。
+
+### 10.3 修复
+1. **单一基址源**：新增 `rp_base.py`（`DEFAULT_BASE` + `BASE_FILE=/private/tmp/rp-device-base.txt` + `device_base()`，可用 `RP_DEVICE_BASE_FILE` 注入、非法内容回退默认）；`rp_api.py` / `rp_install_tar.py` 改为 `from rp_base import device_base` / `BASE = device_base()`，并加 `--print-base` 早退（不发请求、便于回归）。`rp-live-probe.js` 用 `node:fs/promises` 读同一 base 文件（校验 `^https?://[^/]+$`），回执增加 `base` / `baseSource` / `url`，无文件时回退 ddnsto。凭据仍未写脚本/仓。
+2. **恢复候选覆盖目标设备自身 LAN 地址**：`rp-channel-watch.sh` 的 `RP_PROBE_URLS` 默认值由单个 `192.168.51.1` 扩为 `http://192.168.50.1/Module_routepanel.asp http://192.168.51.1/Module_routepanel.asp`；附加候选**仍只接受真实 ASP 页**（200 + >20000 B + 含 `routepanel`），登录页/502/404 均不伪造恢复。
+3. **回归**：新增 `rp-base-consumers.test.sh` 23 项 PASS —— 共享基址静态契约、链 JS 无硬编码、Python 助手注入/回退/非法内容、**真实 ego-browser 注入** `http://192.168.51.1` 后 `DEVICE_REALTIME_PROBE` 的 `base`/`url`/`dom.url` 全部切到该基址（`baseSource=base-file`）、生产 base 文件前后不变（防污染）。`rp-lan-path.test.sh` 新增 CASE C/D 共 7 项（默认候选含两地址；三候选扫描停在首个真实 ASP 并写正确 base），合计 15 项 PASS。
+
+### 10.4 证据与当前运行态
+- **十三套**本地回归 `SUITES_PASS=13 SUITE_FAILS=0`；集成 `INTEGRATION_FAILS=0`；`READINESS: INPUTS_READY all_15_step_dependencies_verified`；`sh -n rp-channel-watch.sh` OK；全套回归后 `NO_BASE_FILE_GOOD`（无生产 base 污染）。
+- 停掉旧值守 pid 56890 后，监督器于 `09:33:03` 自愈拉起 `WATCH START pid=66517`；真实日志 `try=1 http=503 match=no`（ddnsto）+ `extra http=502 match=no`（192.168.50.1）+ `extra http=404 match=no`（192.168.51.1）三路径齐备且不误判。当下 `lock_pid=66517 WATCHER_ALIVE`，监督器 `pid=60217`（句柄 `We8Pdh`）。
+- 提交后权威 gate 见 §10.5 追加行。
+
+### 10.5 边界
+本轮只让「恢复后」的链、值守与**每轮真机实测**共用同一权威基址与更全的恢复候选，并把这三者的一致性用真实浏览器直证与回归固定下来；**不产生目标设备真机证据**。唯一解除条件仍是目标 RT-AX82U V2 外网 / ddnsto 恢复（或 `192.168.50.1` 可达），随后 15 步链 + 13 项字面证据全通过才打印 `VERDICT: DELIVERY_READY` 与全链回读。
