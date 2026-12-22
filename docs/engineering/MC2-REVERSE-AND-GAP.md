@@ -65,7 +65,9 @@
 
 **值守已就位（2026-12-22 07:2x PST）**：`/private/tmp/rp-device-tools/rp-channel-watch.sh` 作为后台进程每 25 秒探测一次 `/Module_routepanel.asp`，判据为 HTTP 200、正文 > 20000 B 且含 `routepanel`（排除 1676 B 的 DDNSTO 503 错误页）；一旦恢复即自动执行 `rp-resume-all.sh`（上述 1–4 步全链 + parity SHA 回读 + 最终运行态回读），日志写 `/private/tmp/rp-channel-watch.log` 与 `/private/tmp/rp-resume-all.log`。这是「有进程句柄的已验证等待」，不是空等轮询；进程结束前不会宣称复核完成。
 
-恢复链另补两个可靠性环节：通道若是靠**重启设备**恢复，`/tmp` 会被清空，故在四链复核前用 `rp-probe-upload.js` 重新上传 `rpu`/`rpprobe_tap` 探针（`diag_final_tap.sh` 的 PREP 从 `/tmp/upload` 拷贝）；链末用 `rp-resume-verdict.py` 对 13 项字面证据逐条判定，全通过才打印 `VERDICT: DELIVERY_READY`，否则 `VERDICT: INCOMPLETE missing=…`，避免把「脚本跑完」误当成「交付达标」。
+恢复链另补两个可靠性环节：通道若是靠**重启设备**恢复，`/tmp` 会被清空，故在四链复核前用 `rp-probe-upload.js` 重新上传 `rpu`/`rpprobe_tap` 探针（`diag_final_tap.sh` 的 PREP 从 `/tmp/upload` 拷贝）；链末用 `rp-resume-verdict.py` 对 13 项字面证据逐条判定，全通过才打印 `VERDICT: DELIVERY_READY`，否则 `VERDICT: INCOMPLETE missing=…`，避免把「脚本跑完」误当成「交付达标」。链首再留 20 秒稳定缓冲并二次确认 ASP 可达（通道刚恢复时常见抖动）；判定器支持传入日志路径，`rp-resume-verdict.test.py` 回归验证「13 项齐全 → DELIVERY_READY」与 12 组单项缺失 → INCOMPLETE（`PASS verdict regression: full=DELIVERY_READY, 12 single-removal=INCOMPLETE`），排除判定器恒假阴性的可能。
+
+同时排除两处疑似缺陷（未改代码）：`observe_refresh` 回执经 `viewFrom → attachRuntime` 必带 `Observe`，满足 `center.js` `K(t)` 的重渲染条件；`p.router` 是待确认的 `*routerDraft`，已确认运行态为 nil，故 `observeAct` 的 `conflict` 分支不会拦掉「检查更新」。这两点仍需真机端到端证实。
 
 ## 7 · M8 补齐方案（待授权，未实现）
 
