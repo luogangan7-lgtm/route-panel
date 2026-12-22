@@ -114,3 +114,6 @@
 3. 验收需真机断电/重启演练：重启后核对 `overcommit_memory` 固件默认值、engine cache 是否需重传、已确认版本是否自动生效、规则是否完整（marker + 链 + 集合 + ip rule 159 全项一致）；未通过则回退到「开机只登记，用户手动点启动」的现行形态。
 
 在授权与演练证据出现前，M8 保持 UNKNOWN，不宣称「重启后整个系统可用」。
+
+## 2026-12-22 09:0x · 状态更新
+**09:0x 状态更新（覆盖上文旧句柄/步数）**：再次真机实测（`rp-live-probe.js`，08:54 PST）仍得 `title=DDNSTO 错误提示`/1256 B/`parityLoaded:false`/`navIds:[]`，同源 `/_api/` 4s 超时，值守 `try=90 http=503 size=1676`；`VERDICT: INCOMPLETE`（13 项全缺），L4 全 UNKNOWN，**真机实测未完成**。梳理恢复链时定位并修复 P0 缺陷：值守 curl 未带 `asus_token` cookie，固件返回 22340 B 且 0 处 `routepanel` 的 `Main_Login` 登录页，原判据（200 + >20000 B + 含 `routepanel`）**即使通道恢复也永不触发**；现带 cookie 且接受「登录页=后端可达」，新增链第 0b 步 `rp-login-readback.js` 只读取证登录/验证码态，链 14→**15 步**。红测 `rp-watch-auth.test.sh` 先红（CASE A 4 FAIL）后绿（`WATCH_AUTH_REGRESSION_FAIL=0`）；十套回归 `SUITE_FAILS=0`、集成 `INTEGRATION_FAILS=0`（24 项 PASS）、就绪度 `all_15_step_dependencies_verified`。旧值守 pid 12074 已停，修复后值守 `WATCH START 2026-12-22 09:02:52 PST pid=45075`（句柄 `dyEALR`）常驻。详见 [PROJECT-GAP-INVENTORY-2026-12-22.md](PROJECT-GAP-INVENTORY-2026-12-22.md) §7（权威）。

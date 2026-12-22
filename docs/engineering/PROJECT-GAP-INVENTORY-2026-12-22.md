@@ -66,6 +66,8 @@
 
 **本轮「真机实测」尝试的直接回执（08:45 PST）**：用 ego-browser 的 `routepanel-final-verify` 空间 `p1` 真实导航到 `https://luolimo.gd.ddnsto.com/Module_routepanel.asp`，浏览器内同源 `fetch` 15s 超时（`PageEvaluationTimeoutError`，与历史「浏览器上下文 fetch 挂起」一致）；改用不依赖 fetch 的最简只读 `page.evaluate` 回读成功——`title=DDNSTO 错误提示`、`documentElement.outerHTML.length=1256`、正文「您请求的地址的连接已断开…3. 您的设备连接未知原因已下线，请在管理后台确认您的设备是否还在线（有亮色并有连接速度显示表示还在线）…」。这是**设备侧当前时刻的浏览器直证**：不是本地推断，而是真机通道不可用；同刻 `curl -k` 仍 `HTTP=503 SIZE=1676`。据此本轮无法做「安装新包 → 六页/点击/测速 → 四链 TAP → 运行态交付」的实机复核，只能保留已验证的自动接续链与有进程句柄的等待（`SH61Xv`/pid 12074）。
 
+**再次真机实测的直接回执（08:54 PST，本轮继续推进）**：新增 `rp-live-probe.js`，对 `routepanel-final-verify/p1` 做无写入、无点击的只读实测：`DEVICE_REALTIME_PROBE {"at":"2026-12-22T16:54:37.235Z","nav":"ok","dom":{"url":"https://luolimo.gd.ddnsto.com/Module_routepanel.asp","title":"DDNSTO 错误提示","bytes":1256,"text":"您请求的地址的连接已断开…3. 您的设备连接未知原因已下线，请在管理后台确认您的设备是否还在线…","parityLoaded":false,"navIds":[]},"api":{"error":"AbortError: signal is aborted without reason"}}`——同源 `/_api/` 4s AbortController 探活同样超时。同刻 `curl -k` 三路径仍 `HTTP=503 SIZE=1676`，值守 `try=90 http=503 size=1676`。**真机实测仍被设备侧外网断开阻断，不宣称完成**；`VERDICT: INCOMPLETE missing=install_pkg,…subs_refresh`（13 项全缺），无 `rp-delivery-ready.flag`，L4 全 UNKNOWN。
+
 ## 5 · L5 历史 review / p2（不阻塞主线）
 
 `#136` 升级预算 935 字节、`#122` 日志写主忙碌、`#120` 测量中止口径、`#75` ARM32 计时偏差、`#70` 私网地址一致性、`#35` 组选择/实际连接口径、`#33` 慢控制器来源链说明。见 `GAP-REGISTER` D 节。
@@ -74,5 +76,15 @@
 
 - **L1**：按 `MC2-REVERSE-AND-GAP.md` §7 单独授权后再动；授权前保持 `boot:false` 与 helper `exit 1`，不越界实现。
 - **L2/L3**：需各自新后端契约 + 红测 + gate；不得用页面文案伪装已实现能力（`BASELINE.md`「能力先于按钮」）。
-- **L4**：现场恢复设备外网 / 在 ddnsto 后台确认在线后，常驻值守 `SH61Xv` 判据（HTTP 200 且 >20000 B 且含 `routepanel`）触发 → `rp-resume-with-retry.sh` 最多 3 次跑 **14 步链**（第 0 步 ego-browser 任务空间自愈 → `overcommit=1` → 重装 `6144d3dc…` → 页面自举 → 六页/点击/测速 → 四链 TAP → parity SHA → 订阅检查更新 → 运行态回读 → **新增第 13 步 `rp-gap-readback.js` 真机缺口回读**）→ 链末 `rp-resume-verdict.py` 13 项字面证据全通过才打印 `VERDICT: DELIVERY_READY`。新增的只读回读脚本从设备真实 DOM 采集 `parityKeys` / `navIds` / `可见按钮` / `未采集` 计数 / `由控制器决定` / `待终端复测` / 用量与到期标签 / 配置文件、cron、访问控制入口存在性，使本文 L2/L3 的「缺后端能力 / 只读交互」在通道恢复后能拿到**设备侧**对照证据，而不只是本地代码审计。九套本地回归已验证该链的语法、编排、输入依赖、运行时会话、判定契约与 14 步编排（集成演练 `INTEGRATION_FAILS=0`、23 项断言全 PASS；就绪度 `all_14_step_dependencies_verified`），但**dry-run 不替代真机实测**。
-- 本文只登记可核验事实；不把本地 gate、Node 135/135、真实浏览器渲染直证或九套回归外推为「整个系统已真机可用」。
+- **L4**：现场恢复设备外网 / 在 ddnsto 后台确认在线后，常驻值守判据触发 → `rp-resume-with-retry.sh` 最多 3 次跑 **15 步链**（第 0 步 ego-browser 任务空间自愈 → **第 0b 步 `rp-login-readback.js` 登录态只读取证** → `overcommit=1` → 重装 `6144d3dc…` → 页面自举 → 六页/点击/测速 → 四链 TAP → parity SHA → 订阅检查更新 → 运行态回读 → **第 13 步 `rp-gap-readback.js` 真机缺口回读**）→ 链末 `rp-resume-verdict.py` 13 项字面证据全通过才打印 `VERDICT: DELIVERY_READY`。新增的只读回读脚本从设备真实 DOM 采集 `parityKeys` / `navIds` / `可见按钮` / `未采集` 计数 / `由控制器决定` / `待终端复测` / 用量与到期标签 / 配置文件、cron、访问控制入口存在性，使本文 L2/L3 的「缺后端能力 / 只读交互」在通道恢复后能拿到**设备侧**对照证据，而不只是本地代码审计。十套本地回归已验证该链的语法、编排、输入依赖、运行时会话、判定契约与 15 步编排（集成演练 `INTEGRATION_FAILS=0`、24 项断言全 PASS；就绪度 `all_15_step_dependencies_verified`），但**dry-run 不替代真机实测**。
+- 本文只登记可核验事实；不把本地 gate、Node 135/135、真实浏览器渲染直证或十套回归外推为「整个系统已真机可用」。
+
+## 7 · 本轮修复：恢复链「永不触发」的 P0 缺陷（09:0x PST）
+
+梳理恢复链时发现**即使设备外网恢复，自动真机实测也不会开始**的真缺陷，先红测再修：
+
+- **根因**：`rp-channel-watch.sh` 的恢复判据是 `HTTP 200 && size>20000 && grep -q routepanel`，但 curl 不带路由器 `asus_token` cookie。华硕固件对未登录的 `/Module_routepanel.asp` 返回 `Main_Login.asp` 登录页（本机留存的 `/private/tmp/ddnsto-login.html` 为 22340 B、含 6 处 `Main_Login`、**0 处 `routepanel`**），判据必然失败；`rp-resume-all.sh` 的稳定性检查同样不带 cookie。目标包内真实 ASP 65491 B、含 9 处 `routepanel`（已从 `6144d3dc…` 包解包核对）。
+- **红测**：`rp-watch-auth.test.sh` 用本地桩服务复现登录页响应 + curl 参数桩；修复前 `CASE A` 4 项 FAIL（`login_page_triggers_backend_reachable` / `login_page_triggers_resume_chain` / `router_cookie_file_passed_to_probe` / `chain_finished_wait_rc`），控制组 `real_asp_triggers_recovered` PASS 证明夹具有效。
+- **修复**：值守与稳定性检查均带 `-b "$RP_ROUTER_COOKIE_FILE:-/private/tmp/router-cookies-ddnsto.txt"`；判据扩展为「真实 ASP 页」或「登录页（`Main_Login` 且无 `routepanel`）」，后者打印 `CHANNEL BACKEND REACHABLE (login required)` 并照样触发链，但绝不伪造证据。新增链第 0b 步 `rp-login-readback.js`（只读回读 `loginPage` / `captchaRequired` / `parityLoaded` / `routepanelMarkers` / `bytes`），把「会话失效需登录（可能需验证码）」显式留痕；验证码登录属现场授权项，不擅自写凭据或绕过。
+- **绿测与证据**：红测转绿 `WATCH_AUTH_REGRESSION_FAIL=0`；十套本地回归 `SUITE_FAILS=0`；集成 DRY-RUN `INTEGRATION_FAILS=0`（24 项 PASS）；就绪度 `READINESS: INPUTS_READY all_15_step_dependencies_verified`；`sh -n` 双脚本语法 OK。旧值守 pid 12074 已停，修复后值守以 `WATCH START 2026-12-22 09:02:52 PST pid=45075`（后台句柄 `dyEALR`）常驻，锁内 pid 45075、`kill -0` 存活。
+- **仍待现场**：设备外网/ddnsto 恢复 → 触发 15 步链 → 13 项判定 `VERDICT: DELIVERY_READY` 与全链回读；若第 0b 步报 `loginPage=true`/`captchaRequired=true`，需人工登录后由重试器继续。
