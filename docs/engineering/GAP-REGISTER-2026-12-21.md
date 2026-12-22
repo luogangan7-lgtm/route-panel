@@ -118,3 +118,4 @@
 - 值守改为常驻无限循环 + 单实例锁（后台任务 `ozz2R2`，07:37:29 启动），去掉 240 次上限以免自动接续链因超时消失；判据仍为 HTTP 200 + >20000 B + 含 `routepanel`。恢复链 13 项脚本逐项核齐。
 - 本轮证据：HEAD `ff5a9de`/`6641107` 权威 gate `EXIT=0`、Node 135/135、包 `6144d3dc…`/2673220 B 复核一致；判定器回归 PASS；当前 `VERDICT: INCOMPLETE`（13 项全缺）。不宣称「最终交付整个系统可用」。
 - 值守三重加固（不依赖设备）：恢复链 15 脚本 `node --check`/`sh -n` + `py_compile` 全通过、`ego-browser` 在 PATH；新增判定驱动 3 次重试 `rp-resume-with-retry.sh`（24 项断言全 PASS，逐次留存日志 + `rp-delivery-ready.flag`）；值守加 pid 文件 + `kill -0` 孤儿锁自愈与 TERM 显式 exit（10 项断言全 PASS）。当前活句柄 `LleVqk`/pid 3230，`07:49:00 try=1 http=503`，`NOT_RECOVERED`/`NOT_READY`。
+- 13 项证据契约交叉验证：逐项确认判定正则在恢复链中都有产生点。修真实缺陷 `rp-final-state.js` 字段顺序（`parity` 在最后会被 `FINAL_STATE[\s\S]{0,400}` 窗口切断），红测 `rp-final-state-window.test.py` 先红后绿；扩大 `rp-redeploy-mc2gap.js` `slice(-1800→-6000)`、`rp_diag.js` `slice(-6000→-20000)`（历史回执 marker 距尾 778 B）；`rp-real-receipt.test.py` 用真实安装回执文本得 `DELIVERY_READY`、去回执为 `INCOMPLETE missing=install_pkg`。五套本地回归全绿，不外推真机。

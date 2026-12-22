@@ -81,6 +81,14 @@
 
 **当前已验证活句柄**：后台任务 `LleVqk`，日志 `07:48:49 STALE LOCK pid=none, reclaim` → `WATCH START ... pid=3230 persistent no-try-cap retry-runner` → `07:49:00 try=1 http=503`，`kill -0 3230` 存活且 `lock/pid` 内容一致；`NOT_RECOVERED` / `NOT_READY`。这满足「有进程句柄的已验证等待」，但**不是真机交付证据**。
 
+**13 项证据契约交叉验证（2026-12-22 07:5x PST）**：把判定器 13 条正则逐项对照恢复链脚本的实际输出，确认 `install_pkg`（软件中心 `soft_log`）、`overcommit1`（`diag_delivery_overcommit1.sh`）、`parity_sha`（`diag_final_check.sh` 的 `sha256sum`）、四链 `*_OK`（设备探针 `/tmp/rpu`、`/tmp/rpprobe_tap`）、`measure`（`rp-final-e2e.js` 回执 `"Code": "measured"`）、`ui_six_pages`（`rp-ui-check.js` `"id": "navPrivacy"`）、`no_jump`（`"afterStatus": 200` / `"y": 200`）、`subs_refresh`（`subs-refresh-` / `refreshed`）都有明确产生点，判定器缩进容忍 `\s*` 与 `JSON.stringify` 输出一致。
+
+由此发现并修掉一个会让「真机全链成功却永远 INCOMPLETE」的真实缺陷：`rp-final-state.js` 把 `parity` 放在 `FINAL_STATE` JSON 最后且 `note`/`lan` 不截断，而判定器用 `FINAL_STATE[\s\S]{0,400}` 窗口，长文案会把 `"parity":true` 切到窗口外。红测 `rp-final-state-window.test.py` 先红（`FIELD_ORDER=live,badge,toggle,note,lan,parity`；`parity_loaded` FAIL、`parity_precedes_long_text` FAIL），把 `parity`/`live` 移到最前后转绿（`FIELD_ORDER=parity,live,...`；3 项 PASS），未改动采集内容本身。
+
+另外两处余量加固（不改判定器）：历史真机安装回执 `/private/tmp/rp-install-final.log`（1740 B）中 `RoutePanel 0.4.0 已安装` 距尾部仅 778 B，故 `rp-redeploy-mc2gap.js` 的 `slice(-1800)` 提到 `slice(-6000)`；`rp_diag.js` 的 `slice(-6000)` 提到 `slice(-20000)`，避免 `sha256sum` 与四链标记被尾部截断冲掉。`rp-real-receipt.test.py` 用**真实历史回执文本** + 其余字面串喂真判定器得到 `VERDICT: DELIVERY_READY`，去掉真实回执则为 `INCOMPLETE missing=install_pkg`（负控）。
+
+至此本地共五套回归全绿：`rp-resume-verdict.test.py`、`rp-resume-with-retry.test.sh`、`rp-watch-lock.test.sh`、`rp-final-state-window.test.py`、`rp-real-receipt.test.py`。这些只证明恢复链在通道恢复后能正确采集与判定证据，**不替代真机部署与全链测试**。
+
 ## 7 · M8 补齐方案（待授权，未实现）
 
 现行契约明确**不授权**注册开机项/常驻入口：`docs/adr/0002-standalone.md`「把这份配置应用到设备、改写路由或注册开机项仍须单独授权和验证。本决定不授权这些动作」；`docs/architecture/BASELINE.md`「设备接管、重刷固件、重配远程入口、常驻外置盘…均不在本次权限内」；`docs/engineering/CENTER.md` §169「软件中心的管理程序只在处理配对命令时解到内存盘，没有可以在开机时复核并重新套用已确认规则的常驻入口，所以开机项只做安全登记和撤销」。按冲突优先级（gate/契约 > 原话），即使 `/goal` 要求「补足整个系统的不足」，也不能越过 ADR 直接写开机拉起逻辑。
