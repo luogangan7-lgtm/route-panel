@@ -174,3 +174,32 @@
 - **十四套**本地回归 `SUITES_PASS=14 SUITE_FAILS=0`；集成 `INTEGRATION_FAILS=0`；`READINESS: INPUTS_READY all_16_step_dependencies_verified`；`sh -n` 三脚本 OK；全链 DRY-RUN 后生产 base/verdict/jar 均未被污染。
 - 决策演进（**supersedes §7 的「登录自愈只做只读取证」**）：条件已变（Python 助手可承载 env 凭据；同类华硕固件实测 `error_num=0` 无验证码），故升级为「env 凭据 + 官方 nonce 协议的会话自举」；**验证码仍为 `WAITING_APPROVAL` 硬停**，凭据不落盘不入仓、日志只记名字。属重要偏离，已记 Humaux decision。
 - 本轮只消除「设备恢复后链因登录态/多监督器仍失败」的确定性风险，**不产生目标设备真机证据**。唯一解除条件仍是目标 RT-AX82U V2 外网/ddnsto 恢复（或 `192.168.50.1` 可达）→ 16 步链 → 13 项字面证据全通过，才有 `VERDICT: DELIVERY_READY` 与全链回读。
+
+## 12 · 09:52–10:02 PST 目标设备离线的控制面直证与值守可观测性（权威）
+
+本轮继续做**实际真机实测尝试**，并用第三方控制面把「为什么实测做不了」从推断升级为**设备侧直证**；同时把该信号接入值守，使恢复瞬间可区分「设备开机」与「通道抖动」。前半项目标（缺口梳理）已有的 `6751de4` 直接证据不变。
+
+### 12.1 本轮真机实测直证（仍被阻断）
+- `rp-live-probe.js` `17:53:36Z` 与 `18:01:24Z` 两次：`base=https://luolimo.gd.ddnsto.com`、`baseSource=default`、`title=DDNSTO 错误提示`、**1256 B**、正文「您的设备连接未知原因已下线，请在管理后台确认您的设备是否还在线」、`parityLoaded:false`、`navIds:[]`、同源 `/_api/` 4s `AbortError`。后者同刻 `curl` 为 `HTTP=000`（12s 超时），说明该代理层本身也在抖动。
+- 三路径同时探测：`ddnsto 503/1676 B`（错误提示页）、`192.168.50.1` 超时/502、`192.168.51.1` `200/88 B` `Main_Login` 重定向（另一台 TUF WiFi7，非目标）。`192.168.51.0/24` 全段 ping 扫后 ARP 仍只有原先 9 台主机，无新目标设备。
+- 生产判定器当下回执：`VERDICT: INCOMPLETE missing=install_pkg,overcommit1,bootstrap_running,parity_loaded,parity_sha,ui_six_pages,no_jump,measure,tap_tcp,tap_dns,tap_udp,tap_bypass,subs_refresh`（13 项全缺）；`NO_BASE_FILE_GOOD`（生产 base 未被 DRY-RUN 污染）。
+
+### 12.2 根因直证：目标路由器在控制面已离线约一天
+`/Applications/Tailscale.app/Contents/MacOS/Tailscale status --json` 的 peer 实读：
+```
+DNSName=rt-ax82u-8fd0.tail680b15.ts.net.  HostName=RT-AX82U-8FD0  OS=linux
+Online=False  Relay=sfo  LastSeen=2026-12-21T17:54:31.1Z  LastHandshake=0001-01-01T00:00:00Z
+AllowedIPs=[100.111.223.62/32, fd7a:115c:a1e0::929:df40/128, 192.168.50.1/32]
+```
+`192.168.50.1/32` 正是本机 `netstat -rn` 中走 `utun8`（Tailscale，`100.126.75.45`）的那条静态路由，由**目标设备自身**作为子网路由发布；节点 `Online=False` 与该 /32 的 100% 丢包、ddnsto「设备已下线」、LAN 无新主机三者互相印证。结论：**目标是设备侧断电/断网，需现场开机或接回网络，宿主机侧任何操作都无法恢复**，故「然后真机实测」在物理上不可完成，不伪造证据。
+
+### 12.3 值守可观测性升级（不改变恢复判据）
+- 新增只读探针 `rp-device-presence.py`：解析 `Tailscale status --json` 中 `rt-ax82u` 节点，产出 `DEVICE_PRESENCE {"at","backend","node","online","lastSeen","subnetRoute","tsIp","relay","verdict":DEVICE_ONLINE|DEVICE_OFFLINE|UNKNOWN,...}` 字面回执；节点缺失/CLI 失败一律 `UNKNOWN` 并带显式原因，**不猜**；不读凭据、不写设备、不打印 token。
+- `rp-channel-watch.sh` 在启动、每 `RP_PRESENCE_EVERY`（默认 12 轮 ≈5 分钟）、以及**恢复瞬间**调用 `presence_log` 追加回执。恢复判据**仍只由 HTTP 正文决定**（200 + >20000 B + 含 `routepanel`），`DEVICE_PRESENCE` 只是旁证，绝不触发链。
+- 新增 `rp-device-presence.test.sh` 18 项 PASS：离线/在线/节点缺失/CLI 失败四类桩、回执无密钥、值守注入点、判据未被削弱。集成演练注入 `RP_PRESENCE_BIN` 桩并新增 `device presence receipt logged` 断言，保持 DRY-RUN 不触碰真实控制面、不污染生产 base/verdict。
+- 真实重启值守使其生效：停 pid 75178 → 监督器 `09:58:06` 自愈拉起 `WATCH START pid=91166`，启动段同时出现 `DEVICE_PRESENCE ... "verdict": "DEVICE_OFFLINE"` 与 `CREDENTIALS_ENV_READY`；监督器 pid=75163 存活。值守日志现已持续记录目标设备控制面状态，设备开机时可与 ASP 恢复判据交叉验证。
+
+### 12.4 证据与边界
+- **十五套**本地回归 `SUITES_PASS=15 SUITE_FAILS=0`；集成 `INTEGRATION_FAILS=0`（含 `VERDICT: DELIVERY_READY` 正例与 `INCOMPLETE missing=tap_tcp` 负例）；`READINESS: INPUTS_READY all_16_step_dependencies_verified`；`sh -n rp-channel-watch.sh` OK。
+- 权威 Docker gate（`golang:1.26.11` + linux-arm64 Node v22.23.4）`COMMITTED_VERIFY_EXIT=0`、Node **135/135**、`Paired edition … OK 6144d3dcba07280a6bcd33c28002df7044cb9fb612648856f1cc317f1e51cf1e 2673220`（不变），日志 `/private/tmp/rp-gate-presence.log`。
+- 本轮**不产生** `VERDICT: DELIVERY_READY` 与全链回读。唯一解除条件：现场恢复 RT-AX82U-8FD0 供电/联网 → 值守识别真实 ASP → 16 步链 → 13 项字面证据全通过 → `VERDICT: DELIVERY_READY` 与全链回读。
