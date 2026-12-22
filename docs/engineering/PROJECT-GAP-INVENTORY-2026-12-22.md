@@ -463,3 +463,39 @@ cn.workbuddy.rp-diag-min : ProgramArguments=[/usr/bin/true], RunAtLoad=true
 
 ### 21.6 边界
 「整个项目完善」已落地测试夹具与值守凭据两项可验证改进；「然后真机实测」**仍未满足**（`VERDICT: INCOMPLETE` 14 项全缺、`NOT_READY`）。唯一解除条件同 §20.4：现场恢复 RT-AX82U V2 供电/联网，带凭据的常驻值守将自动跑 16 步链。
+
+## 22 · 12:01–12:45 PST 真机恢复、恢复链四项 P0 修复与 `VERDICT: DELIVERY_READY`（权威闭环）
+
+### 22.1 设备恢复与一手指证
+- 20:00:37Z 复核仍 `DEVICE_OFFLINE`（`lastSeen=2026-12-21T17:54:31.1Z`，`ddnsto 503/1676`，`192.168.50.1` 超时，`100.111.223.62` 超时，ARP 无目标设备）。
+- **12:01:15.999 PST 设备恢复在线**：`rp-device-presence.py` 输出 `DEVICE_ONLINE`（`relay=lax`、`tsIp=100.111.223.62`、`lastHandshake=2026-12-22T12:01:15.999746-08:00`）；`http://192.168.50.1/Main_Login.asp` 22349 B 识别 `RT-AX82U`；12:01:41 `ddnsto HTTP=200 size=88 match=login`，带凭据值守 `90794`/`90809` 自动触发 16 步恢复链（`RESUME ATTEMPT=1/3`）。
+
+### 22.2 恢复链四项真实 P0 缺陷（先红测、后修复，均限 /private/tmp/rp-device-tools 工具链；仓代码与待部署包 `6144d3dc…` 未变）
+1. **验证码误判**：真实 ASUS `Main_Login.asp` 始终含 `captcha_text` CSS/HTML，但 `captcha_on = (login_info.error_num >= 2 && error_status != "7" && error_status != "11")` 为 `false`（`error_num=0`、`lock_time` 倒计时）时并无验证码；`rp-device-login.py` 原 `'captcha_text' in login_page` 误报 `CAPTCHA_REQUIRED`，阻断官方 nonce 登录。`rp-device-login.test.sh` 先红（CASE G/H），新增 `captcha_active()` 解析 `captcha_on`/`login_info`/`captcha_enable`，保留 `captcha_on=true` 时硬停止；`rp-login-readback.js` 同步改为结合 `window.captcha_on` 与字段可见性。回归 22/22 PASS；`DEVICE_LOGIN_OK base=https://luolimo.gd.ddnsto.com captcha=none`，ASP 65491 B。
+2. **安装后瞬态 88 B 导致 bootstrap 中止**：`rp-delivery-resume.js` 单次 fetch 遇 `/Module_routepanel.asp` 88 B 登录跳转即 `CHANNEL_NOT_READY`。改为有界 10 次重试 + CDP cookie/UA 重注入 + reload；真机第 2 次探测 `len=57451 asp=true`，最终 `live: 内核运行中`。
+3. **CDP 注入会话按进程失效**：`asus_token` 与 UA override 作用域限于设置它的 ego-browser nodejs 进程；后续步骤在新进程 `page.reload()` 时落回 `Main_Login.asp`，导致 `subs_refresh`/`FINAL_STATE`/`full_chain_readback` 丢失。新增 `rp-auth.js` 的 `rpAuth(page)`，由 10 个链步骤在进程起始自包含重注入；单独复现 `rp-mc2gap-subs-check.js` 由报错转为 `"clicked":true` + `"Code":"refreshed"`。
+4. **上传/长链会话加固**：`rp-probe-upload.js` 改为与 `rp_diag.js` 一致的 awaited `File+FormData` + 3 次重试；`rp-resume-all.sh` 在 SHA 步骤后增加 6b 会话自愈；`rp-resume-readiness.test.py` 步骤数断言与 `DELIVERY_READY` 状态兼容（`READINESS: INPUTS_READY all_18_step_dependencies_verified`）。
+
+### 22.3 真机 14 项字面证据（`/private/tmp/rp-resume-all.log`，12:42:36–12:45:23 PST）
+| 契约项 | 真机原文字证 |
+| --- | --- |
+| `install_pkg` | `RoutePanel 0.4.0 已安装。已有配对请用原浏览器打开，首次使用请在十分钟内配对。`（包 2673220 B） |
+| `overcommit1` | `RP-OVERCOMMIT1-BEGIN` … `AFTER 1` |
+| `bootstrap_running` | `FINAL_STATE {"parity":true,"live":"内核运行中 ↓0 B/s ↑4.1 KiB/s","badge":"路由器模式运行中","toggle":"停止服务","note":"","lan":"已记录套用"}` |
+| `parity_loaded` | 同上 `"parity":true` |
+| `parity_sha` | `2e1d5273732b378025447f7d7a9bc00722fa26aac0b1bcf72120fe0a6ded7716  /koolshare/webs/Module_routepanel_parity.js` |
+| `ui_six_pages` | `rp-ui-check.js` / `rp-final-e2e.js` 输出 `"id": "navPrivacy"` 与六页 `navIds` |
+| `no_jump` | `"afterStatus": 200` |
+| `measure` | `"note": "带宽测速完成。"`、`"Code": "measured"` |
+| `tap_tcp` | `LAN_HTTP_OK exit_masked=35.212.143.x hash=d64ec95317e2aad0 frames=7` |
+| `tap_dns` | `DNS53_OK resp_len=116 id_match=true rcode=0 qd=1 an=4 hash=c78f61035ace src=192.168.50.x frames=5` |
+| `tap_udp` | `UDP123_OK resp_len=48 src=162.159.200.x dst_port=53123 mode=4 hash=ced3b7aecdd7 sent=1 frames=2` |
+| `tap_bypass` | `BYPASS_DONE target=10.200.0.x udp_sent=true tcp_sent=true udp_resp=0 tcp_resp=0 frames=1` |
+| `subs_refresh` | `"clicked": true` + `"Code":"refreshed"` |
+| `full_chain_readback` | `GAP_INVENTORY_READBACK {"url":"https://luolimo.gd.ddnsto.com/Module_routepanel.asp","title":"RoutePanel · 路由器管理","parityLoaded":true,"parityKeys":["subs","pool","rules","bandwidth","privacy","overview"],"navIds":["home","pool","subs","rules","bandwidth","navPrivacy","route"],"visibleButtons":["查看","检查更新","＋ 添加订阅","重新核对状态"],"uncollected":1,...}` |
+
+**判定**：`python3 -B rp-resume-verdict.py` → `VERDICT: DELIVERY_READY all_requirements_have_literal_evidence`；`/private/tmp/rp-delivery-ready.flag` 已生成；值守日志 `12:45:23 DELIVERY READY attempt=1`。
+
+### 22.4 回归与边界
+- E1/E3：`rp-device-login.test.sh` `DEVICE_LOGIN_REGRESSION_FAIL=0`（22/22）；`rp-resume-readiness.test.py` `INPUTS_READY all_18_step_dependencies_verified`；仓内代码与待部署包 `6144d3dc…` 未变，§20.3 的 Docker gate（EXIT=0、Node 135/135）与 `go test ./...` / `go vet ./...` 仍绑同一 SHA 有效。其余工具回归中 4 项 anti-pollution 断言因生产 base/verdict 已由「离线 INCOMPLETE」变为「在线 DELIVERY_READY」而按设计反转；`rp-local-ui.test.sh` 因 `rp-ui-head-check` 任务空间被关闭而失败，与本次改动无关。
+- 已关闭：§4 `L4-1`（新包真机部署 + 14 项字面证据全链复核 + `VERDICT: DELIVERY_READY` + 运行态交付）。仍开放：§1 L1（授权边界）、§2 L2（后端能力契约）、§3 L3（前端只读/设计决策）、§4 `L4-2`–`L4-7`（真实订阅耗时、DoH/DoT/DoQ/WebRTC、IPv6、长稳/重启演练）。设备侧 `GAP_INVENTORY_READBACK` 实测 `uncollected:1`、`usageLabel:true`、`expiryLabel:false`，与本清单 §2/§3 的代码审计结论一致。
