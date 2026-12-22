@@ -98,3 +98,26 @@
 - **真实自愈演练（非 dry-run）**：09:09:13 停止会话值守 pid 45075 → `09:09:28 SUPERVISOR WATCH MISSING pid=none, start watcher` → `WATCH START 2026-12-22 09:09:28 PST pid=47040`。当前核到 `SUPERVISOR_ALIVE_PID=46850`（后台句柄 `k1zYiW`）、`lock_pid=47040`、`WATCHER_ALIVE`，两者均为当下确认存活的进程句柄。
 - **LaunchAgent（跨登录/重启的更稳路径，UNVERIFIED）**：写入 `~/Library/LaunchAgents/cn.workbuddy.rp-channel-watch.plist`（`plutil -lint OK`；`ProgramArguments` 指向 supervisor，注入 `PATH`/`HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`，`RunAtLoad=true`，`KeepAlive.SuccessfulExit=false`，`ProcessType=Background`）。本环境 `launchctl bootstrap gui/501` 与 `user/501` 均返回 `Bootstrap failed: 5: Input/output error`（最小 plist 同样失败，属环境限制，非 plist 语法问题）；`launchctl print gui/501` 仅见 `cn.workbuddy.rp-channel-watch => enabled` 覆盖项，`launchctl list` 未列出作业，故**不能宣称 launchd 作业已运行**。plist 保留供下次登录由 launchd 自行加载，待登录后用 `launchctl print gui/501/cn.workbuddy.rp-channel-watch` 复核（E4 待验）。回滚：`launchctl bootout gui/501/cn.workbuddy.rp-channel-watch; rm ~/Library/LaunchAgents/cn.workbuddy.rp-channel-watch.plist`。
 - **诚实边界**：以上只强化「恢复时一定有进程接住并跑完全链」，**不产生任何真机证据**；09:0x 通道仍 `503/1676`，`VERDICT: INCOMPLETE` 13 项全缺，L4 全 UNKNOWN，真机实测未完成。
+
+## 9 · 09:13–09:24 PST 真机实测再尝试：LAN 直连路径、会话契约与恢复链加固（权威）
+
+本轮不满足于「继续等 ddnsto」，重新扫描宿主机网络后**找到并实测了一条新的可达路径**，据此做了真机登录、页面/API 回读，并修掉三个会让「通道恢复后全链仍失败」的真实缺陷。
+
+### 9.1 真机直证（本轮新增，非本地桩）
+- 局域网 `http://192.168.51.1/` 返回 **HTTP 200**（此前记录为不通），`/Main_Login.asp` 23181 B，标题 **「华硕无线路由器 TUF GAMING 小旋风 Pro WiFi7」**；`login_info = {error_num:0, error_status:1}` → 验证码未启用；登录协议为 `POST /get_Nonce.cgi`（JSON `{"id":...}`）→ `sha256(username:nonce:passwd:cnonce)` → `POST /login_v2.cgi` 表单。凭用户提供的凭据经环境变量传入（不落盘、不入仓）完成**真机登录成功**，得到 `asus_token`（HttpOnly，Netscape jar 必须带 `#HttpOnly_` 前缀 curl 才发送）。
+- **UA 绑定（真机直证）**：同一 token + 登录时 UA → `/index.asp` **105067 B、无登录重定向**；换成 curl 默认 UA 或 Python urllib UA → **88 B** `window.top.location.href='/Main_Login.asp'`。这解释了历史「cookie 导出后不可用」。
+- **该设备不是目标设备**：`/Module_routepanel.asp` 返回 404、`/_temp/soft_log.txt` 404、`/_api/` POST 返回 index 页（105067 B），说明**无软件中心、无 routepanel 模块**；型号为 WiFi7 TUF，与 `REAL-DEVICE-AX82U-TAKEOVER.md` 记录的 **RT-AX82U V2 / 3004.388.10_2** 不同。`192.168.51.0/24` 全量 80 端口扫描仅 `.1` 开放。
+- **目标设备仍不可达**：`192.168.50.1/32` 走 `utun8`（`netstat -rn` 静态路由），ping 100% 丢包、TCP/80 超时；`route -n delete` 需 root、`sudo -n` 被环境拒绝，无法绕过该 VPN 路由。ddnsto 三路径仍 `HTTP=503 SIZE=1676`（最后复核 09:23:48）。**因此真机实测（装包 → 六页/点击/测速 → 四链 TAP → 运行态交付）仍为未完成 / 被阻断**，不宣称 `VERDICT: DELIVERY_READY`。
+
+### 9.2 由直证暴露并修掉的三个缺陷
+1. **恢复链只看 ddnsto，LAN 路径永远不触发**：赋值守新增 `RP_PROBE_URLS` 附加候选（默认 `http://192.168.51.1/Module_routepanel.asp`），**仅接受「真实 ASP 页」**（200 + >20000 B + 含 `routepanel`）；附加候选上的 `Main_Login` 页**不得伪造恢复**（用另一台路由器的登录页做了负控）。命中时把 origin 写入 `RP_DEVICE_BASE_FILE`（`/private/tmp/rp-device-base.txt`），链据此切换同源；`rp-ensure-taskspace.js` 读该文件决定 `page.goto`。
+2. **登录态无法注入 ego-browser**：`asus_token` 是 HttpOnly 且绑 UA，链第 0 步现用 CDP `Network.setCookie` 注入 curl jar 中的 token，并用 `Emulation.setUserAgentOverride` 把浏览器 UA 对齐登录 UA；`rp-resume-all.sh` 的稳定性检查同样带 `-A "$ROUTER_UA"` 且默认指向 base 文件。凭据仍不写脚本/仓（沿用 §7 决策）。
+3. **DRY-RUN 污染生产 base 文件（P1，实测发现）**：集成演练命中本地真实 ASP 桩后把 `/private/tmp/rp-device-base.txt` 写成 `http://127.0.0.1:18068`，恢复后 15 步链会被导向测试桩而全败。已给 `rp-watch-auth.test.sh` / `rp-watch-lock.test.sh` / `rp-resume-chain-integration.test.sh` / `rp-lan-path.test.sh` 注入临时 `RP_DEVICE_BASE_FILE`，并在集成演练加「dry-run leaves production device base untouched」断言；删除污染文件，全套回归后确认 `NO_BASE_FILE_GOOD`。
+
+### 9.3 证据与当前运行态
+- 新回归 `rp-lan-path.test.sh` 8 项 PASS（LAN 真实 ASP 触发链 / 写正确 base / 发送 router UA 与 cookie / 登录页不伪造恢复 / 不写 base 与 flag）；十二套回归 `SUITES_PASS=12 SUITE_FAILS=0`；集成 `INTEGRATION_FAILS=0`（新增防污染断言）；就绪度 `all_15_step_dependencies_verified`；`sh -n` 双脚本 OK。
+- 修复后值守 `WATCH START 2026-12-22 09:21:55 PST pid=56890` 实测日志：`try=N http=503 size=1676 match=no url=https://luolimo.gd.ddnsto.com/...` 与 `extra http=404 match=no url=http://192.168.51.1/...` 交替，证实双路径探测生效且**不误判**（404 无 routepanel）。监督器 `SUPERVISOR START 2026-12-22 09:24:02 PST pid=60217`（后台句柄 `We8Pdh`）与 `lock_pid=56890 WATCHER_ALIVE` 均为当下确认存活句柄。
+- `VERDICT: INCOMPLETE missing=install_pkg,overcommit1,bootstrap_running,parity_loaded,parity_sha,ui_six_pages,no_jump,measure,tap_tcp,tap_dns,tap_udp,tap_bypass,subs_refresh`；无 `rp-delivery-ready.flag`；L4 全 UNKNOWN。
+
+### 9.4 边界
+本轮所有工作只提高「设备一恢复就能带正确登录态、走正确基址、跑完 15 步链」的确定性，**不产生目标设备真机证据**。唯一解除条件仍是目标 RT-AX82U V2 的外网 / ddnsto 恢复（或 `192.168.50.1` 可达），随后 13 项字面证据全通过才打印 `VERDICT: DELIVERY_READY` 与全链回读。
