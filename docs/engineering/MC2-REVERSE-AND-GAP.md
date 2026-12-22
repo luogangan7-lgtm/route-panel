@@ -62,3 +62,17 @@
 3. `rp-delivery-resume.js`（在 `rp-device-tools/`）重载插件页、核对状态并按需自举到运行中；随后 `rp-ui-check.js` / `rp-click-check.js` / `rp-final-e2e.js` 复核六页 UI、点击不跳、带宽测速，`diag_final_tap.sh` 复核路由模式四链 TAP。
 4. `cd /private/tmp && ego-browser nodejs < rp-mc2gap-subs-check.js`：订阅管理页应显示真实「最近同步」与按来源「检查更新」按钮；点击后抓 `crypto.subtle.decrypt` 明文回执确认 `refreshed`，并回读「最近同步」是否变化、总览用量卡是否同步。
 5. 保持运行态交付；停止/还原只作为验收动作。
+
+**值守已就位（2026-12-22 07:2x PST）**：`/private/tmp/rp-device-tools/rp-channel-watch.sh` 作为后台进程每 25 秒探测一次 `/Module_routepanel.asp`，判据为 HTTP 200、正文 > 20000 B 且含 `routepanel`（排除 1676 B 的 DDNSTO 503 错误页）；一旦恢复即自动执行 `rp-resume-all.sh`（上述 1–4 步全链 + parity SHA 回读 + 最终运行态回读），日志写 `/private/tmp/rp-channel-watch.log` 与 `/private/tmp/rp-resume-all.log`。这是「有进程句柄的已验证等待」，不是空等轮询；进程结束前不会宣称复核完成。
+
+## 7 · M8 补齐方案（待授权，未实现）
+
+现行契约明确**不授权**注册开机项/常驻入口：`docs/adr/0002-standalone.md`「把这份配置应用到设备、改写路由或注册开机项仍须单独授权和验证。本决定不授权这些动作」；`docs/architecture/BASELINE.md`「设备接管、重刷固件、重配远程入口、常驻外置盘…均不在本次权限内」；`docs/engineering/CENTER.md` §169「软件中心的管理程序只在处理配对命令时解到内存盘，没有可以在开机时复核并重新套用已确认规则的常驻入口，所以开机项只做安全登记和撤销」。按冲突优先级（gate/契约 > 原话），即使 `/goal` 要求「补足整个系统的不足」，也不能越过 ADR 直接写开机拉起逻辑。
+
+若后续单独授权，最小可验证路径为：
+
+1. 新增常驻入口：在已确认的私有状态目录 `/jffs/routepanel-center` 下保存开机复核所需的最小规格（沿用 `routernet` marker 的接口/LAN/端口），由 `/jffs/scripts/services-start` 的标记块调用一个**只复核不猜写**的 helper；helper 先校验已保存的已确认版本与内核原件摘要，再调用现有 `listenPanel`/`networkLifecycle` 路径，禁止直接 iptables/nvram。
+2. 保持现有安全性质：`InstallBootHook` 的备份/加锁/字节比对不变；helper 失败即 `exit 1`，不半套接管、不改 dnsmasq、不回显凭据。
+3. 验收需真机断电/重启演练：重启后核对 `overcommit_memory` 固件默认值、engine cache 是否需重传、已确认版本是否自动生效、规则是否完整（marker + 链 + 集合 + ip rule 159 全项一致）；未通过则回退到「开机只登记，用户手动点启动」的现行形态。
+
+在授权与演练证据出现前，M8 保持 UNKNOWN，不宣称「重启后整个系统可用」。
