@@ -8,6 +8,9 @@
 
 ### 修复
 
+- **带宽实测读数丢失（真机 `unknown` → `timeout` → `measured`）**：`panel_linux.go` 拆出 `viewFrom` 让只读观测复用动作前已验证的 status，避免测速窗口期间二次 `inspect()` 失败把成功读数变成 `unknown`；`center_linux.go` 增加 `panelRequestBudget=15s`（`sendPanel` context 与 `listenPanel` deadline，原 4s 会截断 `observe_measure` 回执）；`observe_linux.go` measure 动作超时 3s→6s；`internal/telemetry/adapters/mihomo/center.go` `readCtx` 400ms→1s、`windowCtx` 2s→4s（真机 `/traffic` 两帧约 1s 间隔）。新增 `TestPanelObserveMeasureKeepsReadingWhenStatusRereadFails`、`TestPanelRequestBudgetCoversObserveWindow` 回归测试。
+- **带宽实测页面不显示 0 读数**：`center-parity.js` 数值守卫兼容十进制字符串（后端回执 `DownloadBPS:"0"`），页面从「本次读数未知」改为「本次读数 0 B/s」；先写红测复现再修，`center.test.cjs` 新增对应用例。
+- **HEX-COVERAGE 被 Python 字节码污染**：`architecture/boundaries_test.go` 跳过 `__pycache__` 目录，`.gitignore` 增加 `__pycache__/` 与 `*.pyc`。
 - **控制页点击跳动 / HTTP 双同意路径崩溃**：`center.js` 修正 `voidFo`→`void Fo` 笔误（此前在 HTTP 双同意路径抛 `voidFo is not defined`）；section 切换才滚顶、同 section 状态更新保持滚动位置且不折叠面板；`center.css` 滚动条稳定槽。新增 center.test 用例覆盖，Node 测试 125/125，真机复核通过（见 PROJECT-PROGRESS 深夜收口段）。
 - **回环 apply 残留路由规则**：`panel_linux.go` 在回环配置 apply 前清理旧接管规则，清理失败即停内核返回 `network_unavailable`；新增两条单测（正常清理 / 清理失败停内核）。
 
@@ -34,6 +37,7 @@
 
 ### 真机验证
 
+- **最终包 `661f5dbee…` 完整 E2E（2026-12-22，通过）**：离线安装 → 启动 → 六页 UI 对标 Figma（含 `EMPTY` 空态）→ 点击不跳 → 带宽实测 `measured` → 路由模式四链 TAP 接管（节点出口 `d64ec95317e2aad0`、DNS53/UDP123/bypass、计数器从 0 增长）→ 停止 → 现场还原。设备 parity JS SHA 与仓内一致，代理取回 100,000 B；权威 gate `EXIT=0`、Node 134/134。见 [BUILD13-FINAL-DEVICE-E2E.md](docs/engineering/BUILD13-FINAL-DEVICE-E2E.md) 与 [UI-PARITY-IMPLEMENTATION.md](docs/design/UI-PARITY-IMPLEMENTATION.md) §4。
 - **build12 UI 烟测（通过）**：e4ee5e5 build12 2668288；中文 DNS 标签、来源池成员文本、engine_memory 新文案、运行中/带宽实测页均正常；重试后待核对问题解除（瞬态）。
 - **build11 第二时段吞吐采样**：08:14–08:16，代理 16,201 B/s（90s 超时，1.46/3MB）vs 直连 846,855 B/s（3.54s）；对比 04:14 的 25,891 / 370,459 B/s。C9 部分（多节点未测）。
 - **build11 卸载残留核对（C7 部分）**：ks_app_remove 后 jffs free 26420KB；仅留 /jffs/routepanel-center config 与 /tmp engine 缓存；boot hook、koolshare bin、scripts 无残留；重装成功回版本6。见 BUILD11-UNINSTALL-RESIDUE.md。

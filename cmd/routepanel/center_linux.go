@@ -37,6 +37,12 @@ func main() {
 
 var requestID = regexp.MustCompile("^[0-9]{8}$")
 
+// panelRequestBudget bounds one software-center call on both sides of the
+// broker socket. observe_measure needs a 6s controller window plus a 2s
+// status read on each side of the action; the old 4s deadline cut the reply
+// off and rpcPanel turned a successful measurement into "unknown".
+const panelRequestBudget = 15 * time.Second
+
 // Use the software center's loopback callback directly. A lost reply must
 // never redirect, retry the command or produce a second, conflicting result.
 func postPanelReply(tr http.RoundTripper, id, answer string) bool {
@@ -143,7 +149,7 @@ func broker(f center.Files) string { return filepath.Join(f.Run, "broker") }
 
 // Retry only the connection, never a command whose outcome is unknown.
 func sendPanel(f center.Files, body []byte) []byte {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), panelRequestBudget)
 	defer cancel()
 	end, _ := ctx.Deadline()
 	c, err := standalone.DialLocal(ctx, broker(f))
@@ -384,7 +390,7 @@ func listenPanel(ctx context.Context, f center.Files) error {
 			return err
 		}
 		quit := false
-		if standalone.LocalOwner(c) && c.SetDeadline(time.Now().Add(4*time.Second)) == nil {
+		if standalone.LocalOwner(c) && c.SetDeadline(time.Now().Add(panelRequestBudget)) == nil {
 			b, e := io.ReadAll(io.LimitReader(c, 16385))
 			if e == nil && len(b) <= 16384 {
 				var out []byte

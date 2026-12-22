@@ -17,3 +17,5 @@
 *.zip
 *.fig
 node_modules/
+__pycache__/
+*.pyc

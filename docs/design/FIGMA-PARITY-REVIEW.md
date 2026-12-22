@@ -213,4 +213,15 @@
 
 ## 7 · 后续实现（同日，已落到代码）
 
-本报告第 6 节的 P0 落差已由本地实现收口，详见 [UI-PARITY-IMPLEMENTATION.md](UI-PARITY-IMPLEMENTATION.md)：六页分别补上流量/用量/切换、候选订阅+节点表、来源总表、规则表、测速预算/路径、隐私三层证据；P1 内部字段措辞改为负向断言禁止外露。为守住 65536 B 页面预算，新增渲染逻辑拆到 `webs/Module_routepanel_parity.js`，内联页 65289 B。Figma 侧 `PV`/`P` 矛盾与后端缺失字段仍按本报告保留为未解决项。
+本报告第 6 节的 P0 落差已由本地实现收口，详见 [UI-PARITY-IMPLEMENTATION.md](UI-PARITY-IMPLEMENTATION.md)：六页分别补上流量/用量/切换、候选订阅+节点表、来源总表、规则表、测速预算/路径、隐私三层证据；P1 内部字段措辞改为负向断言禁止外露。为守住 65536 B 页面预算，新增渲染逻辑拆到 `webs/Module_routepanel_parity.js`，内联页首轮 65289 B、最终 65491 B。Figma 侧 `PV`/`P` 矛盾与后端缺失字段仍按本报告保留为未解决项。
+
+## 8 · 真机视觉与可用性复核（2026-12-22，最终包）
+
+第 6 节 P0/P1 的「落到代码」与「在设备上成立」是两件事，后者已于最终包 `661f5dbee…` 在 RT-AX82U V2 上复核：
+
+- `/Module_routepanel_parity.js` 实机可达、SHA-256 与仓内一致、`window.RPParity` 加载成功；ASP 65,491/65,536 B。
+- 有 Router 数据的路由模式下逐页复核六页标题/卡片/表格/按钮，正文无内部字段外露（宽松正则命中的是折叠的「配置摘要」文本，见 [BUILD13-FINAL-DEVICE-E2E.md](../engineering/BUILD13-FINAL-DEVICE-E2E.md) §3）。
+- 第 3.3 节 `EMPTY 69:733` 的三步引导与两颗 CTA 已在 `center-parity.js` 的 `empty()` 实现，真机截图 `previews/device-final-empty-pool.png` 与 Figma `figma-empty-no-router.png` 一致；样式 `.paritySteps/.parityNote` 已入库。
+- 点击不跳（`scrollY=200` 状态刷新/当前导航保持 200）与 `Figma EMPTY parity` 用例在设备与 `center.test.cjs` 双重回归。
+
+证据与仍存边界见 [BUILD13-FINAL-DEVICE-E2E.md](../engineering/BUILD13-FINAL-DEVICE-E2E.md) 与 [UI-PARITY-IMPLEMENTATION.md](UI-PARITY-IMPLEMENTATION.md) §4；本报告第 6 节的 P0/P1 第 1、2 项至此关闭，第 3–6 项仍为设计侧未决项。

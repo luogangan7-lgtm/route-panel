@@ -26,7 +26,9 @@
 | 整套 E2E | 06:12–06:15 用用户订阅链接：启动前置一键 → 录入 e2e 来源（版本 5）→ 四链 TAP 通过 → 删除（版本 6）→ 停止还原 | REAL-DEVICE 整套 E2E 段（#224） |
 | Figma 设计 | dsh-to-figma 0.5.0 接入 Figma 文件（27 Frame）；补 4 个缺失设计（PV/SM/PRM/PRC）；缺口分析 [UI-GAP-ANALYSIS.md](../design/UI-GAP-ANALYSIS.md) | Figma + docs |
 
-## 当前 UI 缺口（详见 UI-GAP-ANALYSIS.md）
+## 当前 UI 缺口（历史记录，已收口）
+
+> 以下为 2026-12-21 初版现状；六页 UI 已按 Figma 补齐并在最终包真机验收，见文末「最终收口」与 [UI-PARITY-IMPLEMENTATION.md](../design/UI-PARITY-IMPLEMENTATION.md)。
 
 - Figma 六页导航（网络总览 / 订阅池 / 订阅管理 / 分流规则 / 带宽实测 / 隐私检查）只实现了一部分；实际只有三个 tab。
 - 订阅池、分流规则、带宽实测三个设计页完全未实现；隐私检查缺设计与实现（本轮已补设计）。
@@ -37,7 +39,7 @@
 - 开机自启（当前 boot:false，boot hook 只安全登记）；断电/崩溃恢复演练。
 - 长于 10 分钟稳定性、多时段/多节点吞吐、>2 终端/真实 OS 终端并发；DoH/DoT/WebRTC。
 - 启用 IPv6 的配置下的验证；卸载残留/升级空间长期策略。
-- Figma 缺失页面（PV/SM/PRM/PRC）已设计但尚未落回 HTML/JS 实现。
+- Figma 的 `PV`/`SM`/`PRM`/`PRC` 四帧仍是设计稿，未逐帧做成独立交互页；六页 IA 的信息层级已由 `center-parity.js` 承接（详见最终收口）。
 
 ## 关键文档
 
@@ -67,4 +69,14 @@
 - **六页 UI 已按 Figma 补信息层级**：总览（出口/60秒流量/切换/用量/分流隐私入口）、订阅池（候选范围+节点表+延迟检测）、订阅管理（来源总表+协作说明）、分流规则（规则组表+检查更新）、带宽实测（路径预算+预检+流量警告）、隐私检查（三类证据+终端复测）。旧内部字段串改为禁止外露的负向断言；点击不跳动行为保留。完整映射、截图与诚实边界见 [UI-PARITY-IMPLEMENTATION.md](../design/UI-PARITY-IMPLEMENTATION.md)。
 - **体积决策**：ASP 硬预算 65536 B，基线仅余 37 B；新增渲染逻辑拆到 `webs/Module_routepanel_parity.js`，CSP 放开 `'self'`，内联页 65289 B（余 247 B）；`verify.py` 包键、`architecture/boundaries_test.go` 覆盖白名单、测试 VM 加载顺序同步更新。
 - **权威 gate（Go 1.26.11，改动树）**：`scripts/dev/verify` EXIT=0；Node 131/131（center 62/62，本轮 6 条红测→绿）；配对包 `6711d80f…` / 2672555 B。首批直接内联实现因 76974 B 超限被门禁拦下，已按上述决策重构后转绿。
-- **真机状态**：本轮代码变更尚未部署到 RT-AX82U V2；外部 parity 脚本路径 `/Module_routepanel_parity.js` 的可达性需部署后复核，未复核前不能把本轮 UI 标为设备验收通过。
+- **真机状态（当时）**：本轮代码变更尚未部署到 RT-AX82U V2；外部 parity 脚本路径 `/Module_routepanel_parity.js` 的可达性需部署后复核，未复核前不能把本轮 UI 标为设备验收通过。**该待办已由文末「最终收口（2026-12-22）」关闭。**
+
+## 最终收口（2026-12-22 · 真机可用 + UI 对标 Figma + 自动真机测试）
+
+完整回执：[BUILD13-FINAL-DEVICE-E2E.md](BUILD13-FINAL-DEVICE-E2E.md)。
+
+- **最终包**：`661f5dbee2c8f1dd7d7798702db80fcf4c224ef459ef889188bc7a92570bf912` / 2,672,988 B；权威 gate（Go 1.26.11 + linux-arm64 Node v22.23.4）`EXIT=0`，Node **134/134**，ASP 65,491/65,536 B。
+- **设备验收**：离线安装成功（dbus `install=1 version=0.4.0`）→ 启动服务 → 六页 UI 逐页对标 → 点击不跳（`APP_NO_JUMP`）→ 带宽测速 `measured` 且显示 `本次读数0 B/s` → 路由模式四链 TAP 接管（`LAN_HTTP_OK hash=d64ec95317e2aad0`、`DNS53_OK`、`UDP123_OK`、`BYPASS_DONE`、计数器从 0 增长）→ 停止 → 现场还原（nvram 原值 / overcommit=2 / user_reserve=15459，规则全清）。代理功能 `curl --proxy 127.0.0.1:28741` 取回 100,000 B。
+- **外部脚本**：设备 `/koolshare/webs/Module_routepanel_parity.js` SHA-256 `1a2244eb…b6806cc` 与仓内一致，`window.RPParity` 加载成功；Figma `EMPTY` 空态（三步引导 + CTA）在真机呈现并有截图。
+- **本轮修复并回归**：`viewFrom` 复用已验证状态、`panelRequestBudget=15s`、`observeAct` measure 6s、mihomo `readCtx=1s`/`windowCtx=4s`、`center-parity.js` 十进制字符串读数守卫、`__pycache__` 不污染 HEX-COVERAGE。
+- **仍为 UNKNOWN**：真实 OS 终端浏览器、>2 终端并发、开机自启/断电恢复、IPv6、DoH/DoT/WebRTC、长稳与多时段吞吐、后端用量/到期/规则顺序/测速档位字段。

@@ -141,6 +141,14 @@ func (p *panel) view(code string) panelView {
 		p.attachEvents(&v)
 		return v
 	}
+	return p.viewFrom(code, r)
+}
+
+// viewFrom builds a view from an already verified status reply. Read-only
+// observe actions reuse the reply they validated before contacting the
+// controller: a second status round-trip can fail while the measurement
+// window is open and would turn a successful reading into "unknown".
+func (p *panel) viewFrom(code string, r standalone.Reply) panelView {
 	v := panelView{Code: code, Revision: r.Revision, Running: r.Running, Ready: p.done != nil, Known: true}
 	if r.Status == "readback_required" {
 		v.Code, v.Recovery, v.Known = "recovery", r.RecoveryID, false

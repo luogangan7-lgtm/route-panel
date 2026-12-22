@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,6 +155,36 @@ func TestPanelObserveMeasureFailure(t *testing.T) {
 			t.Fatalf("%s: %s", tc.result, raw)
 		}
 	}
+}
+
+func TestPanelObserveMeasureKeepsReadingWhenStatusRereadFails(t *testing.T) {
+	home := t.TempDir()
+	run := t.TempDir()
+	if os.Chmod(home, 0700) != nil || os.Chmod(run, 0700) != nil {
+		t.Fatal("private dirs")
+	}
+	measured := domain.Measure{State: domain.Observed, DownloadBPS: 25000, Bytes: 25000, Millis: 1000, Source: domain.MeasureSource, AtMS: 1700000000000}
+	fake := &fakeCenter{status: domain.CenterStatus{State: domain.Observed, Version: "v1.19.35"}}
+	fake.result = domain.CenterResult{Code: "ok", Measure: &measured}
+	calls := 0
+	p := &panel{ctx: context.Background(), files: center.Files{Home: home, Run: run}, centerTest: fake,
+		engine: func(r standalone.Request) (standalone.Reply, error) {
+			calls++
+			// The manager is briefly unreachable right after the measurement
+			// window; only a reread after the reading must not be required.
+			if calls >= 3 {
+				return standalone.Reply{}, errors.New("manager busy")
+			}
+			return standalone.Reply{Status: "ok", Running: true, Revision: 0, PID: 77}, nil
+		}}
+	s := service{p: p, code: "idle"}
+	raw, _ := s.request([]byte(`{"Action":"observe_measure"}`))
+	var view panelView
+	if json.Unmarshal(raw, &view) != nil || view.Code != "measured" || view.Measure == nil ||
+		view.Measure.DownloadBPS != 25000 || !view.Known || len(fake.acts) != 1 || calls != 2 {
+		t.Fatalf("measure lost its reading: calls=%d acts=%d %s", calls, len(fake.acts), raw)
+	}
+	assertNoSecret(t, string(raw))
 }
 
 func TestPanelControllerSecret(t *testing.T) {

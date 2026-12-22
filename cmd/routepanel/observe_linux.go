@@ -157,14 +157,16 @@ func (p *panel) observeAct(c panelCommand) panelView {
 	}
 	timeout := 2500 * time.Millisecond
 	if op.Kind == "measure" {
-		timeout = 3000 * time.Millisecond
+		// A real RT-AX82U needs two /traffic frames (~1s apart) plus the
+		// controller handshake; 3s produced a "timeout" reading on device.
+		timeout = 6 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	res := api.CenterAct(ctx, op)
 	cancel()
 	code := observeCode(op.Kind, res.Code)
 	p.remember(c.Action, code)
-	v := p.view(code)
+	v := p.viewFrom(code, prev)
 	v.DelayMS = res.DelayMS
 	v.Measure = res.Measure
 	return v

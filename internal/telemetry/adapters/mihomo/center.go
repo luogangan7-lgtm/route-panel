@@ -185,7 +185,7 @@ func (c *Client) measure(ctx context.Context) domain.CenterResult {
 		m.seen = time.Time{}
 		m.mu.Unlock()
 	}()
-	readCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	readCtx, cancel := context.WithTimeout(ctx, time.Second)
 	view, _ := c.readCenter(readCtx)
 	cancel()
 	m.mu.Lock()
@@ -199,7 +199,7 @@ func (c *Client) measure(ctx context.Context) domain.CenterResult {
 		return measureFail(actCode(reason), reason)
 	}
 	delay := latestDelay(view.Providers)
-	windowCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+	windowCtx, stop := context.WithTimeout(ctx, 4*time.Second)
 	defer stop()
 	session, why := c.connect(windowCtx)
 	if why != "" {

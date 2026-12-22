@@ -1396,6 +1396,28 @@ test("six-section nav: 隐私检查 keeps unknown readings unknown when Router i
   assert.match(flat(el("moreBody")),/还没有路由器配置/);
 });
 
+test("Figma EMPTY parity: no-router pages show designed steps, CTAs and scope note", async () => {
+  const {el} = await session([paired]);
+  const labels = ["尚未配置","还没有路由器配置","先添加订阅并建立节点池","1 添加来源","2 建立节点池",
+    "3 核对当前出口","编辑路由配置后，再回到这里核对","同一空态也适用于 分流规则、带宽实测、隐私检查 页"];
+  for (const nav of ["pool","subs","rules","navPrivacy"]) {
+    await el(nav).onclick();
+    assert.equal(el(nav).getAttribute("aria-current"),"page");
+    const text = flat(el("moreBody"));
+    for (const label of labels) assert.match(text,new RegExp(label.replace(/[.?，、]/g,"\\$&")));
+    const actions = flat(el("moreActions"));
+    assert.match(actions,/编辑路由配置/);
+    assert.match(actions,/管理订阅/);
+    assert.equal(el("emptyRoute").className,"primary");
+  }
+  await el("emptyRoute").onclick();
+  assert.equal(el("router").hidden,false);
+  await el("navPrivacy").onclick();
+  await el("emptySubs").onclick();
+  assert.equal(el("edit").hidden,false);
+  assert.equal(el("routerSourceManager").hidden,true,"无路由器配置时不暴露订阅链接管理");
+});
+
 test("six-section nav: returning to 网络总览 clears the extra nav page highlight", async () => {
   const {el} = await session([routerState()]);
   await el("pool").onclick();
@@ -1613,6 +1635,29 @@ test("Figma parity: 分流规则 presents a rule-set table with update and edit 
   assert.equal(calls.at(-1).Action,"observe_refresh");
   await el("rulesEdit").onclick();
   assert.equal(el("router").hidden,false);
+});
+
+test("Figma parity: 带宽实测 shows the measured reading from the action view", async () => {
+  const measured = {...observeState(), Code:"measured", Measure:{State:"observed", DownloadBPS:25000,
+    Bytes:25000, Millis:1000, Source:"controller", AtMS:1700000000000, DelayMS:35}};
+  const {el} = await session([measured]);
+  await el("bandwidth").onclick();
+  const text = flat(el("moreBody"));
+  assert.match(text,/本次读数/);
+  assert.match(text,/24\.4 KiB\/s/);
+  assert.match(text,/1000 ms/);
+  assert.match(text,/35 ms/);
+});
+
+test("Figma parity: 带宽实测 shows a zero reading returned as a decimal string", async () => {
+  const measured = {...observeState(), Code:"measured", Measure:{State:"observed", DownloadBPS:"0",
+    Bytes:"0", Millis:999, Source:"controller", AtMS:1700000000000, DelayMS:35}};
+  const {el} = await session([measured]);
+  await el("bandwidth").onclick();
+  const rows = flat(el("moreBody"));
+  assert.match(rows,/本次读数0 B\/s/);
+  assert.match(rows,/999 ms/);
+  assert.doesNotMatch(rows,/本次读数未知/);
 });
 
 test("Figma parity: 带宽实测 explains path, budget and traffic cost", async () => {

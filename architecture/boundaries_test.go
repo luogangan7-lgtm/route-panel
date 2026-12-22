@@ -134,7 +134,7 @@ func TestArchitecture(t *testing.T) {
 			return err
 		}
 		if d.IsDir() {
-			if n == ".git" || n == ".workbuddy" {
+			if n == ".git" || n == ".workbuddy" || d.Name() == "__pycache__" {
 				return fs.SkipDir
 			}
 			return nil
