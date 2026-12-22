@@ -120,3 +120,6 @@
 
 ## 2026-12-22 10:0x · 状态更新
 **10:0x 状态更新（覆盖上文旧句柄/步数）**：真机实测仍被阻断，且已升级为设备侧直证 —— Tailscale peer `RT-AX82U-8FD0` `Online=False`、`LastSeen=2026-12-21T17:54:31.1Z`、发布 `192.168.50.1/32`；ddnsto 返回「设备连接未知原因已下线」。两次 `rp-live-probe.js`（17:53:36Z / 18:01:24Z）均 `DDNSTO 错误提示` 1256 B、`parityLoaded:false`、`/_api/` `AbortError`；`VERDICT: INCOMPLETE`（13 项全缺）。本轮新增 `rp-device-presence.py` + `rp-device-presence.test.sh`（18 项 PASS）把控制面状态写入值守日志，**十五套**回归 `SUITE_FAILS=0`、集成 `INTEGRATION_FAILS=0`、就绪度 `all_16_step_dependencies_verified`，权威 gate `EXIT=0`/Node 135/135/配对包 `6144d3dc…`/2673220 不变。值守 `pid=91166` 与监督器 `pid=75163` 存活，凭据 env 就绪。详见 `PROJECT-GAP-INVENTORY-2026-12-22.md` §12（权威）；现场恢复设备后 16 步链才能给出 `VERDICT: DELIVERY_READY`。
+
+## 2026-12-22 10:1x · 状态更新
+**10:1x 状态更新**：真机实测仍被目标设备断电阻断（Tailscale `Online=False`、ddnsto 503/1676、`VERDICT: INCOMPLETE` 13 项全缺）。本轮修恢复链 P0：第 0 步过滤 `#` 开头行导致读不到第 0a 步写回的 `#HttpOnly_` cookie（真实回执 `AUTH no-token-in-jar`），改为 Netscape 7 列解析 + 域校验；红测 6 FAIL → 绿测 8 项 PASS（真实 ego-browser 实测请求带 token）。十六套回归 `SUITE_FAILS=0`、集成 `INTEGRATION_FAILS=0`、就绪度 `all_16_step_dependencies_verified`、权威 gate `EXIT=0`/Node 135/135/`6144d3dc…` 2673220 不变。详见 `PROJECT-GAP-INVENTORY-2026-12-22.md` §13（权威）。

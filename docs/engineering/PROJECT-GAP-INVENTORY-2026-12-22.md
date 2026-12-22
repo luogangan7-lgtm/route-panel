@@ -203,3 +203,33 @@ AllowedIPs=[100.111.223.62/32, fd7a:115c:a1e0::929:df40/128, 192.168.50.1/32]
 - **十五套**本地回归 `SUITES_PASS=15 SUITE_FAILS=0`；集成 `INTEGRATION_FAILS=0`（含 `VERDICT: DELIVERY_READY` 正例与 `INCOMPLETE missing=tap_tcp` 负例）；`READINESS: INPUTS_READY all_16_step_dependencies_verified`；`sh -n rp-channel-watch.sh` OK。
 - 权威 Docker gate（`golang:1.26.11` + linux-arm64 Node v22.23.4）`COMMITTED_VERIFY_EXIT=0`、Node **135/135**、`Paired edition … OK 6144d3dcba07280a6bcd33c28002df7044cb9fb612648856f1cc317f1e51cf1e 2673220`（不变），日志 `/private/tmp/rp-gate-presence.log`。
 - 本轮**不产生** `VERDICT: DELIVERY_READY` 与全链回读。唯一解除条件：现场恢复 RT-AX82U-8FD0 供电/联网 → 值守识别真实 ASP → 16 步链 → 13 项字面证据全通过 → `VERDICT: DELIVERY_READY` 与全链回读。
+
+## 13 · 10:05–10:11 PST 恢复链 P0：第 0a 步写入的 HttpOnly cookie 第 0 步读不到（权威）
+
+本轮先复核状态（设备仍在控制面 `Online=False`、ddnsto `503/1676`、值守 try=17 三路径不误判、`VERDICT: INCOMPLETE` 13 项全缺），随后**审计 16 步链的真实跨步契约**，发现一个会让「设备恢复后仍拿不到 `VERDICT: DELIVERY_READY`」的真实 P0 并修复。这是可自行完成、不依赖设备侧的授权工作，故不空等。
+
+### 13.1 P0 直证（运行时回执，非推断）
+运行**真实** `rp-ensure-taskspace.js`（链第 0 步）得：
+```
+TASKSPACE_READY routepanel-final-verify reused p1 [p1 "DDNSTO 错误提示"]
+DEVICE_BASE https://luolimo.gd.ddnsto.com AUTH no-token-in-jar
+```
+`router-cookies-ddnsto.txt` 内容（token 脱敏）：`#HttpOnly_192.168.51.1	FALSE	/	FALSE	0	asus_token	<…>`；`grep 'asus_token' | grep -v '^#' | wc -l` = **0**。第 0 步原代码 `jar.split('\n').find(l => /asus_token/.test(l) && !l.startsWith('#'))` **把 curl 必需的 `#HttpOnly_` 前缀行整行排除**，因此 `token=''` → 不注入 cookie。§11 新增的第 0a 步 `rp-device-login.py` 同样按 curl 规范写 `#HttpOnly_<host>` 行；也就是说 **设备恢复 → 0a 取到新 token 写回 jar → 第 0 步仍读不到 → 后续所有 `/_api/`、`/_upload` 全变 88 B `Main_Login` 重定向 → 16 步链全败、13 项判定恒 INCOMPLETE**。§11 修的「跨域 token」只解决 0a 的写入端，没解决 0 步的读取端。
+
+### 13.2 修复
+- `rp-ensure-taskspace.js` 改为解析 Netscape 7 列格式：跳过注释行（严格 `#` + 空白，不再误伤 `#HttpOnly_`），对 `asus_token` 行先 `replace(/^#HttpOnly_/, '')` 再按 `\t` 切分，取 `parts[0]` 为域、`parts[6]` 为 token；UA 对齐提前到 cookie 处理之前执行。
+- 新增**域校验**：`domain !== new URL(base).hostname` 时打印 `AUTH jar-domain-mismatch` 并拒绝注入，从读取端也堵死 §11 的「另一台路由器 token 注入目标域」。
+- 恢复判据、链步数（16）、凭据边界（env 只读、验证码硬停、token 脱敏）全部不变。
+
+### 13.3 红测 → 绿测（真实 ego-browser，非桩重实现）
+新增 `rp-taskspace-httponly.test.sh`：因 `ego-browser nodejs` 运行时 `process.env` 不暴露宿主 env（本轮复测 `ENVPROBE ... undefined`），用 sed 仅替换生产脚本的两个路径常量生成临时副本，**运行的仍是生产脚本本体**；本地 ASP 桩显式返回 `text/html`（`.asp` 无 MIME 会让浏览器下载并报 `net::ERR_ABORTED`），真实 ego-browser 执行。
+- 红测（未修复）：`TASKSPACE_HTTPONLY_TEST_FAILS=6`（A1 注入、A3 请求带 token、B1 域不匹配、C1/C2/C3 静态契约全 FAIL；A2 真实任务空间自举 PASS，排除测试本身失效）。
+- 修复中一度新引入「注释正则 `/^#\s*(Netscape|http|…)/i` 误把 `#HttpOnly_` 当注释跳过」的假绿，改为 `/^#\s/` 后消除。
+- 绿测：**8 项全 PASS** —— A1 `AUTH cdp-cookie-injected`、A3 桩服务器实收到 `asus_token=TESTTOKEN_HTTPONLY_A`、B1 `AUTH jar-domain-mismatch` 且 B2 外来 token 从未发往目标、C1/C2/C3 静态契约。
+- 生产态复核：用真实 `rp-ensure-taskspace.js` 跑当前 jar 得 `AUTH jar-domain-mismatch`（不再是误导性的 `no-token-in-jar`），jar 内容未被改动。
+- 集成演练加两条静态契约断言（`step0 script parses #HttpOnly_ jar` / `guards cookie domain`），`INTEGRATION_FAILS=0`。
+
+### 13.4 证据与边界
+- **十六套**本地回归 `SUITES_PASS=16 SUITE_FAILS=0`；就绪度 `INPUTS_READY all_16_step_dependencies_verified`；权威 Docker gate（golang:1.26.11 + linux-arm64 Node v22.23.4）`COMMITTED_VERIFY_EXIT=0`、Node **135/135**、`Paired edition … OK 6144d3dc… 2673220` 不变，日志 `/private/tmp/rp-gate-httponly.log`。
+- 本轮**不产生**目标设备真机全链证据：10:10 复核 `DEVICE_PRESENCE ... Online=False LastSeen=2026-12-21T17:54:31.1Z verdict=DEVICE_OFFLINE`、ddnsto `503/1676`、值守三路径 `503/502/404` 全 `match=no`、`VERDICT: INCOMPLETE` 13 项全缺。
+- 唯一解除条件不变：现场恢复 RT-AX82U-8FD0 供电/联网 → 值守识别真实 ASP → 16 步链（此时 0a 写入的新 token 才能被第 0 步正确读出并注入）→ 13 项字面证据全通过 → `VERDICT: DELIVERY_READY` 与全链回读。
