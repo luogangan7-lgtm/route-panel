@@ -95,7 +95,11 @@
 
 结果 `READINESS: INPUTS_READY all_12_step_dependencies_verified`，**16 项全 PASS**：包 `6144d3dc…` / 2673220 B 精确匹配、9 个成员齐全、包内 parity SHA `2e1d5273…` 与判定器 token 一致、ASP 65491 B ≤ 65536 B 预算、`rpu` 与 `rpprobe_tap` 均为 `ELF 32-bit LSB ARM` 静态 Go 二进制、`rpu` 2293922 B / `rpprobe_tap` 3781689 B。负控 `RP_READINESS_PKG=/private/tmp/does-not-exist.tar.gz` 返回 rc=1 且精确列出 6 项包相关缺失，不误报其他依赖。审计脚本自身 3 个假阴性（`${RP_VERDICT_BIN:-/...}` 的前导 `-` 被正则吃掉、glob 扫描了 8 个历史重部署包、`readFile('/…/' + fn)` 拼接目录被当成文件）已定位修复，并加 `audit covers package + 2 probes` 断言防止「提取到空清单而假绿」。
 
-至此本地共**七套回归全绿**：`rp-resume-verdict.test.py`、`rp-resume-with-retry.test.sh`、`rp-watch-lock.test.sh`、`rp-final-state-window.test.py`、`rp-real-receipt.test.py`、`rp-resume-chain-integration.test.sh`、`rp-resume-readiness.test.py`。这些只证明恢复链在通道恢复后能正确编排、采集与判定证据，且输入依赖齐备，**不替代真机部署与全链测试**。
+**发现并修复真实缺陷：ego-browser 任务空间已被回收（2026-12-22 08:2x PST）**：本轮整体梳理时直接调用 `useTaskSpace("routepanel-final-verify")` 得到明确错误 `Task space "routepanel-final-verify" was not found (it may have been closed or deleted)`。恢复链的**每一步**都以 `useTaskSpace` 开头，长时间设备下线后该空间被关闭，意味着「通道恢复 → 值守自动跑链」实际上会在第一步就崩，且重试 3 次也无法自愈——这是 DRY-RUN 集成演练用 stub `ego-browser` 绕过、就绪度审计只查文件/工具而未查**运行时会话状态**留下的最后一个盲区。另核对 `scripts/merlin/verify.py`：`Paired edition ... OK <digest> <size>` 是从当前 HEAD 代码现场重建包后计算的摘要，故 gate 的 `6144d3dc… / 2673220` 同时证明**当前代码与待部署包一致**（E3）；网络侧复查仍无替代路径（`192.168.50.1/32` 走 utun8、100% 丢包、TCP/80 不通，域名解析到 FakeIP `198.18.3.53`）。
+
+修复：新增 `rp-ensure-taskspace.js`（幂等——`useTaskSpace` 成功则复用，失败才 `createTaskSpace`，随后 `p1.goto` 回同源 ASP 页并打印 `TASKSPACE_READY`），插到 `rp-resume-all.sh` 稳定缓冲之后、原第 1 步之前作为**第 0 步**；链由 12 步变为 **13 步**。真实通路验证：`createTaskSpace` / `page.goto` 可用，创建后新 round `useTaskSpace` 重开成功且 `p1.evaluate` 为 function（当前 p1 显示 ddnsto 503 错误页，属预期，设备恢复后第 0 步会重新导航）。新增 `rp-taskspace.test.sh` 用**真实** ego-browser 跑自举脚本并验证跨 round 重开，4 项断言全 PASS；`rp-resume-readiness.test.py` 步数断言改 13 且自动推导会纳入新脚本，`rp-resume-chain-integration.test.sh` 加 `TASKSPACE_READY` 断言与 13 步 `EXIT=0`。
+
+至此本地共**八套回归全绿**：`rp-resume-verdict.test.py`、`rp-resume-with-retry.test.sh`、`rp-watch-lock.test.sh`、`rp-final-state-window.test.py`、`rp-real-receipt.test.py`、`rp-resume-chain-integration.test.sh`、`rp-resume-readiness.test.py`、`rp-taskspace.test.sh`。这些只证明恢复链在通道恢复后能正确编排、采集与判定证据，且输入依赖与运行时会话齐备，**不替代真机部署与全链测试**。
 
 ## 7 · M8 补齐方案（待授权，未实现）
 

@@ -129,3 +129,24 @@
 - `READINESS: INPUTS_READY`，16 项全 PASS：包 `6144d3dc…`/2673220 B、9 成员齐全、包内 parity SHA `2e1d5273…` 与判定器 token 一致、ASP 65491 B ≤ 65536 B、`rpu`(2293922 B) 与 `rpprobe_tap`(3781689 B) 均为 `ELF 32-bit LSB ARM` 静态 Go 二进制。缺包负控 rc=1 精确列 6 项缺失。
 - 审计脚本自身 3 个假阴性（`${RP_VERDICT_BIN:-/...}` 前导 `-` 被正则吃掉、glob 扫到 8 个历史重部署包、`readFile('/…/' + fn)` 拼接目录）已修，并加 `audit covers package + 2 probes` 防「提取空清单而假绿」。**七套本地回归全绿**。
 - 诚实边界不变：输入齐备只说明恢复链具备执行条件，`6144d3dc…` 未部署真机，真机全链复核与运行态交付仍 UNKNOWN。
+
+## 本轮整体梳理：需求 × 证据全景矩阵（2026-12-22 08:2x PST）
+
+按最新 `/goal` 原话逐条对照仓内代码、文档、gate 回执与 Humaux 画布，只登记可核验状态；「已闭环」不等于「当前真机可用」。
+
+| 目标条款 | 权威状态 | 直接证据 | 未闭环 / 边界 |
+| --- | --- | --- | --- |
+| 梳理 + 诊断修复 | 已闭环（代码/文档层） | `BUILD13-FINAL-DEVICE-E2E.md`、`BUILD14-DELIVERY-BOOTSTRAP.md`、`MC2-REVERSE-AND-GAP.md`、`GAP-REGISTER`、CHANGELOG；HEAD gate `EXIT=0` | 新包真机侧复核未做 |
+| 达到真机可用 | 旧包已真机验证 / 新包 UNKNOWN | 旧包 `661f5dbee…`（BUILD13：六页 UI/EMPTY/点击不跳/测速 measured/四链 TAP）、`dc16e615…`（BUILD14：页面按钮自举到运行中） | `6144d3dc…` 未部署，不能外推旧包结论 |
+| 完善整个项目进度 | 已闭环 | 本文、`GAP-REGISTER`、CHANGELOG、`UI-PARITY-IMPLEMENTATION.md` §6、Humaux 画布、八套本地回归 | 每轮文档提交后均复核 gate |
+| 自动完成真机测试 | 链已就绪，待通道触发 | 值守 `SH61Xv`/pid 12074 每 25s 探测；**13 步**恢复链 + 判定驱动 3 次重试 + 13 项字面证据判定；DRY-RUN 集成演练、就绪度审计、任务空间自愈回归 | 需设备在线才会实际执行 |
+| UI 对标 Figma、缺口在 Figma 补齐 | 缺帧已补、映射已建 | `EF` 69:532 / `WAIT` 69:585 / `EMPTY` 69:733（顶层 89→92）、`FIGMA-PARITY-EVIDENCE.json`、逐帧截图、`UI-PARITY-IMPLEMENTATION.md` §6 六页映射表 | 4 项设计未决项属 Figma owner 决策（PV/P 权威冲突等），不擅改画布 |
+| 控制页面点击跳动 | 已修复并真机复核（旧包） | `center.js` 仅 section 切换才 `window.scrollTo(0,0)`、同 section 保持位置；`APP_NO_JUMP`；判定项 `no_jump`（`"afterStatus":200`） | 新包待通道恢复后逐页复核 |
+| 逆向 MC2、补足系统不足 | M1–M9 对照完成 + 订阅管理补齐 | `MC2-REVERSE-AND-GAP.md` §2/§3；`center-parity.js` 真实订阅读数与按来源「检查更新」；红测 65/66→66/66；Node 135/135 | M1/M2/M4/M7 部分未覆盖；M8 按 ADR 0002 / BASELINE / CENTER §169 契约不授权，方案留 §7 |
+| 最终交付整个系统可用 | **WAITING_APPROVAL** | `VERDICT: INCOMPLETE`（13 项全缺）；三路径 `HTTP=503 SIZE=1676`；值守 try 持续增长、`NOT_RECOVERED`/`NOT_READY` | 唯一硬阻塞：设备侧外网/ddnsto 客户端下线，需现场恢复 |
+
+**一致性核查**：`scripts/merlin/verify.py` 的 `Paired edition ... <digest> <size>` 从当前 HEAD 代码现场重建包并断言固定页面哈希，故 gate 输出 `6144d3dcba07… / 2673220` 同时证明**当前代码 == 待部署包**。网络侧复查无替代路径：`192.168.50.1/32` 走 `utun8`、100% 丢包、TCP/80 不通，域名解析到 FakeIP `198.18.3.53`。
+
+**本轮修掉的真实缺陷**：`useTaskSpace("routepanel-final-verify")` 报 `not found (may have been closed or deleted)`——长期下线后 ego-browser 任务空间被回收，恢复链每步都依赖它，通道恢复后自动接续链会在首步崩溃且重试无法自愈（DRY-RUN 用 stub 绕过、就绪度审计只查文件的最后盲区）。新增 `rp-ensure-taskspace.js` 作为 `rp-resume-all.sh` 第 0 步（幂等复用/`createTaskSpace` + `p1.goto` 回同源 ASP + `TASKSPACE_READY`），链 12→13 步；`rp-taskspace.test.sh` 用真实 ego-browser 验证自举与跨 round 重开，4 项全 PASS；就绪度与集成演练断言同步更新，**八套回归全绿**。值守 `SH61Xv` 无需重启（它每次 `sh "$RETRY"` / `sh "$CHAIN"` 都会读最新脚本）。
+
+**解除路径**（无需再发起对话）：现场恢复设备外网 / 在 ddnsto 后台确认在线 → 值守判据（HTTP 200 + >20000 B + 含 `routepanel`）触发 → `rp-resume-with-retry.sh` 最多 3 次跑 13 步链 → 链末 13 项判定全通过才打印 `VERDICT: DELIVERY_READY`，并保持运行态交付。M8 开机自启仍需单独授权与断电/重启演练。
