@@ -112,6 +112,13 @@
 - 恢复链体检：15 个 JS/sh 脚本 `node --check` / `sh -n` 全通过，两个 Python 脚本 `py_compile` 通过，`ego-browser` 在 PATH；4 个无关临时美化脚本的 `JS_FAIL` 不在链内。
 - 修真实缺陷「恢复后只跑一次链」：新增 `rp-resume-with-retry.sh`，用真判定器抓 `VERDICT:` 驱动最多 3 次重试、逐次留存 `attempt<N>` 日志、成功写 `rp-delivery-ready.flag`；值守 3 次仍 INCOMPLETE 则长退避后继续常驻。回归 `rp-resume-with-retry.test.sh` 24 项断言全 PASS。
 - 修真实缺陷「孤儿锁挡住新值守」：`TaskStop` 后 `trap` 未执行留下锁目录，新值守误报 `WATCH ALREADY RUNNING` 退出，实际活着的是旧逻辑。现以锁内 `pid` 文件 + `kill -0` 自愈回收、`INT/TERM` trap 显式 `exit 0`；`rp-watch-lock.test.sh` 10 项断言全 PASS。
-- 当前已验证活句柄：后台任务 `LleVqk`，`07:48:49 STALE LOCK reclaim` → `WATCH START pid=3230 ... retry-runner` → `07:49:00 try=1 http=503`，`kill -0 3230` 存活；`NOT_RECOVERED`/`NOT_READY`。仍是等待证据，不是真机交付证据。
+- ~~当前已验证活句柄：`LleVqk`/pid 3230~~ 已由 `SH61Xv`/pid 12074 接管：`08:10:20 STALE LOCK pid=3230, reclaim` → `WATCH START ... pid=12074 persistent no-try-cap retry-runner` → `08:10:30 try=1 http=503`，`kill -0 12074` 存活；`NOT_RECOVERED`/`NOT_READY`。仍是等待证据，不是真机交付证据。
 - 13 项证据契约交叉验证：逐项确认判定正则都有产生点；修 `rp-final-state.js` 把 `parity`/`live` 前置（原顺序在长 note/lan 下会被 400 字符窗口切断，导致全链成功却 INCOMPLETE），红测 `rp-final-state-window.test.py` 先红后绿；扩大 `rp-redeploy-mc2gap.js`/`rp_diag.js` 回执尾部余量；`rp-real-receipt.test.py` 用真实历史安装回执文本验证判定器可达 `DELIVERY_READY` 并带负控。五套本地回归全绿，仍不外推真机交付。
 - Figma/UI 对标进度：新增 `docs/design/UI-PARITY-IMPLEMENTATION.md` §6 六页实现↔Figma 帧↔`window.RPParity` 函数↔`Figma parity:` 测试↔真机证据映射表，含 EF/WAIT/EMPTY 补帧对应；登记报告 §6 第 3–6 项设计未决项（PV/P 权威冲突、旧帧侧栏、演示数据/重新核对状态/footer、EF 解释文案）。缺帧已补齐，剩余需 Figma owner 决策，本轮不擅改画布；DSH 认证可用但写入需 web 投递与授权。新包 `6144d3dc…` 的 UI 真机复核仍待通道恢复。
+
+### 自动接续链端到端集成演练（2026-12-22 08:0x PST，DRY-RUN）
+- 发现覆盖盲区：此前只验证脚本语法、判定正则、值守存续，**「通道恢复 → 重试器 → 12 步链 → DELIVERY_READY」这段最关键分支从未跑过**；且 `rp-resume-all.sh` 日志硬编码、与重试器 `RP_RESUME_LOG` 注入不一致，无法干净演练。
+- 可注入性改造（生产默认不变）：watcher 加 `RP_PROBE_BODY`/`RP_RECOVERED_FLAG`/`RP_LONG_BACKOFF` 并给 `size` 加 `${size:-0}` 保护；链加 `RP_RESUME_LOG`/`RP_STABILITY_URL`/`RP_STABILITY_BODY`/`RP_STABILITY_WAIT`/`RP_VERDICT_BIN`，链末判定器改为读注入日志路径。
+- 新增 `rp-stub-ego-browser.sh`（按 stdin 特征与 `diag-target.txt` 分发 13 项字面证据）与 `rp-resume-chain-integration.test.sh`（本地 HTTP stub 提供 >20000 B 含 `routepanel` 的恢复页）。演练跑同一批生产脚本，全部路径注入临时目录。
+- 结果 `INTEGRATION_FAILS=0`，21 项断言全 PASS：正控 14 项（CHANNEL RECOVERED、12 步 `EXIT=0`、`RESUME VERDICT attempt=1 VERDICT: DELIVERY_READY`、`RETRY RUNNER EXIT=0`、`RESUME CHAIN FINISHED`、真判定器对该日志 DELIVERY_READY 且无 MISS、ready/recovered flag 落盘、**生产默认判定器仍 INCOMPLETE 证明隔离**）；负控 7 项（缺 `LAN_HTTP_OK` → 2 次尝试均 INCOMPLETE、无 ready flag、`attempt2` 日志留存、`missing=tap_tcp`）。`RP_LONG_BACKOFF` 注入使回归 5m7s→10s。六套本地回归全绿。
+- **诚实边界**：这是 dry-run 编排证据，合成字面证据不写生产路径；`6144d3dc…` 仍未部署真机，真机全链复核、UI/Figma/点击、运行态交付与 `VERDICT: DELIVERY_READY` 仍 UNKNOWN。

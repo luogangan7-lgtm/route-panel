@@ -79,7 +79,7 @@
 2. 判定驱动有限重试：旧逻辑「通道恢复只跑一次 `rp-resume-all.sh` 就退出」，任一瞬态失败（上传抖动、重启清 `/tmp`、ASP 未就绪）会让 `VERDICT: INCOMPLETE` 永久化、自动接续链消失。新增 `rp-resume-with-retry.sh`：每次跑链后以真判定器读 `rp-resume-all.log` 抓 `VERDICT:`，最多 3 次，逐次留存 `resume.log.attempt<N>`，成功写 `rp-delivery-ready.flag` 并退出，失败退避 30s；值守在 3 次仍 INCOMPLETE 时 `sleep 300` 后继续常驻。`rp-resume-with-retry.test.sh` 用真判定器 + 完整/缺项字面日志做 24 项断言，全 PASS（首次成功、第 3 次成功、3 次全失败、单项缺 `LAN_HTTP_OK` 永不误报）。测试自身 `&&`/`||` 优先级写错造成的假阴性已修正，与被测脚本无关。
 3. 孤儿锁自愈：`TaskStop` 杀掉值守父进程后 `trap` 未执行，残留 `/private/tmp/rp-channel-watch.lock`，导致下一值守打印 `WATCH ALREADY RUNNING, exit` 而**真正活着的仍是旧逻辑**。现 `rp-channel-watch.sh` 在锁内写 `pid` 文件并用 `kill -0` 判定：持有者已死则 `rm -rf` 回收锁重启，存活则拒绝第二实例；`INT/TERM` trap 显式 `exit 0`（否则被 kill 的脚本会继续跑、测试 `wait` 永不返回）。`rp-watch-lock.test.sh` 10 项断言全 PASS（孤儿锁回收、pid 文件匹配、退出清理、活实例不被抢占）。`rmdir` 在沙箱临时目录下被拒（`Operation not permitted`），故清理用 `rm -rf`。
 
-**当前已验证活句柄**：后台任务 `LleVqk`，日志 `07:48:49 STALE LOCK pid=none, reclaim` → `WATCH START ... pid=3230 persistent no-try-cap retry-runner` → `07:49:00 try=1 http=503`，`kill -0 3230` 存活且 `lock/pid` 内容一致；`NOT_RECOVERED` / `NOT_READY`。这满足「有进程句柄的已验证等待」，但**不是真机交付证据**。
+**当前已验证活句柄**：后台任务 `SH61Xv`，日志 `08:10:20 STALE LOCK pid=3230, reclaim`（旧任务 `LleVqk`/pid 3230 运行 21m22s 后停止，pid 文件自愈生效）→ `WATCH START 2026-12-22 08:10:20 PST pid=12074 persistent no-try-cap retry-runner` → `08:10:30 try=1 http=503`，`kill -0 12074` 存活且 `lock/pid` 内容一致；`NOT_RECOVERED` / `NOT_READY`。这满足「有进程句柄的已验证等待」，但**不是真机交付证据**。
 
 **13 项证据契约交叉验证（2026-12-22 07:5x PST）**：把判定器 13 条正则逐项对照恢复链脚本的实际输出，确认 `install_pkg`（软件中心 `soft_log`）、`overcommit1`（`diag_delivery_overcommit1.sh`）、`parity_sha`（`diag_final_check.sh` 的 `sha256sum`）、四链 `*_OK`（设备探针 `/tmp/rpu`、`/tmp/rpprobe_tap`）、`measure`（`rp-final-e2e.js` 回执 `"Code": "measured"`）、`ui_six_pages`（`rp-ui-check.js` `"id": "navPrivacy"`）、`no_jump`（`"afterStatus": 200` / `"y": 200`）、`subs_refresh`（`subs-refresh-` / `refreshed`）都有明确产生点，判定器缩进容忍 `\s*` 与 `JSON.stringify` 输出一致。
 
@@ -87,7 +87,11 @@
 
 另外两处余量加固（不改判定器）：历史真机安装回执 `/private/tmp/rp-install-final.log`（1740 B）中 `RoutePanel 0.4.0 已安装` 距尾部仅 778 B，故 `rp-redeploy-mc2gap.js` 的 `slice(-1800)` 提到 `slice(-6000)`；`rp_diag.js` 的 `slice(-6000)` 提到 `slice(-20000)`，避免 `sha256sum` 与四链标记被尾部截断冲掉。`rp-real-receipt.test.py` 用**真实历史回执文本** + 其余字面串喂真判定器得到 `VERDICT: DELIVERY_READY`，去掉真实回执则为 `INCOMPLETE missing=install_pkg`（负控）。
 
-至此本地共五套回归全绿：`rp-resume-verdict.test.py`、`rp-resume-with-retry.test.sh`、`rp-watch-lock.test.sh`、`rp-final-state-window.test.py`、`rp-real-receipt.test.py`。这些只证明恢复链在通道恢复后能正确采集与判定证据，**不替代真机部署与全链测试**。
+**自动接续链端到端集成演练（2026-12-22 08:0x PST，DRY-RUN，无设备依赖）**：此前只验证了各脚本语法、判定正则与值守存续，**「通道恢复 → 重试器 → 12 步链 → `DELIVERY_READY`」这段最关键分支从未跑过**。为此给生产脚本加默认不变的环境注入（`rp-channel-watch.sh`：`RP_PROBE_BODY` / `RP_RECOVERED_FLAG` / `RP_LONG_BACKOFF`；`rp-resume-all.sh`：`RP_RESUME_LOG` / `RP_STABILITY_URL` / `RP_STABILITY_BODY` / `RP_STABILITY_WAIT` / `RP_VERDICT_BIN`），并新增 `rp-stub-ego-browser.sh`（按 stdin 特征与 `diag-target.txt` 分发 13 项字面证据）与 `rp-resume-chain-integration.test.sh`（本地 HTTP stub 提供 >20000 B 且含 `routepanel` 的恢复页面）。演练跑的是**同一批生产脚本**，所有路径注入临时目录，不写任何真机证据。
+
+结果：`INTEGRATION_FAILS=0`，**21 项断言全 PASS**。正控 14 项含 `CHANNEL RECOVERED`、`RESUME ATTEMPT=1/3`、`RESUME VERDICT attempt=1 VERDICT: DELIVERY_READY`、`RETRY RUNNER EXIT=0`、`RESUME CHAIN FINISHED`、12 个链步骤 `EXIT=0`、真判定器对链日志输出 `DELIVERY_READY` 且无 `MISS`、recovered/ready flag 落盘；并断言**生产默认判定器仍为 INCOMPLETE**，证明演练隔离、未伪造真机证据。负控 7 项（`RP_STUB_DROP=LAN_HTTP_OK`）：2 次尝试均 INCOMPLETE、`RESUME CHAIN STILL INCOMPLETE`、无 ready flag、`attempt2` 日志留存、判定 `INCOMPLETE missing=tap_tcp`。另把 `sleep 300` 长退避改为 `RP_LONG_BACKOFF` 注入，回归耗时由 5m7s 降到 **10s**。
+
+至此本地共**六套回归全绿**：`rp-resume-verdict.test.py`、`rp-resume-with-retry.test.sh`、`rp-watch-lock.test.sh`、`rp-final-state-window.test.py`、`rp-real-receipt.test.py`、`rp-resume-chain-integration.test.sh`。这些只证明恢复链在通道恢复后能正确编排、采集与判定证据，**不替代真机部署与全链测试**。
 
 ## 7 · M8 补齐方案（待授权，未实现）
 
