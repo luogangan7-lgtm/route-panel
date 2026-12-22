@@ -325,3 +325,34 @@ r"\"clicked\"\s*:\s*true[\s\S]{0,8000}(refreshed|来源已检查更新)"
 - **十九套**本地回归 `SUITES_PASS=19 SUITE_FAILS=0`；就绪度 `INPUTS_READY all_16_step_dependencies_verified`；权威 Docker gate（golang:1.26.11 + linux-arm64 Node v22.23.4）`COMMITTED_VERIFY_EXIT=0`、Node **135/135**、`Paired edition … OK 6144d3dc… 2673220` 不变，日志 `/private/tmp/rp-gate-subs.log`。
 - 本轮新鲜真机实测直证（10:36）：`DEVICE_REALTIME_PROBE {"at":"2026-12-22T18:36:15.771Z","title":"DDNSTO 错误提示","bytes":1256,"parityLoaded":false,"navIds":[],"api":{"error":"AbortError: signal is aborted without reason"}}`；同刻 curl `503/1676`；`DEVICE_PRESENCE ... DEVICE_OFFLINE`；值守 try=52 三路径 `503/502/404` 全 `match=no`；`VERDICT: INCOMPLETE` 13 项全缺。
 - 本轮**不产生**目标设备真机全链证据。唯一解除条件不变：现场恢复 RT-AX82U-8FD0 供电/联网 → 值守识别真实 ASP → 16 步链 → 13 项字面证据全通过 → `VERDICT: DELIVERY_READY` 与全链回读。
+
+## 17 · 18:40–18:45 UTC 全量复核：真机实测仍被设备侧断电阻断（状态记录，不构成完成）
+
+停止钩子明确要求「缺口梳理」与「然后真机实测」两半都成立；本节只记录本轮新鲜直证与「不依赖设备部分」的可验证进展，**不宣称目标达成**。
+
+### 17.1 新鲜真机实测尝试（多通道 + 浏览器级只读回读）
+- `18:41:07Z` 五路 curl：`https://luolimo.gd.ddnsto.com/Module_routepanel.asp` 超时 8s/0 B、`/index.asp` `503/1676`、`/_api/` 超时 8s、`http://192.168.50.1/Module_routepanel.asp` 超时 8s、`http://192.168.51.1/Module_routepanel.asp` `200/88 B`。
+- 88 B 响应体为 `<HTML><HEAD><script>window.top.location.href='/Main_Login.asp';</script></HEAD></HTML>`（`Server: httpd/3.0`），是 **192.168.51.1 那台 TUF WiFi7 的登录跳转页**，非目标设备、非 ASP 面板；本机 `en1` 地址 `192.168.51.73/24`。
+- `18:42:11.745Z` 浏览器级 `DEVICE_REALTIME_PROBE`：`base=https://luolimo.gd.ddnsto.com baseSource=default`、`title=DDNSTO 错误提示`、`bytes=1256`、`parityLoaded=false`、`navIds=[]`、`api=AbortError`；正文含「您的设备连接未知原因已下线，请在管理后台确认您的设备是否还在线」。
+- 控制面 `18:44:44Z`：`DEVICE_PRESENCE ... "online": false, "lastSeen": "2026-12-21T17:54:31.1Z", "subnetRoute": "192.168.50.1/32", "rxBytes": 0, "txBytes": 132888, "verdict": "DEVICE_OFFLINE"`；`rxBytes=0` 与 `txBytes` 增长一致于「本机持续发包、对端无回应」。
+
+### 17.2 路由级借道排除（本轮复核）
+- 本机路由表 `192.168.50.1/32 → utun8`；`arp -an | grep 192.168.50.` 无邻居。
+- Tailscale 在线节点仅 `夏蔚海的MacBook Pro`、`CHINAMI-NID6PBK`，二者 `AllowedIPs` 只有各自 `/32` + `/128`，**无子网路由**；`192.168.50.1/32` 仅由离线节点 `RT-AX82U-8FD0` 发布。宿主机侧不存在可借道到目标设备的第二路径（与 §13/§14 结论一致）。
+- `tailscale` CLI 不在 PATH（`rp-device-presence.py` 走应用内二进制读 `status --json`，不受影响）。
+
+### 17.3 值守健壮性复核（本轮新增审计，无假阳性）
+- 活句柄 `kill -0`：`supervisor 75163 ALIVE`、`watcher 91166 ALIVE`；`rp-channel-watch.lock/pid=91166`；`CREDENTIALS_ENV_READY` 见 watch log 第 348 行（活 watcher 自身及其 supervisor 重启路径均带 env 凭据，第 0a 步会话自举可用，恢复后无需人工登录）。
+- `try=63` 心跳三路径 `503/502/404` 全 `match=no`；`NO_BASE_FILE_GOOD`（生产 base 未被 DRY-RUN 污染）。
+- 复核 `classify()` 触发判据：`http=200 && size>20000 && grep routepanel` 才判 `real`；主探测允许 `login`，但 `EXTRA` 一律 `probe "$u" no` 抑制 `login`。因此 17.1 中 51.1 的 `200/88 B` 登录跳转页**不会**误触发恢复链（本轮未发现触发层假阳性）。
+
+### 17.4 不依赖设备部分的全量回归（E1/E3）
+- 十九套本地回归 `SUITES_PASS=19 SUITE_FAILS=0`（日志 `/private/tmp/rp-suites-1842.log`），含 `rp-resume-chain-integration.test.sh` 正例 `RESUME VERDICT attempt=1 DELIVERY_READY` 与负例 `INCOMPLETE missing=tap_tcp`、`INTEGRATION_FAILS=0`。
+- 就绪度 `READINESS: INPUTS_READY all_16_step_dependencies_verified`，并含 `PASS production verdict still INCOMPLETE (no dry-run leakage)`。
+- 权威 Docker gate（`golang:1.26.11` + 挂载 linux-arm64 Node v22.23.4）：`COMMITTED_VERIFY_EXIT=0 HEAD=4612193`、Node `135/135`、`Paired edition, ARM release, fixed methods and page hashes OK 6144d3dc… 2673220`，日志 `/private/tmp/rp-gate-1842.log`。HEAD 与 §16 相同，产物未变，旧证据仍绑同一 SHA 有效。
+- 判定器当前输出 `VERDICT: INCOMPLETE missing=install_pkg,overcommit1,bootstrap_running,parity_loaded,parity_sha,ui_six_pages,no_jump,measure,tap_tcp,tap_dns,tap_udp,tap_bypass,subs_refresh`（13 项全缺）。
+
+### 17.5 边界与解除条件
+- 「缺口梳理」已由 `6751de4` 起的 §7–§16 直接证据满足；「然后真机实测」**未满足**：本轮只有离线/不可达的实测直证，没有 `VERDICT: DELIVERY_READY` 与全链回读，不宣称完成、不把值守/文档/本地 gate 当完成。
+- 现场恢复 RT-AX82U-8FD0 供电/联网属需人工的现场动作（无宿主机侧等价手段），画布维持 `WAITING_APPROVAL`。
+- 唯一解除条件不变：现场恢复供电/联网 → 值守识别真实 ASP（`200 + >20000 B + routepanel`）→ 写 `rp-device-base.txt` → `rp-resume-with-retry.sh`（最多 3 次）跑 16 步链 → 13 项字面证据全通过 → `VERDICT: DELIVERY_READY` 与全链回读。值守已常驻且凭据齐备，无需本会话在线即可自动完成。
