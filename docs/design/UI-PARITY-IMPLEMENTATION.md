@@ -50,3 +50,26 @@
 1. Figma `PV` 与 `P` 的隐私结论冲突未定权威版本；本地继续采用可证实的 `P`。
 2. 用量、到期、逐条规则顺序、测速档位在后端契约里没有字段，页面只能显示未采集/由控制器决定；若要真值需另立后端契约与测试。**「最近同步」不再属于此列**：`domain.CenterProvider.UpdatedMS` 已提供真实读数，2026-12-22 起订阅管理页与总览用量卡按该读数显示（见 [MC2-REVERSE-AND-GAP.md](../engineering/MC2-REVERSE-AND-GAP.md)），仅本地 gate 证据，真机复核待 ddnsto 通道恢复。
 3. 2026-12-22 的 MC2 对标补齐包 `6144d3dc…`（Node 135/135、gate EXIT=0）只改外部 parity 脚本，ASP 内联页与 CSP hash 未变；设备侧尚未部署，不把 `661f5dbee…` 的真机结论外推到该包。
+
+## 6 · 实现↔Figma 帧↔证据映射与剩余设计未决项（2026-12-22 复核）
+
+本表把 §1 的六页实现、Figma 帧、`window.RPParity` 渲染函数、仓内测试与截图证据串成一条可复核链；设计源为 `docs/design/FIGMA-PARITY-EVIDENCE.json`（fileKey `nELfoiFKIoc7X8sO98kBVR`，写入后 92 顶层节点），代码源为本仓 `scripts/merlin/center-parity.js` 与 `scripts/merlin/center.test.cjs`。
+
+| 六页导航 | Figma 主帧 | 本地渲染函数 | 仓内 `Figma parity:` 用例 | 真机证据 |
+| --- | --- | --- | --- | --- |
+| `home` 网络总览 | `O · 网络总览` 5:2 | `RPParity.overview(c)`（`#trafficFacts`/`#usageFacts`/`#switchList`/`#exitName`） | 网络总览 adds usage, switch history and cross-page links | `661f5dbee…` 已复核；`6144d3dc…` 待通道恢复 |
+| `pool` 订阅池 | `N · 合并优选` 6:5 | `RPParity.pool(c)`（候选范围 / 可用范围表 / `poolDetect`） | 订阅池 presents candidate sources and a node table | 同上 |
+| `subs` 订阅管理 | `S · 订阅管理` 17:116 | `RPParity.subs(c)`（全部来源表 / `subs-refresh-<i>`） | 订阅管理 shows real sync reading and a per-source update action；presents a source overview before the editor | 同上；`observe_refresh` 端到端仍待复核 |
+| `rules` 分流规则 | `R · 分流规则` 7:509 | `RPParity.rules(c)`（分流规则集表 / `rulesRefresh`） | 分流规则 presents a rule-set table with update and edit actions | 同上 |
+| `bandwidth` 带宽实测 | `B · 带宽实测` 8:62 | `RPParity.bandwidth(c)`（测量路径与预算 / 本次最多消耗 / `bandMeasure`） | 带宽实测 shows the measured reading…；shows a zero reading…；explains path, budget and traffic cost | 同上；`本次读数0 B/s` 已在旧包真机回归 |
+| `navPrivacy` 隐私检查 | `P · 隐私检查` 20:640 | `RPParity.privacy(c)`（三类证据分层 / 怎样复测） | 隐私检查 shows three evidence layers and terminal retest | 同上 |
+
+补帧与本地状态的对应：`EF · 启动失败 · 内核准备失败` 69:532 ↔ `center.js` `k.engine_failed`；`WAIT · 首次准备内核` 69:585 ↔ `working` 分支；`EMPTY · 尚无路由器配置` 69:733 ↔ `RPParity.empty(c)`（`emptyRoute`/`emptySubs` 两颗 CTA、三步引导、适用范围说明），该帧已在旧包真机截图 `previews/device-final-empty-pool.png` 复核一致。Figma 与本地逐页截图索引见 FIGMA-PARITY-EVIDENCE.json 的 `mainPages` / `addedFrames` / `extraLocalStates` 及 [FIGMA-PARITY-REVIEW.md](FIGMA-PARITY-REVIEW.md) §5。
+
+**Figma 侧仍未决（报告 §6 第 3–6 项，属设计 owner 决策，本轮不擅改画布）**：
+1. `PV · 隐私检查` 59:251（DNS 泄漏「已通过 6/6」）与 `P · 隐私检查` 20:640（待终端复测）结论冲突；本地按可证实原则采用 `P`，需 Figma owner 明确弃用或标注 `PV`。
+2. 旧 `PRM/PRC/PV/SM` 帧的纯文字侧栏 / 品牌方标与主六帧带图标侧栏不一致（新 `EF` 沿用旧风格，`WAIT/EMPTY` 用主帧风格），建议统一。
+3. Figma 有「演示数据」、本地无；Figma 无「重新核对状态」而本地六页右下常驻；两者与本地侧栏 footer 文案需统一口径。
+4. `EF` 的解释文案、`EMPTY` 的 CTA/步骤为补帧时的设计建议；`EMPTY` 已落到代码，`EF` 解释文案尚未在代码落实。
+
+**本轮 Figma 通路核查（2026-12-22 07:5x PST）**：DSH 本地服务 `127.0.0.1:58067` 与凭据 `~/.dsh/.credentials.yaml` 的 `client-remote-connection/browser-session` secret 仍可用（沿用历史 `dsh_auth.js` 签发 cookie 后 API 返回 404 而非 401），Figma 插件写入需经 DSH web 任务投递；但上述 4 项是「定权威版本/统一设计口径」的决策项，不是缺帧，且 [FIGMA-PARITY-REVIEW.md](FIGMA-PARITY-REVIEW.md) §2.6 明确「建议 Figma owner 明确弃用或标注 PV；本轮不擅自删除该帧」，故本轮**不新增/不改 Figma 画布**，只登记为待授权设计项。用户目标「有缺口需在 Figma 补齐」在缺帧层面已由 69:532/69:585/69:733 完成（见报告 §3、§8）。

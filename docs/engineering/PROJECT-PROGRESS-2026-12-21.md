@@ -114,3 +114,4 @@
 - 修真实缺陷「孤儿锁挡住新值守」：`TaskStop` 后 `trap` 未执行留下锁目录，新值守误报 `WATCH ALREADY RUNNING` 退出，实际活着的是旧逻辑。现以锁内 `pid` 文件 + `kill -0` 自愈回收、`INT/TERM` trap 显式 `exit 0`；`rp-watch-lock.test.sh` 10 项断言全 PASS。
 - 当前已验证活句柄：后台任务 `LleVqk`，`07:48:49 STALE LOCK reclaim` → `WATCH START pid=3230 ... retry-runner` → `07:49:00 try=1 http=503`，`kill -0 3230` 存活；`NOT_RECOVERED`/`NOT_READY`。仍是等待证据，不是真机交付证据。
 - 13 项证据契约交叉验证：逐项确认判定正则都有产生点；修 `rp-final-state.js` 把 `parity`/`live` 前置（原顺序在长 note/lan 下会被 400 字符窗口切断，导致全链成功却 INCOMPLETE），红测 `rp-final-state-window.test.py` 先红后绿；扩大 `rp-redeploy-mc2gap.js`/`rp_diag.js` 回执尾部余量；`rp-real-receipt.test.py` 用真实历史安装回执文本验证判定器可达 `DELIVERY_READY` 并带负控。五套本地回归全绿，仍不外推真机交付。
+- Figma/UI 对标进度：新增 `docs/design/UI-PARITY-IMPLEMENTATION.md` §6 六页实现↔Figma 帧↔`window.RPParity` 函数↔`Figma parity:` 测试↔真机证据映射表，含 EF/WAIT/EMPTY 补帧对应；登记报告 §6 第 3–6 项设计未决项（PV/P 权威冲突、旧帧侧栏、演示数据/重新核对状态/footer、EF 解释文案）。缺帧已补齐，剩余需 Figma owner 决策，本轮不擅改画布；DSH 认证可用但写入需 web 投递与授权。新包 `6144d3dc…` 的 UI 真机复核仍待通道恢复。
