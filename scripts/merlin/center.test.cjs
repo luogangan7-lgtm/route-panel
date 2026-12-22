@@ -1608,6 +1608,26 @@ test("Figma parity: 订阅池 presents candidate sources and a node table", asyn
   assert.equal(calls.at(-1).ObserveNode,"feed:01");
 });
 
+test("Figma parity: 订阅管理 shows real sync reading and a per-source update action", async () => {
+  const observe = {...observeState().Observe, Providers:{State:"observed",Items:[
+    {ID:"feed",Vehicle:"http",Status:"ready",Nodes:12,UpdatedMS:Date.now()-180000,
+      Health:[{ID:"feed:01",DelayMS:35,CheckedMS:1},{ID:"feed:02",CheckedMS:2}]}
+  ]}};
+  const {el,calls} = await session([routerState({Observe:observe})]);
+  await el("subs").onclick();
+  const text = flat(el("moreBody"));
+  assert.match(text,/3 分钟前/,"最近同步应显示观测到的 provider 更新时间");
+  assert.doesNotMatch(text,/最近同步未采集/);
+  assert.match(text,/1 \/ 12/,"可用·全部应使用观测到的健康与节点读数");
+  assert.match(flat(el("usageFacts")),/3 分钟前/,"总览用量卡的最近同步也应使用真实读数");
+  const update = el("subs-refresh-1");
+  assert.equal(typeof update.onclick,"function","HTTP 来源应有检查更新按钮");
+  await update.onclick();
+  assert.equal(calls.at(-1).Action,"observe_refresh");
+  assert.equal(calls.at(-1).ObserveProvider,"feed");
+  assert.throws(()=>el("subs-refresh-0"),/has no/,"内联节点来源不应提供订阅更新按钮");
+});
+
 test("Figma parity: 订阅管理 presents a source overview before the editor", async () => {
   const {el,calls} = await session([routerState()]);
   await el("subs").onclick();

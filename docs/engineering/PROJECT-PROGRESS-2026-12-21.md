@@ -90,3 +90,13 @@
 - **修复**：`panel_linux.go` 在 `holdCore` 前快速返回 `engine_memory`；红测 `TestRouterStartStrictMemorySkipsCoreLaunch` 先红后绿；包 `dc16e615…` / 2,672,954 B，gate `EXIT=0`、Node 134/134。
 - **真机自举（成功）**：`overcommit=1` 运行前置 → 安装 `dc16e615…` → 还原固件默认 → 按用户可点按钮「启动 → 关闭冲突功能并重试」→ `内核运行中 / 路由器模式运行中 / lan=已记录套用 / exitName=sub:0`，回执无 `unknown`。
 - **中断边界**：为验证内存前置修复把 overcommit 改回 2 后，ddnsto 远程通道断开（页面 `/Module_routepanel.asp` 挂起、`/_upload` `/_api/` 503，宿主机 `curl` 同 503，多次等待未恢复）。新包的六页 UI/点击/测速/四链复核与修复特有场景设备验收**未完成**；按产物变旧证据作废，不外推 `661f5dbee…` 的 BUILD13 全链结论。恢复步骤见 BUILD14 §6。
+
+## 收口更新（2026-12-22 · 逆向 MC2 并补齐订阅管理不足）
+
+完整回执：[MC2-REVERSE-AND-GAP.md](MC2-REVERSE-AND-GAP.md)。
+
+- **逆向入口**：MC2 = Magic Catling2（Merlin Clash 更名），仓内 2026-12-14 已核对 1.3.1 ARM32 原件的 `install.sh` 与 `scripts/clash_config.sh`（运行配置/控制器绑定/启动方式），原件 SHA `db4fd17c…`；原件已随 12-17 磁盘擦除丢失，本轮以官方订阅文档、v1.3.2 教程与仓内登记结论为权威，不移植第三方脚本与二进制。
+- **对照结论**：M1–M9 中「订阅定时更新、状态读数」在 RoutePanel 只实现了一半：内核 proxy-provider `interval` 自动更新 + 白名单 `observe_refresh` 都在，但页面写死「未采集」且无入口。开机自启（M8）仍是架构性不做的最大缺口，需新常驻入口与断电/重启演练。
+- **本轮补齐**：`center-parity.js` 用 `Observe.Providers` 真实 `UpdatedMS`/`Nodes`/`Health` 填订阅管理页「最近同步」「可用·全部」与总览用量卡；按 HTTP 来源加「检查更新」按钮；`rules` 按钮改名「检查订阅更新」以与后端能力一致。「本期用量/订阅到期」仍保持未采集。
+- **证据**：红测先红（65/66）后绿（66/66）；权威 gate `EXIT=0`、Node **135/135**、配对包 `6144d3dc…` / 2673220 B；ASP 内联页与 CSP hash 未变（改动落在外部 parity 脚本）。曾假设 `CenterAct` 400ms 前置读会阻断 refresh 并写 Go 红测，该红测改动前即绿，已删除且**不改后端超时**（无证据外推）。
+- **仍为 UNKNOWN / BLOCKED**：ddnsto 通道 503，`6144d3dc…` 未部署真机；`observe_refresh` 端到端与 2s `actCtx`/2.5s `observeAct` 预算在设备上是否足够未复核；M1 合并订阅/UA、M2 节点覆写筛选、M4 配置文件管理、M7 访问控制/日志页、M8 开机自启仍未覆盖。

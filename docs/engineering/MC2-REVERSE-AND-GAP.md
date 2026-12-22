@@ -1,0 +1,60 @@
+# MC2 逆向能力对照与 RoutePanel 系统不足（2026-12-22）
+
+目标上下文：`/goal` 追加「可以逆向之前的 mc2，然后补足整个系统的不足，最终交付整个系统可用」。本文只登记可核验的一手事实，不据哈希倒推内容，不把官方文档能力当作本机已实现。
+
+## 1 · 逆向入口与权威边界
+
+| 来源 | 核对内容与日期 | 能证明什么 |
+| --- | --- | --- |
+| [MC2 订阅管理](https://mcreadme.gitbook.io/mc/base/subscribe) | 2026-12-22 读取全文 | 订阅方式、节点覆写、定时更新间隔、基础配置默认值 |
+| [MC2 旧版订阅文档](https://mcreadme.gitbook.io/mc/mcold/base/subscribe) | 2026-12-22 检索 | 「定时订阅」可设每隔/每天/每周/每月，定时订阅后自动重启插件应用新配置 |
+| [Magic Catling2 (MC2) v1.3.2 教程](https://besnow.org/koolcenter.html) | 2026-12-22 检索 | MC2 = Merlin Clash 更名；ARM32/ARM64 安装包形态、订阅页字段、启动总开关、ZashBoard 面板、DNS/UDP/IPv6 排查 |
+| [docs/references/PRIMARY.md](../references/PRIMARY.md) | 仓内 2026-12-14 UTC 核对结论 | MC2 1.3.1 ARM32 原件 `install.sh` 与 `scripts/clash_config.sh`；后者第 19、33、522–533、595–617 行确定运行配置、控制器绑定与启动方式；原件 SHA-256 `db4fd17c587b0a133b87b3c15f195622d3a14bac95311c33d6cdecd65ab7a4fb` |
+| [internal/telemetry/CONTRACT.md](../../internal/telemetry/CONTRACT.md) | 2026-12-14/15 UTC 隔离对照 | 以 MC2 1.3.1 的 ARM32 内核做合成流量对照；明确「不计入华硕实机验收」 |
+| [docs/engineering/EVIDENCE-RECOVERY.md](EVIDENCE-RECOVERY.md) | 2026-12-19 UTC | 12-17 本机 data 盘误擦除后，原件、清单、报告、日志不可复算；只保留哈希编号 |
+
+**边界**：MC2 原件已不在本机（全盘按文件名与 SHA-256 查找均无命中），不能重新打开 `clash_config.sh` 逐行复核；本轮「逆向」以官方文档 + 仓内已登记的 2026-12-14 原件核对结论为权威。不移植 MC2 的脚本、二进制、品牌资源或密钥；`scripts/merlin/verify.py` 仍断言 ARM 控制器不含 `merlinclash` / `routepanel_mc2_` / `bin/clash`。
+
+## 2 · 能力对照表
+
+| # | MC2 能力（一手来源） | RoutePanel 现状（仓内代码/文档） | 匹配与处置 |
+| --- | --- | --- | --- |
+| M1 | http/https 订阅、多订阅用 `\|` 合并、自定义机场名、每订阅 UA | 版本 2 路由模式多来源（`http`/`inline`），URL 由浏览器加密传入、私有目录保存、不回显；版本 1 支持 HTTPS/HTTP 明文双重同意 | 部分：无 `\|` 合并、无自定义 UA。需新订阅解析契约 |
+| M2 | 节点覆写（Emoji / skip-cert-verify / udp / TFO）、包含/排除节点正则筛选 | 版本 2 编译器只保留受限白名单字段；`skip-cert-verify` 与 `fast-open` 仅按兼容口径保留，不提供页面开关 | 未覆盖：属于订阅内容加工，与现有编译/校验契约冲突 |
+| M3 | 定时更新：每天 86400s / 三天 259200s / 一周 604800s；AP_* 每日凌晨 5 点；旧版可设每隔/每天/每周/每月且自动重启插件 | 版本 2 `sources[].interval` 300–86400 交给 Mihomo proxy-provider 自动更新；`observe_refresh` 可按来源触发一次 `PUT /providers/proxies/<name>`；页面本轮新增「检查更新」按钮 | 部分：内核侧自动更新已有；无 cron 档位选择、无「更新后自动重启插件」 |
+| M4 | 配置上传 `*.yaml`、下载/删除/更新配置、重命名（20 位数字字母）、当前配置不可删 | 预览→确认→版本链→回退（`router_preview`/`router_apply`/`router_rollback`）；版本 1 可导入本地配置；页面不回显文件名/URL | 部分：无配置文件下载/删除/重命名入口 |
+| M5 | 启动总开关、保存&启动、重启&保存、运行状态、ZashBoard 面板切节点/改模式 | 配对后 `router_start`/`router_stop`、一键内存修复、冲突修复、六页只读面板、`observe_select`/`observe_auto`/`observe_delay`/`observe_measure` | 部分：无独立 Dashboard 面板；动作走 AES-GCM 加密 RPC |
+| M6 | DNS 设置（清除路由自定义 DNS 开关）、DNS 污染处理、fake-ip | 版本 2 DNS 监听/模式/默认/上游/代理/直连 DNS/策略；接管只把 LAN 53 DNAT 到自有监听器，**不改 dnsmasq** | 部分：无「清除路由自定义 DNS」开关（设计上不动固件 DNS 配置） |
+| M7 | 自定规则、访问控制、高级设置、附加功能、日志记录、当前配置 页签 | 六页 IA（总览/订阅池/订阅管理/分流规则/带宽实测/隐私检查）+ 事件流（`Events` 固定码） | 部分：无访问控制与独立日志页 |
+| M8 | 开机由软件中心插件机制拉起 | `SetBoot(true)` 只登记 `services-start` 标记块与固定 `exit 1` helper；**开机不拉起内核、不改防火墙**（CENTER.md §169、REMAINING-C-DISPOSITION.md C1） | 未覆盖：架构性不做，需新常驻入口与开机复核设计 |
+| M9 | 安装包内含内核（建议 Mihomo ≥1.19.35），ARM32 机型包 | 官方 Mihomo v1.19.35 Linux ARMv7 原件离线校验，不从第三方插件提取执行文件（PRIMARY.md、STANDALONE.md）；engine cache 卸载保留 | 已覆盖但形态不同：内核走官方原件 + 固定摘要 |
+
+## 3 · 本轮实际补齐与依据（≤3 条理由）
+
+1. **订阅更新与真实状态读数是最高频日常路径，且后端早已有数据**：`domain.CenterProvider.UpdatedMS`、`Nodes`、`Health` 与 `CenterAct("refresh")` 都在仓内；`center-parity.js` 却把「最近同步」「可用·全部」写死为「未采集」，总览用量卡同样写死。这是纯前端缺口，无需新后端契约，故本轮直接补齐。
+2. **Figma 六页 IA 已要求订阅管理页呈现来源状态**（`docs/design/FIGMA-PARITY-REVIEW.md`、`UI-PARITY-IMPLEMENTATION.md`），而 MC2 的订阅管理页同样以来源为单位展示与更新；按来源给「检查更新」按钮与 MC2 M3 对齐，且复用已验证的白名单动作，不扩大攻击面。
+3. **分流规则页原按钮名「检查规则更新」与实际动作不符**：`observe_refresh` 只支持 `vehicle=HTTP` 的 proxy provider（`mihomo/center.go` 的 `refresh()`），不支持 rule-provider。本轮把按钮改为「检查订阅更新」，避免把订阅刷新误报成规则集刷新；规则集仍按自身 `interval` 更新。
+
+**未采纳的改动（避免无证据外推）**：曾假设 `CenterAct` 前置 `readCenter` 的 400ms `readCtx` 会让 `observe_refresh` 在真机恒失败，并写了一条慢 `/traffic` 帧的 Go 红测；该红测在改动前即为绿——`readCenter` 的 `out.State` 已置 `Observed`，`/traffic` 只影响可选 `Traffic` 字段，不会阻断前置状态读。故**删除该红测、不改后端超时**，把「真机 `observe_refresh` 是否受 2s actCtx / 2.5s observeAct 预算限制」留作设备复核项。
+
+## 4 · 交付证据与本轮改动
+
+- 红测：`scripts/merlin/center.test.cjs` 的 `Figma parity: 订阅管理 shows real sync reading and a per-source update action` 先红（65/66）后绿（66/66）；断言真实 `UpdatedMS`（3 分钟前）、健康/节点读数（1 / 12）、按 HTTP 来源触发 `observe_refresh`（`ObserveProvider:"feed"`）、内联来源无更新按钮、总览用量卡同步显示。
+- `scripts/merlin/center-parity.js`：新增 `providerMap` / `ago` / `latestSync`；`subs()` 用观测读数填「可用·全部」「最近同步」并加「检查更新」；`overview()` 的「最近同步」改用最新 `UpdatedMS`；`rules()` 按钮改名「检查订阅更新」。「本期用量」「订阅到期」仍是「未采集」（后端无字段，不补造零值）。
+- 权威 gate：`scripts/dev/verify`（`golang:1.26.11` + linux-arm64 Node v22.23.4）`EXIT=0`，Node **135/135**，配对包 `6144d3dcba07280a6bcd33c28002df7044cb9fb612648856f1cc317f1e51cf1e` / 2673220 B；ASP 内联页与 CSP hash 未变（改动落在外部 parity 脚本）。
+- 安装包：`/private/tmp/rp-device-mc2gap/routepanel.tar.gz`，md5 `48ff1931cb81ece1200e0689b0ba34eb`；设备 parity 脚本应为 SHA-256 `2e1d5273732b378025447f7d7a9bc00722fa26aac0b1bcf72120fe0a6ded7716`。
+
+## 5 · 诚实边界（UNKNOWN / 待设备复核）
+
+- ddnsto 远程通道自上一轮起持续 503（宿主机 `curl -k` 同样 503），新包**尚未在真机安装**；本节 gate 与单测只证明本地代码，不证明设备可用。
+- 真机 `observe_refresh` 端到端（按钮 → 加密 RPC → `PUT /providers/proxies/<name>` → 页面回读刷新后的 `UpdatedMS`）未复核；2s `actCtx` 与 2.5s 非 measure `observeAct` 预算在设备订阅下载耗时下是否足够为 UNKNOWN。
+- M1 合并订阅/UA、M2 节点覆写筛选、M4 配置文件管理、M7 访问控制/日志页、M8 开机自启仍为未覆盖；其中 M8 是「重启后整个系统可用」的最大架构性缺口，需新的常驻入口与真机断电/重启演练，不能靠页面文案补齐。
+- MC2 原件已丢失，本节 M1–M9 以官方文档 + 仓内 2026-12-14 核对结论为据；不声称重新打开了 `clash_config.sh` 原件。
+
+## 6 · 通道恢复后的复核清单
+
+1. `diag_delivery_overcommit1.sh` 把 `vm.overcommit_memory` 设回 1（固件默认 2 下软件中心 fork 不稳）。
+2. 卸载并安装 `6144d3dc…` 新包，回读设备 `/koolshare/webs/Module_routepanel_parity.js` SHA 应为 `2e1d5273…`。
+3. 重载插件页、核对状态，必要时按页面按钮自举到运行中；核对六页 UI、点击不跳、带宽测速、路由模式四链 TAP。
+4. 在订阅管理页对 HTTP 来源点「检查更新」，抓 `crypto.subtle.decrypt` 明文回执确认 `refreshed`，并回读「最近同步」是否更新。
+5. 保持运行态交付；停止/还原只作为验收动作。

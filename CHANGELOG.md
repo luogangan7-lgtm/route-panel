@@ -8,6 +8,7 @@
 
 ### 修复
 
+- **订阅管理页读数写死与更新入口缺失（MC2 对标补齐）**：`center-parity.js` 原先把「最近同步」「可用·全部」与总览用量卡固定写成「未采集」，但后端 `domain.CenterProvider` 已有 `UpdatedMS` / `Nodes` / `Health`，`CenterAct("refresh")` 已支持按 HTTP 来源刷新订阅。现用真实读数填充（缺值仍显示未采集，不补造零值），订阅管理页对每条 HTTP 来源新增「检查更新」按钮，分流规则页误导性的「检查规则更新」改名「检查订阅更新」。红测先红（65/66）后绿（66/66），gate `EXIT=0`、Node 135/135；详见 [MC2-REVERSE-AND-GAP.md](docs/engineering/MC2-REVERSE-AND-GAP.md)。
 - **严格内存承诺下冷启动自举死锁（交付态）**：固件默认 `vm.overcommit_memory=2` 时，`router_start` 先 `holdCore` 再报告 `engine_memory`，而 launch 本身会阻塞到 `panelRequestBudget=15s` 耗尽，页面只收到 `unknown`，一键修复按钮永不出现；`panel_linux.go` 改为在 `holdCore` 前快速检查并返回 `engine_memory`。红测 `TestRouterStartStrictMemorySkipsCoreLaunch` 先复现「进入内核启动」再转绿；真机见 [BUILD14-DELIVERY-BOOTSTRAP.md](docs/engineering/BUILD14-DELIVERY-BOOTSTRAP.md)。
 - **带宽实测读数丢失（真机 `unknown` → `timeout` → `measured`）**：`panel_linux.go` 拆出 `viewFrom` 让只读观测复用动作前已验证的 status，避免测速窗口期间二次 `inspect()` 失败把成功读数变成 `unknown`；`center_linux.go` 增加 `panelRequestBudget=15s`（`sendPanel` context 与 `listenPanel` deadline，原 4s 会截断 `observe_measure` 回执）；`observe_linux.go` measure 动作超时 3s→6s；`internal/telemetry/adapters/mihomo/center.go` `readCtx` 400ms→1s、`windowCtx` 2s→4s（真机 `/traffic` 两帧约 1s 间隔）。新增 `TestPanelObserveMeasureKeepsReadingWhenStatusRereadFails`、`TestPanelRequestBudgetCoversObserveWindow` 回归测试。
 - **带宽实测页面不显示 0 读数**：`center-parity.js` 数值守卫兼容十进制字符串（后端回执 `DownloadBPS:"0"`），页面从「本次读数未知」改为「本次读数 0 B/s」；先写红测复现再修，`center.test.cjs` 新增对应用例。
@@ -17,6 +18,7 @@
 
 ### 新增
 
+- **MC2 逆向能力对照与系统不足清单**：docs/engineering/MC2-REVERSE-AND-GAP.md（M1–M9 能力对照、一手来源与日期、原件丢失边界、本轮补齐理由、通道恢复后复核清单）；GAP-REGISTER 的 A7/A8/B1/B2 状态同步更新。
 - **六页 UI 按 Figma 对标实现**：总览/订阅池/订阅管理/分流规则/带宽实测/隐私检查补信息层级与控件；新增 `webs/Module_routepanel_parity.js` 承载渲染逻辑以守住 65536 B 页面预算；CSP script-src 放开 `'self'`；Node 131/131、gate EXIT=0（见 docs/design/UI-PARITY-IMPLEMENTATION.md）。
 - **全项目缺口收口报告**：docs/engineering/GAP-CLOSURE-2026-12-21.md（退出条件核对表 + 已完成/未实现清单）。
 - **A7 部分**：订阅池来源行加「所属节点池」（如 池 manual / 池 auto）；精简订阅池描述腾预算；测试更新；页面 65535/65536 B，47/47，verify EXIT=0。
@@ -38,6 +40,7 @@
 
 ### 真机验证
 
+- **MC2 对标补齐包 `6144d3dc…`（2026-12-22，仅本地 gate）**：配对包 2673220 B / md5 `48ff1931cb81ece1200e0689b0ba34eb`，权威 gate `EXIT=0`、Node 135/135；设备 parity 脚本应为 SHA-256 `2e1d5273…`。ddnsto 通道持续 503（宿主机直连同 503），**新包尚未在真机安装**，不宣称设备验收通过；`observe_refresh` 端到端、六页/点击/测速/四链复核留待通道恢复后按 MC2-REVERSE-AND-GAP.md §6 执行。
 - **交付态自举包 `dc16e615…`（2026-12-22，部分）**：把上一轮「停止 + 现场还原」的验收态恢复为可用运行态；离线安装成功（md5 与 gate 一致），从固件默认 nvram 冲突前置按页面按钮「启动 → 一键关闭冲突功能 → 运行中」，得到 `路由器模式运行中 / lan=已记录套用 / exitName=sub:0`，回执无 `unknown`；gate `EXIT=0`、Node 134/134。后续为验证内存前置修复把 overcommit 改回 2 时 ddnsto 远程通道断开（宿主机直连同 503），新包的六页/测速/四链复核未执行，见 [BUILD14-DELIVERY-BOOTSTRAP.md](docs/engineering/BUILD14-DELIVERY-BOOTSTRAP.md) §5-6，不宣称该包全链验收通过。
 - **最终包 `661f5dbee…` 完整 E2E（2026-12-22，通过）**：离线安装 → 启动 → 六页 UI 对标 Figma（含 `EMPTY` 空态）→ 点击不跳 → 带宽实测 `measured` → 路由模式四链 TAP 接管（节点出口 `d64ec95317e2aad0`、DNS53/UDP123/bypass、计数器从 0 增长）→ 停止 → 现场还原。设备 parity JS SHA 与仓内一致，代理取回 100,000 B；权威 gate `EXIT=0`、Node 134/134。见 [BUILD13-FINAL-DEVICE-E2E.md](docs/engineering/BUILD13-FINAL-DEVICE-E2E.md) 与 [UI-PARITY-IMPLEMENTATION.md](docs/design/UI-PARITY-IMPLEMENTATION.md) §4。
 - **build12 UI 烟测（通过）**：e4ee5e5 build12 2668288；中文 DNS 标签、来源池成员文本、engine_memory 新文案、运行中/带宽实测页均正常；重试后待核对问题解除（瞬态）。
