@@ -65,6 +65,8 @@
 
 **值守已就位（2026-12-22 07:2x PST）**：`/private/tmp/rp-device-tools/rp-channel-watch.sh` 作为后台进程每 25 秒探测一次 `/Module_routepanel.asp`，判据为 HTTP 200、正文 > 20000 B 且含 `routepanel`（排除 1676 B 的 DDNSTO 503 错误页）；一旦恢复即自动执行 `rp-resume-all.sh`（上述 1–4 步全链 + parity SHA 回读 + 最终运行态回读），日志写 `/private/tmp/rp-channel-watch.log` 与 `/private/tmp/rp-resume-all.log`。这是「有进程句柄的已验证等待」，不是空等轮询；进程结束前不会宣称复核完成。
 
+恢复链另补两个可靠性环节：通道若是靠**重启设备**恢复，`/tmp` 会被清空，故在四链复核前用 `rp-probe-upload.js` 重新上传 `rpu`/`rpprobe_tap` 探针（`diag_final_tap.sh` 的 PREP 从 `/tmp/upload` 拷贝）；链末用 `rp-resume-verdict.py` 对 13 项字面证据逐条判定，全通过才打印 `VERDICT: DELIVERY_READY`，否则 `VERDICT: INCOMPLETE missing=…`，避免把「脚本跑完」误当成「交付达标」。
+
 ## 7 · M8 补齐方案（待授权，未实现）
 
 现行契约明确**不授权**注册开机项/常驻入口：`docs/adr/0002-standalone.md`「把这份配置应用到设备、改写路由或注册开机项仍须单独授权和验证。本决定不授权这些动作」；`docs/architecture/BASELINE.md`「设备接管、重刷固件、重配远程入口、常驻外置盘…均不在本次权限内」；`docs/engineering/CENTER.md` §169「软件中心的管理程序只在处理配对命令时解到内存盘，没有可以在开机时复核并重新套用已确认规则的常驻入口，所以开机项只做安全登记和撤销」。按冲突优先级（gate/契约 > 原话），即使 `/goal` 要求「补足整个系统的不足」，也不能越过 ADR 直接写开机拉起逻辑。
