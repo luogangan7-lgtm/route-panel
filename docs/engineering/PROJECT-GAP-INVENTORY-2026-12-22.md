@@ -262,3 +262,32 @@ chinami-nid6pbk windows online=True   relay=sfo  subs=[]  CurAddr/Addrs 为空�
 ### 14.3 证据与边界
 - **十七套**本地回归 `SUITES_PASS=17 SUITE_FAILS=0`；集成 `INTEGRATION_FAILS=0`；就绪度 `INPUTS_READY all_16_step_dependencies_verified`；权威 Docker gate（golang:1.26.11 + linux-arm64 Node v22.23.4）`COMMITTED_VERIFY_EXIT=0`、Node **135/135**、`Paired edition … OK 6144d3dc… 2673220` 不变。
 - 本轮**不产生**目标设备真机全链证据，`VERDICT: INCOMPLETE` 13 项全缺；上述均为「恢复后链能跑通」的确定性加固。**唯一解除条件**：现场恢复 RT-AX82U-8FD0 供电/联网 → 值守识别真实 ASP → 16 步链 → 13 项字面证据全通过 → `VERDICT: DELIVERY_READY` 与全链回读。
+
+## 15 · 10:20–10:27 PST 证据契约 P0：`no_jump` 可被「跳了」的 UI 假阳性通过（权威）
+
+本轮先复核（10:20）：`DEVICE_PRESENCE Online=False LastSeen=2026-12-21T17:54:31.1Z`、ddnsto `503/1676`、`192.168.50.1` 超时、`VERDICT: INCOMPLETE` 13 项全缺、监督器 75163 / watcher 91166 存活；`10:26` 又做一次新鲜真机只读探测（`DEVICE_REALTIME_PROBE` 见 15.3）。随后审计**判定器与真实链脚本之间的字面契约**，发现并修复一个会让「点击会跳」的回归被判为 `DELIVERY_READY` 的 P0。
+
+### 15.1 直证：判定器接受了一条「跳之前」的基线快照
+`rp-resume-verdict.py` 原 `no_jump` 契约：
+```
+("no_jump", r"\"afterStatus\"\s*:\s*200|\"y\"\s*:\s*200", ...)
+```
+链第 9 步真实脚本 `rp-click-check.js` 在**状态刷新之前**固定调用 `snap("scrolled-200")`（`log.push({ tag, y: window.scrollY, ... })`），因此**任何一次正常运行都会输出 `"y": 200`**，与 UI 是否跳顶完全无关。构造一条「UI 已跳」的日志（真实脚本形状）：
+```
+{ "tag": "scrolled-200", "y": 200 }        ← 刷新前基线
+{ "tag": "status-1.2s", "y": 0 }           ← 跳了
+{ "tag": "status-6.2s", "y": 0 }
+"click": { "before": 200, "afterStatus": 0 } ← 跳了
+```
+喂给未修复判定器：`PASS no_jump 同 section 状态刷新不跳`。即**只要其余 12 项齐备，一个「整个控制页面点击总是会跳」回归的设备也能打印 `VERDICT: DELIVERY_READY`** —— 直接违背原始需求，且是交付判定层的假阳性（比链跑不通更危险：会误报完成）。
+
+### 15.2 修复与红测 → 绿测
+- 判定器 `no_jump` 收紧为唯一权威字面 `r"\"afterStatus\"\s*:\s*200"`；该字段只由 `rp-final-e2e.js` 的 `const afterStatus = window.scrollY`（状态刷新后）产出，200 表示滚动位置被保留。`"y": 200` 备选删除，并在代码中写明根因。
+- 新增 `rp-no-jump-contract.test.sh`：4 个运行时夹具（A1 跳了但有基线 → 必须 MISS；A2 健康 → PASS；A3 DRY-RUN stub 字面仍 PASS；A4 `afterStatus:0` → MISS）+ 9 条静态契约（绑定 `rp-click-check.js` 的 `snap("scrolled-200")`/`y: window.scrollY`、`rp-final-e2e.js` 的 `afterStatus`/`scrollTo(0,200)`、stub 字面、链两步调用、判定器无弱备选）+ 1 项非空转控制。
+- 红测（未修）：`NO_JUMP_CONTRACT_TEST_FAILS=2`，精确命中 A1 与 B2；修复后 **14 项全 PASS / 0 FAIL**。
+- 集成演练正例仍 `RESUME VERDICT attempt=1 DELIVERY_READY`、负例仍 `INCOMPLETE missing=tap_tcp`，`INTEGRATION_FAILS=0`（说明收紧没有破坏链正例，只堵死假阳性）。
+
+### 15.3 证据与边界
+- **十八套**本地回归 `SUITES_PASS=18 SUITE_FAILS=0`；就绪度 `INPUTS_READY all_16_step_dependencies_verified`；权威 Docker gate（golang:1.26.11 + linux-arm64 Node v22.23.4）`COMMITTED_VERIFY_EXIT=0`、Node **135/135**、`Paired edition … OK 6144d3dc… 2673220` 不变，日志 `/private/tmp/rp-gate-nojump.log`。
+- 本轮新鲜真机实测直证（10:26）：`DEVICE_REALTIME_PROBE {"at":"2026-12-22T18:26:00.477Z","base":"https://luolimo.gd.ddnsto.com","title":"DDNSTO 错误提示","bytes":1256,"parityLoaded":false,"navIds":[],"api":{"error":"AbortError: signal is aborted without reason"}}`；同刻 curl `503/1676`；`DEVICE_PRESENCE ... DEVICE_OFFLINE`；值守 try=38 三路径 `503/502/404` 全 `match=no`；`VERDICT: INCOMPLETE` 13 项全缺；`NO_BASE_FILE_GOOD`。
+- 本轮**不产生**目标设备真机全链证据。唯一解除条件不变：现场恢复 RT-AX82U-8FD0 供电/联网 → 值守识别真实 ASP → 16 步链 → 13 项字面证据全通过 → `VERDICT: DELIVERY_READY` 与全链回读。

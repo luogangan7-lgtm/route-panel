@@ -169,3 +169,6 @@
 
 ## 2026-12-22 10:2x · 状态更新
 **10:2x 状态更新**：设备仍 `DEVICE_OFFLINE`、ddnsto 503/1676、`VERDICT: INCOMPLETE` 13 项全缺。本轮枚举全部 Tailscale peer 与子网路由，确认**只有离线的目标设备发布 `192.168.50.1/32`**，两个在线节点均无子网路由（一个在本机 LAN、一个无实际端点/握手），宿主机侧无备用路径可自行恢复设备，现场开机是唯一解除条件。另审计 13 项判定字面证据的**真实产出方**（安装器 center.py、diag 脚本、ARM32 探针二进制/源码、链 JS），特别确认 `UDP123_OK` 由 `UDP%d_OK` + 端口 123 动态生成；新增 `rp-evidence-emitters.test.sh` 29 项断言全 PASS，堵住 DRY-RUN stub 造成的观测盲区。**十七套**回归 `SUITE_FAILS=0`、集成 `INTEGRATION_FAILS=0`、就绪度 `all_16`、权威 gate `EXIT=0`/Node 135/135/配对包不变。详见 `PROJECT-GAP-INVENTORY-2026-12-22.md` §14（权威）。真机实测仍被设备断电阻断，不宣称完成。
+
+## 2026-12-22 10:2x · 状态更新
+**10:2x 状态更新**：设备仍 `DEVICE_OFFLINE`、ddnsto 503/1676、`VERDICT: INCOMPLETE` 13 项全缺，真机实测仍被设备断电阻断。本轮修**判定层 P0**：`no_jump` 契约原有备选 `"y": 200`，而链第 9 步 `rp-click-check.js` 的 `snap("scrolled-200")` 在刷新前必输出该字面，导致「UI 已跳」（`afterStatus:0`）仍能 PASS，可能在坏 UI 上误报 `DELIVERY_READY`。收紧为唯一权威 `"afterStatus": 200`；新 `rp-no-jump-contract.test.sh` 红测 2 FAIL → 绿测 14 项全 PASS，集成正/负例不变。**十八套**回归 `SUITE_FAILS=0`、就绪度 `all_16`、权威 gate `EXIT=0`/Node 135/135/配对包不变。详见 `PROJECT-GAP-INVENTORY-2026-12-22.md` §15（权威）。

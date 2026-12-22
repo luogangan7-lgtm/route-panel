@@ -126,3 +126,6 @@
 
 ## 2026-12-22 10:2x · 状态更新
 **10:2x 状态更新**：真机实测仍被目标设备断电阻断（`DEVICE_OFFLINE`、ddnsto 503/1676、`VERDICT: INCOMPLETE` 13 项全缺）。本轮给出路由级排除证据：Tailscale 全 peer 中仅离线的 `rt-ax82u-8fd0` 发布 `192.168.50.1/32`，在线节点无子网路由，宿主机侧无备用路径。并审计 13 项字面证据的真实产出方（含 `UDP123_OK` 动态格式），新增 `rp-evidence-emitters.test.sh` 29 项 PASS；十七套回归、集成、就绪度、权威 gate（`EXIT=0`/Node 135/135/`6144d3dc…` 2673220 不变）全绿。详见 `PROJECT-GAP-INVENTORY-2026-12-22.md` §14（权威）。
+
+## 2026-12-22 10:2x · 状态更新
+**10:2x 状态更新**：真机实测仍被目标设备断电阻断（`DEVICE_OFFLINE`、ddnsto 503/1676、10:26 新鲜 `DEVICE_REALTIME_PROBE` 1256B/parity=false/`AbortError`、`VERDICT: INCOMPLETE` 13 项全缺）。本轮修判定层 P0：`no_jump` 的 `"y": 200` 备选会被链第 9 步刷新前基线快照满足，跳顶回归也能 PASS；收紧为 `rp-final-e2e.js` 的 `"afterStatus": 200`。红测 2 FAIL → 绿测 14 PASS；十八套回归、集成、就绪度、权威 gate（`EXIT=0`/Node 135/135/`6144d3dc…` 2673220 不变）全绿。详见 `PROJECT-GAP-INVENTORY-2026-12-22.md` §15（权威）。
