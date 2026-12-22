@@ -409,3 +409,28 @@ cn.workbuddy.rp-diag-min : ProgramArguments=[/usr/bin/true], RunAtLoad=true
 - 二十一套本地回归 `SUITES_PASS=21 SUITE_FAILS=0`（日志 `/private/tmp/rp-suites-1900.log`）；权威 Docker gate `COMMITTED_VERIFY_EXIT=0`、Node **135/135**、`Paired edition … OK 6144d3dc… 2673220` 不变（仓内代码与待部署包未改）。
 - 本轮新鲜设备复核：`DEVICE_OFFLINE`（`Online=False`、`LastSeen=2026-12-21T17:54:31.1Z`）、ddnsto `503/1676`、`192.168.50.1` `502`、`192.168.51.1` `404` 全 `match=no`；`VERDICT: INCOMPLETE` 13 项全缺。
 - 本轮**不产生**目标设备真机全链证据，「然后真机实测」仍未满足；改进的是会话/进程被杀后值守仍能自愈、设备一恢复即自动跑链的确定性。唯一解除条件与 §17.5 一致，画布维持 `WAITING_APPROVAL`。
+
+## 20 · 11:42–11:45 PST 缺口复核与全通道真机探测（状态记录，不构成完成）
+
+### 20.1 权威设备存在性（一手）
+`rp-device-presence.py` 输出 `DEVICE_PRESENCE {"online": false, "verdict": "DEVICE_OFFLINE", "node": "RT-AX82U-8FD0", "lastSeen": "2026-12-21T17:54:31.1Z", "lastHandshake": "0001-01-01T00:00:00Z", "tsIp": "100.111.223.62", "subnetRoute": "192.168.50.1/32", "hint": "target router offline: power/reconnect RT-AX82U V2 at site; no host-side action can restore it"}`（2026-12-22T19:43:19Z）。距最后握手约 17.8 小时，属设备侧断电/断网，非宿主机侧可修。
+
+### 20.2 穷尽真机通道（本轮新鲜回执）
+| 路径 | 结果 |
+| --- | --- |
+| `https://luolimo.gd.ddnsto.com/Module_routepanel.asp` | `HTTP=503 SIZE=1676`（值守 `try=19` 11:43:11 PST 同样 `503/1676 match=no`） |
+| `http://192.168.50.1/Module_routepanel.asp` | `HTTP=000`（12s 超时）；值守 `extra http=000` |
+| `http://192.168.51.1/Module_routepanel.asp` | `HTTP=404`；值守 `extra http=404 match=no`（登录跳转页，不触发恢复链） |
+| `http://100.111.223.62/Module_routepanel.asp`（Tailscale tsIp） | `HTTP=502 SIZE=46` |
+| `https://100.111.223.62/Module_routepanel.asp` / `https://rt-ax82u-8fd0.tail680b15.ts.net/Module_routepanel.asp` | `HTTP=000`（10s/15s 超时） |
+
+`tailscale` CLI 不在 PATH，但 `rp-device-presence.py` 走应用内二进制读 `status --json`，权威结论不受影响。五路径全 `match=no`，无宿主机侧等价手段。
+
+### 20.3 值守与本地证据（E1/E3）
+- 活句柄 `kill -0` 直证：`supervisor 85468 ALIVE`、`watcher 85481 ALIVE`；`rp-channel-watch.log` 持续写入 `try=19`（11:43:11 PST），值守未死；`NO_BASE_FILE_GOOD`（生产 base 未被 DRY-RUN 污染）。
+- `4612193..e3785d4` 仅 1 个文档文件变更（+84 行），仓内代码与待部署包 `6144d3dc…` 未变，故 §18.5 权威 Docker gate（`COMMITTED_VERIFY_EXIT=0`、Node 135/135）仍绑同一代码 SHA 有效。
+- 本轮新鲜本地复核：`go build ./...` exit 0；`node --test scripts/merlin/center.test.cjs` 66/66 pass；最近 21 套回归 `SUITES_PASS=21 SUITE_FAILS=0`（`/private/tmp/rp-suites-1910.log`），恢复链就绪度 `INPUTS_READY all_16_step_dependencies_verified`，集成正/负例 `INTEGRATION_FAILS=0`。
+- `rp-resume-verdict.py` 当前 `VERDICT: INCOMPLETE`，缺失项已增至 14 项（新增 `full_chain_readback`：设备侧 DOM parity + 六页全链回读）。
+
+### 20.4 边界与解除条件
+缺口分类 §1–§5 已逐项穿透到代码核实，无新增可自行实现的缺口（L1 需授权、L2/L3 需新契约或设计决策、L4 需设备）。本轮**不产生**目标设备真机全链证据，「然后真机实测」仍未满足，不宣称完成。唯一解除条件不变：现场恢复 RT-AX82U V2 供电/联网 → 常驻值守识别真实 ASP → 自动跑 16 步链 → `VERDICT: DELIVERY_READY` 与 14 项字面证据全通过。
