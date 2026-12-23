@@ -1497,3 +1497,20 @@ func TestRouterConflictFixAction(t *testing.T) {
 		t.Fatalf("conflict fix write failure = %s", code)
 	}
 }
+
+func TestRouterStartRestoresSavedEngineCache(t *testing.T) {
+	p := testPanel(t, nil, &memNet{})
+	var saved, work string
+	old := restoreEngineCache
+	restoreEngineCache = func(from, to string) {
+		saved, work = from, to
+	}
+	defer func() { restoreEngineCache = old }()
+	p.launchFn = func(bool, string) bool { return false }
+	if p.holdCore(false) {
+		t.Fatal("launch stub must fail")
+	}
+	if saved != filepath.Join(p.files.Home, "engine") || work != p.work() {
+		t.Fatalf("manual start did not restore the saved engine cache: %q %q", saved, work)
+	}
+}

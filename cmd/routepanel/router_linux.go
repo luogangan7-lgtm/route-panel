@@ -206,7 +206,16 @@ func newPanel(ctx context.Context, files center.Files, net networkLifecycle) *pa
 	return &panel{ctx: ctx, files: files, network: net}
 }
 
+// restoreEngineCache copies the saved kernel image into tmpfs. Manual start
+// does not go through boot restore, and a reboot clears /tmp.
+var restoreEngineCache = func(saved, work string) {
+	_ = standalone.RestoreCache(saved, work)
+}
+
 func (p *panel) holdCore(initial bool) bool {
+	if p.engine == nil {
+		restoreEngineCache(filepath.Join(p.files.Home, "engine"), p.work())
+	}
 	if p.launchFn != nil {
 		return p.launchFn(initial, "")
 	}
