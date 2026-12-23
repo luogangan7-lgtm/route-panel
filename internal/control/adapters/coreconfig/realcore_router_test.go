@@ -43,6 +43,9 @@ func TestRouterRealCoreFixture(t *testing.T) {
 	if !ok || dns["enable"] != true || dns["listen"] != "10.99.0.1:23463" || dns["enhanced-mode"] != "redir-host" || dns["ipv6"] != false {
 		t.Fatal("DNS listener or mode changed")
 	}
+	if dns["respect-rules"] != true {
+		t.Fatal("realcore DNS must follow proxy rules")
+	}
 	groups, ok := config["proxy-groups"].([]any)
 	if !ok || len(groups) != 1 {
 		t.Fatal("expected exactly one explicit pool group")

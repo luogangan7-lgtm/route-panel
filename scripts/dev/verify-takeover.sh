@@ -608,11 +608,12 @@ echo "   $R1"
 echo "$R1" | grep -q "RP-REALCORE-CONNECT-OK" || { echo "REALCORE_TCP_TAKEOVER=FAIL"; FAIL=1; }
 grep -q "CONNECT 8.8.8.8:8080" /tmp/realcore_socks5.log || { echo "REALCORE_TCP_UPSTREAM=FAIL"; FAIL=1; }
 
-echo "-- 真实 mihomo 经生产规则 DNS 接管（LAN → DNAT → mihomo DNS → 本地解析器）"
+echo "-- 真实 mihomo 经生产规则 DNS 接管（LAN → DNAT → mihomo DNS → SOCKS5 → 本地解析器）"
 R2=$(ip netns exec rpclient2 python3 /tmp/realcore_dns_client.py www.example.test)
 echo "   $R2"
 echo "$R2" | grep -q "an=1 ip=203.0.113.7" || { echo "REALCORE_DNS_TAKEOVER=FAIL"; FAIL=1; }
 grep -q "^Q www.example.test " /tmp/realcore_dns.log || { echo "REALCORE_DNS_UPSTREAM=FAIL"; FAIL=1; }
+grep -q "UDP_GOT 127.0.0.1:5353" /tmp/realcore_socks5.log || { echo "REALCORE_DNS_PROXY=FAIL"; FAIL=1; }
 
 echo "-- 真实 mihomo 经生产规则 UDP 非53 TPROXY 接管（SOCKS5 UDP ASSOCIATE 回包）"
 R3=$(ip netns exec rpclient2 python3 /tmp/realcore_udp_client.py 8.8.8.8 9999)
@@ -743,6 +744,17 @@ def handle(c):
                     log("UDP_GOT %s:%d %r" % (host, dport, payload[:24]))
                     if host == "8.8.8.8" and dport == 9999:
                         u.sendto(d[:10] + b"RP-REALCORE-UDP-OK", a)
+                    elif host == "127.0.0.1" and dport == 5353:
+                        relay = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                        relay.settimeout(2)
+                        try:
+                            relay.sendto(payload, ("127.0.0.1", 5353))
+                            answer, _ = relay.recvfrom(2048)
+                            u.sendto(d[:10] + answer, a)
+                        except Exception as e:
+                            log("UDP_DNS_ERR:" + type(e).__name__)
+                        finally:
+                            relay.close()
                     else:
                         log("UDP_REJECT %s:%d" % (host, dport))
             except Exception as e:
