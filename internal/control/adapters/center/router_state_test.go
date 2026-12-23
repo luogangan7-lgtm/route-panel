@@ -15,6 +15,31 @@ func routerFixture(change string, secret string) RouterRecord {
 	return RouterRecord{Change: change, Profile: json.RawMessage(`{"url":"` + secret + `","id":"home"}`)}
 }
 
+func TestClearRouterGuardsHead(t *testing.T) {
+	f := isolated(t)
+	secret := "https://user:TOPSECRET@example.invalid/feed"
+	first := routerFixture("one", secret)
+	second := routerFixture("two", secret)
+	if f.StageRouter("", first) != nil || f.StageRouter(first.Change, second) != nil {
+		t.Fatal("save")
+	}
+	if err := f.ClearRouter(first.Change); err == nil {
+		t.Fatal("stale change was allowed to clear the head")
+	}
+	if _, err := f.Router(second.Change); err != nil {
+		t.Fatal("stale clear damaged head", err)
+	}
+	if err := f.ClearRouter(second.Change); err != nil {
+		t.Fatal("clear head", err)
+	}
+	if _, err := f.Router(""); err != nil {
+		t.Fatal("empty change read failed", err)
+	}
+	if _, err := f.Router(second.Change); err == nil {
+		t.Fatal("cleared profile still readable")
+	}
+}
+
 func TestRouterHistoryKeepsPrevious(t *testing.T) {
 	f := isolated(t)
 	secret := "https://user:TOPSECRET@example.invalid/feed"

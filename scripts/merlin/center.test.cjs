@@ -1634,7 +1634,7 @@ test("Figma parity: 订阅管理 presents a source overview before the editor", 
   assert.equal(el("morePage").hidden,false);
   assert.equal(el("subs").getAttribute("aria-current"),"page");
   const text = flat(el("moreBody"));
-  for (const label of ["全部来源","可用·全部","本期用量","最近同步","所属池","详情","订阅之间如何协作？","规则独立更新"]) {
+  for (const label of ["全部来源","订阅链接","本地节点","可用节点","最近同步","加入的节点池","操作","添加订阅链接","怎么操作？"]) {
     assert.match(text,new RegExp(label.replace(/[.?]/g,"\\$&")));
   }
   assert.equal(/来源 ID|间隔秒|池 ID/.test(text),false);
@@ -1715,4 +1715,81 @@ test("Figma parity: 网络总览 adds usage, switch history and cross-page links
   assert.match(flat(el("switchList")),/延迟/);
   await el("overviewRules").onclick();
   assert.equal(el("rules").getAttribute("aria-current"),"page");
+});
+
+test("subscription management: delete asks for explicit confirmation before removing", async () => {
+  const {el,calls} = await session([routerState()]);
+  await el("subs").onclick();
+  const before = calls.length;
+  const del = el("subs-del-1");
+  assert.equal(typeof del.onclick,"function","HTTP 订阅应可直接点删除");
+  assert.match(flat(el("moreBody")),/订阅链接/,"HTTP 来源应明确标为订阅链接");
+  assert.match(flat(el("moreBody")),/本地节点/,"内联来源应明确标为本地节点而非订阅");
+  await del.onclick();
+  assert.equal(calls.length,before,"点删除应先弹出确认而不是立即改动路由器");
+  assert.match(flat(el("moreBody")),/确认删除/,"删除前应有明确确认卡片");
+  assert.match(flat(el("moreBody")),/feed/,"确认卡片应点名被删订阅");
+  await el("subs-del-cancel").onclick();
+  assert.equal(calls.length,before,"取消不应发送动作");
+  await el("subs-del-1").onclick();
+  await el("subs-del-ok").onclick();
+  for (let i=0;i<8 && !calls.some(call => call.Action==="router_source_remove");i++) {
+    await new Promise(r => setTimeout(r,3));
+  }
+  const removal = calls.find(call => call.Action==="router_source_remove");
+  assert.ok(removal,"确认删除应发送 router_source_remove");
+  assert.equal(removal.SourceID,"feed");
+  assert.equal(typeof el("subs-del-0").onclick,"function","内联节点也应可删除");
+});
+
+test("subscription management: plain add form calls router_source_add without buried editor", async () => {
+  const {el,calls} = await session([routerState()]);
+  await el("subs").onclick();
+  el("subName").value = "my_sub";
+  el("subUrl").value = "https://sub.example/abc?token=demo";
+  el("subInterval").value = "60";
+  let add;
+  for (let i=0;i<8 && !add;i++) {
+    await el("subAddBtn").onclick();
+    add = calls.find(call => call.Action==="router_source_add");
+    if (!add) await new Promise(r => setTimeout(r,3));
+  }
+  assert.ok(add,"应发送 router_source_add");
+  assert.equal(add.SourceID,"my_sub");
+  assert.equal(add.SourceURL,"https://sub.example/abc?token=demo");
+  assert.equal(add.SourceInterval,3600);
+  assert.equal(add.AllowHTTP,false);
+});
+
+test("subscription management: pending preview shows confirm and discard actions", async () => {
+  const {el,calls} = await session([routerState({Router:{Confirm:"confirm-token-1"}})]);
+  await el("subs").onclick();
+  const text = flat(el("moreBody"));
+  assert.match(text,/确认切换/,"待确认变更应给出明确确认动作");
+  assert.match(text,/放弃预览/,"待确认变更应可放弃");
+  await el("subs-confirm").onclick();
+  assert.equal(calls.at(-1).Action,"router_apply");
+  assert.equal(calls.at(-1).Confirm,"confirm-token-1");
+  await el("subs-discard").onclick();
+  assert.equal(calls.at(-1).Action,"router_cancel");
+  assert.equal(calls.at(-1).Confirm,"confirm-token-1");
+});
+
+test("visual overview: shows a readable flow and plain stat cards", async () => {
+  const {el} = await session([routerState({Observe:observeState().Observe})]);
+  assert.equal(el("flowStrip").hidden,false,"总览应有可读的链路可视化");
+  const flow = flat(el("flowStrip"));
+  for (const label of ["订阅链接","节点池","当前出口","Wi-Fi 终端"]) {
+    assert.match(flow,new RegExp(label));
+  }
+  assert.match(flow,/→/,"链路可视化应画出方向箭头");
+  assert.match(flow,/直连（未走订阅）|正在走订阅节点/,"出口应说人话，不只显示 DIRECT");
+  assert.match(flow,/内核运行中 · 未选订阅节点|正在走订阅节点|代理已停止/,"直连且内核运行时不能只写「正在使用」");
+  assert.match(flow,/家庭设备目前直连上网|家庭设备按出口上网|Wi-Fi 当前直连/,"终端说明应区分直连与订阅出口");
+  assert.match(flow,/订阅链接外/,"应指出哪些订阅尚未加入节点池");
+  assert.equal(el("statStrip").hidden,false,"总览应有可读的状态卡片");
+  const stats = flat(el("statStrip"));
+  assert.match(stats,/实时下行/);
+  assert.match(stats,/实时上行/);
+  assert.match(stats,/活跃连接/);
 });

@@ -1027,8 +1027,48 @@ func TestRouterSourceAddRemove(t *testing.T) {
 	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 2}); code != "applied" {
 		t.Fatal(code)
 	}
-	if code := p.execute(panelCommand{Action: "router_source_remove", SourceID: "feed", Revision: 3}); code != "router_pool" {
-		t.Fatal("emptied pool should fail", code)
+	if code := p.execute(panelCommand{Action: "router_source_remove", SourceID: "feed", Revision: 3}); code != "preview" || p.router == nil {
+		t.Fatalf("removing a pool member must auto-substitute another remaining source, got %s", code)
+	}
+	if got := p.router.summary.Pools[0].Sources; len(got) != 1 || got[0] != "home" {
+		t.Fatalf("pool was not refilled with the remaining source: %v", got)
+	}
+}
+
+// Removing the only remaining subscription must be possible: it stops the core,
+// releases the network and clears the saved router profile so the panel returns
+// to the empty "add subscription" state instead of trapping the user forever.
+func TestRouterSourceRemoveLastClears(t *testing.T) {
+	eng := &memEngine{}
+	net := &memNet{}
+	p := testPanel(t, eng, net)
+	doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, false)
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	// Drop the inline source and its pool references first, leaving one HTTP subscription.
+	if code := p.execute(panelCommand{Action: "router_source_remove", SourceID: "home", Revision: 1}); code != "preview" {
+		t.Fatalf("remove inline source: %s", code)
+	}
+	confirm = p.router.confirm
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 1}); code != "applied" {
+		t.Fatal(code)
+	}
+	before := len(net.calls)
+	if code := p.execute(panelCommand{Action: "router_source_remove", SourceID: "feed", Revision: 2}); code != "cleared" {
+		t.Fatalf("removing the last subscription must clear the profile, got %s", code)
+	}
+	if _, err := p.files.Router(eng.change); err == nil {
+		t.Fatal("saved router profile was not cleared")
+	}
+	if eng.running {
+		t.Fatal("core still running after clearing the last subscription")
+	}
+	for _, call := range net.calls[before:] {
+		if call == "apply" {
+			t.Fatal("network rules were not released")
+		}
 	}
 }
 

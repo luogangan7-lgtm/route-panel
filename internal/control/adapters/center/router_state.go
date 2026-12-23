@@ -136,6 +136,19 @@ func (f Files) SetRouterApplied(change string, applied bool) error {
 	return nil
 }
 
+// ClearRouter removes the last saved router generation only when change still
+// matches the head. A stale change cannot erase a newer confirmed profile.
+func (f Files) ClearRouter(change string) error {
+	if change == "" {
+		return denied
+	}
+	items, err := f.readRouter()
+	if err != nil || len(items) == 0 || items[0].Change != change {
+		return denied
+	}
+	return os.Remove(filepath.Join(f.Home, "router"))
+}
+
 func sealRouter(items []RouterRecord) ([]byte, error) {
 	raw, err := json.Marshal(items)
 	if err != nil || len(raw)+sha256.Size > routerFileLimit {

@@ -175,3 +175,12 @@
 
 ## 2026-12-22 10:3x · 状态更新
 **10:3x 状态更新**：设备仍 `DEVICE_OFFLINE`、ddnsto 503/1676、`VERDICT: INCOMPLETE` 13 项全缺，真机实测仍被设备断电阻断。本轮把 §15 的假阳性审计扩到其余 12 项，修第二个判定层 P0：`subs_refresh` 原契约 `refreshed|subs-refresh-` 会被 `rp-mc2gap-subs-check.js` 点击前采集的 `buttons` 满足，`clicked:false`/`replies:[]` 也 PASS → 订阅更新从未跑通也可能误报 `DELIVERY_READY`（UI-PARITY 早已标注 `observe_refresh` 端到端待复核）。收紧为 `"clicked": true` + (`refreshed` | `来源已检查更新`)，穿透到 `observe_linux.go` 的 `observeCode`、`center.js` 消息表确认权威信号；stub 与三套合成夹具升级为真实形状。新 `rp-subs-refresh-contract.test.sh` 红测 6 FAIL → 绿测 17 PASS；十九套回归 `SUITE_FAILS=0`、集成正/负例不变、就绪度 `all_16`、权威 gate `EXIT=0`/Node 135/135/配对包不变。详见 `PROJECT-GAP-INVENTORY-2026-12-22.md` §16（权威）。
+
+## 2026-12-23 · 订阅删除闭环与订阅/可视化可读化真机收口
+**用户 Wi-Fi 实测后反馈**：代理已可用，但「不能删除订阅」「UI 管理像内嵌节点，看不懂怎么操作」「可视化看不懂」，给两条订阅链接（`7749.luolimo.dpdns.org/sub?token=…`、`35.212.143.144:45371/…/clmi.yaml?name=clmi.yaml`）。
+
+**根因**：① `cmd/routepanel/router_linux.go` 的 `routerDropSource` 在池变空时直接返回 `router_pool`，而真机 `pool` 唯一成员是 `sub`，导致删除该订阅被后端拒绝；② 点击「删除」立即发 `router_source_remove` 并跳到「路由预览」，没有确认与取消；③ 可视化裸显 `DIRECT`、无方向箭头、未说明未加入节点池的订阅。
+
+**修复**：后端删除后按剩余来源补齐池成员；最后一条走 `routerSourceClear`（停核心 + `ClearRouter`）返回 `cleared`。前端 `subs(c)` 两步导语 + 三步操作 + 确认删除卡片 + 订阅链接/本地节点区分；`flowCard` 四步箭头链路 + 「直连（未走订阅）」+ 「订阅链接外 X 条未加入节点池」+ 终端上网说明；`statCard` 进度条；`center.js` 订阅页重渲染不误清提示。红测 `got router_pool` → 绿测，完整 gate EXIT=0、Node 139/139、Docker Linux Go 全绿。
+
+**真机部署与 E2E（RT-AX82U V2，包 `7c63664c…` 2676659 B）**：先定位 `/koolshare` 残留为 build15 且 `/tmp/routepanel-center/manager` 已被换为 build16 哈希，恢复匹配 manager 后用 build15 自带卸载脚本清理残留，再装 build16 完成删除闭环 E2E（删 `sub` 自动补 `sub_dpdns`/`sub_clmi` → 确认切换 → 删其中一条预览 → 删最后一条返回 `cleared` 空态）；随后补可视化文案歧义并重建 build17，干净卸载/重装后实测 parity JS SHA `d6429e6e…` 一致、四步箭头与「内核运行中 · 未选订阅节点」「家庭设备目前直连上网」可读、删除确认与取消、同页状态刷新 `scrollY` 保持 400 无自动置顶。已恢复用户原有 3 条订阅、运行中且「已记录套用」状态，Wi-Fi 代理保持可用。

@@ -611,20 +611,46 @@ func (p *panel) routerSourceRemove(c panelCommand, prev standalone.Reply) string
 		}
 		kept = append(kept, raw)
 	}
-	if !removed || len(kept) == 0 {
+	if !removed {
 		return "router_source"
+	}
+	if len(kept) == 0 {
+		return p.routerSourceClear(c, prev)
 	}
 	merged, err := json.Marshal(kept)
 	if err != nil {
 		return "unknown"
 	}
 	prof.Sources = merged
-	pools, code := routerDropSource(prof.Pools, c.SourceID)
+	remaining := make([]string, 0, len(kept))
+	for _, raw := range kept {
+		var id struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(raw, &id) == nil && id.ID != "" {
+			remaining = append(remaining, id.ID)
+		}
+	}
+	pools, code := routerDropSource(prof.Pools, c.SourceID, remaining)
 	if code != "" {
 		return code
 	}
 	prof.Pools = pools
 	return p.routerSourcePreview(prof, rec.Boot, false, prev)
+}
+
+// routerSourceClear removes the last subscription, stops the core, releases
+// router networking and clears the saved profile so the panel returns to the
+// clean "add subscription" state instead of trapping the last source forever.
+func (p *panel) routerSourceClear(c panelCommand, prev standalone.Reply) string {
+	if code := p.execute(panelCommand{Action: "router_stop", Revision: c.Revision}); code != "stopped" {
+		return code
+	}
+	p.draft, p.router = nil, nil
+	if err := p.files.ClearRouter(prev.LastChange); err != nil {
+		return "save_failed"
+	}
+	return "cleared"
 }
 
 // routerSourcePools appends source to the named pools (and only them).
@@ -676,8 +702,10 @@ func routerSourcePools(raw json.RawMessage, source string, want []string) (json.
 	return out, ""
 }
 
-// routerDropSource removes source from every pool; an emptied pool refuses the change.
-func routerDropSource(raw json.RawMessage, source string) (json.RawMessage, string) {
+// routerDropSource removes source from every pool; a pool that would become
+// empty is refilled with the remaining sources so removing a subscription
+// never leaves an unusable pool or traps the user with router_pool.
+func routerDropSource(raw json.RawMessage, source string, remaining []string) (json.RawMessage, string) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return raw, ""
 	}
@@ -697,7 +725,10 @@ func routerDropSource(raw json.RawMessage, source string) (json.RawMessage, stri
 			}
 		}
 		if len(out) == 0 && len(members) != 0 {
-			return nil, "router_pool"
+			if len(remaining) == 0 {
+				return nil, "router_pool"
+			}
+			out = append(out, remaining...)
 		}
 		b, err := json.Marshal(out)
 		if err != nil {
