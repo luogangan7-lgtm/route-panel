@@ -161,7 +161,13 @@ func (c *Client) CenterAct(ctx context.Context, op domain.CenterOp) domain.Cente
 		}
 		return domain.CenterResult{Code: "unavailable", Reason: reason}
 	}
-	actCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+	actBudget := 2 * time.Second
+	if op.Kind == "refresh" {
+		// A provider download on the router outlasts the short action budget.
+		// The page otherwise reports a timeout after the subscription has already updated.
+		actBudget = 25 * time.Second
+	}
+	actCtx, stop := context.WithTimeout(ctx, actBudget)
 	defer stop()
 	return c.perform(actCtx, op, bind)
 }
@@ -242,7 +248,7 @@ func latestDelay(providers *domain.CenterProviders) *int {
 	var checked int64
 	for _, p := range providers.Items {
 		for _, h := range p.Health {
-			if h.DelayMS == nil || *h.DelayMS < 0 || *h.DelayMS > 60000 {
+			if h.DelayMS == nil || *h.DelayMS <= 0 || *h.DelayMS > 60000 {
 				continue
 			}
 			if delay == nil || h.CheckedMS > checked {
@@ -350,7 +356,7 @@ func (c *Client) readCenter(ctx context.Context) (domain.CenterStatus, centerBin
 	out.Traffic = centerTraffic(session.traffic())
 	session.close()
 	var bind centerBind
-	out.Providers, out.Groups, out.Exit, bind = finishCenter(providers, groups, pWhy, gWhy)
+	out.Providers, out.Groups, out.Exit, bind = finishCenter(providers, groups, pWhy, gWhy, c.preferred())
 	if out.Exit == nil {
 		out.Exit = &domain.CenterExit{State: domain.Unknown}
 	}
@@ -364,9 +370,9 @@ func (c *Client) readCenter(ctx context.Context) (domain.CenterStatus, centerBin
 	return out, bind
 }
 
-func finishCenter(providers []rawProvider, groups []rawGroup, pWhy, gWhy string) (*domain.CenterProviders, *domain.CenterGroups, *domain.CenterExit, centerBind) {
+func finishCenter(providers []rawProvider, groups []rawGroup, pWhy, gWhy string, prefer map[string]bool) (*domain.CenterProviders, *domain.CenterGroups, *domain.CenterExit, centerBind) {
 	if pWhy == "" && gWhy == "" {
-		return projectCenter(providers, groups)
+		return projectCenter(providers, groups, prefer)
 	}
 	bind := centerBind{providers: map[string]providerRef{}, nodes: map[string]string{}, groups: map[string]groupRef{}}
 	var prov *domain.CenterProviders
@@ -375,14 +381,14 @@ func finishCenter(providers []rawProvider, groups []rawGroup, pWhy, gWhy string)
 	if pWhy != "" {
 		prov = &domain.CenterProviders{State: fieldState(pWhy), Reason: pWhy}
 	} else {
-		prov, _, _, bind = projectCenter(providers, nil)
+		prov, _, _, bind = projectCenter(providers, nil, prefer)
 	}
 	if gWhy != "" {
 		grp = &domain.CenterGroups{State: fieldState(gWhy), Reason: gWhy}
 		exit = &domain.CenterExit{State: domain.Unknown}
 	} else {
 		var gbind centerBind
-		_, grp, exit, gbind = projectCenter(nil, groups)
+		_, grp, exit, gbind = projectCenter(nil, groups, prefer)
 		bind.groups = gbind.groups
 	}
 	return prov, grp, exit, bind
@@ -472,7 +478,7 @@ func readProviders(x *exchange) ([]rawProvider, string) {
 				node := rawNode{name: n.Name}
 				if len(n.History) > 0 {
 					last := n.History[len(n.History)-1]
-					if last.Delay >= 0 && last.Delay <= 60000 {
+					if last.Delay > 0 && last.Delay <= 60000 {
 						d := last.Delay
 						node.delay = &d
 					}
@@ -593,7 +599,7 @@ func storeName(name string) bool {
 		return false
 	}
 	for _, r := range name {
-		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' || r == '?' || r == '#' || r == ' ' {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' || r == '?' || r == '#' {
 			return false
 		}
 	}
@@ -607,7 +613,7 @@ func pathSegment(name string) (string, bool) {
 	return url.PathEscape(name), true
 }
 
-func projectCenter(providers []rawProvider, groups []rawGroup) (*domain.CenterProviders, *domain.CenterGroups, *domain.CenterExit, centerBind) {
+func projectCenter(providers []rawProvider, groups []rawGroup, prefer map[string]bool) (*domain.CenterProviders, *domain.CenterGroups, *domain.CenterExit, centerBind) {
 	bind := centerBind{providers: map[string]providerRef{}, nodes: map[string]string{}, groups: map[string]groupRef{}}
 	labels := map[string]string{}
 	used := map[string]bool{}
@@ -640,6 +646,8 @@ func projectCenter(providers []rawProvider, groups []rawGroup) (*domain.CenterPr
 	items := make([]domain.CenterProvider, 0, len(providers))
 	nodeNames := map[string]struct{ label string }{}
 	nodeDup := map[string]bool{}
+	nodeHits := map[string][]nodeHit{}
+	providerNames := map[string][]string{}
 	for _, p := range providers {
 		id := labels[p.name]
 		ref := providerRef{name: p.name, vehicle: p.vehicle}
@@ -669,6 +677,8 @@ func projectCenter(providers []rawProvider, groups []rawGroup) (*domain.CenterPr
 			} else {
 				nodeNames[node.name] = struct{ label string }{label}
 			}
+			nodeHits[node.name] = append(nodeHits[node.name], nodeHit{label: label, provider: id})
+			providerNames[id] = append(providerNames[id], node.name)
 			bind.nodes[label] = node.name
 			h := domain.CenterHealth{ID: label, DelayMS: node.delay}
 			if node.checked > 0 {
@@ -725,6 +735,9 @@ func projectCenter(providers []rawProvider, groups []rawGroup) (*domain.CenterPr
 					continue
 				}
 				if nodeDup[member] {
+					if label := nodeInGroup(member, g.all, nodeHits, providerNames, prefer); label != "" {
+						members[label] = member
+					}
 					continue
 				}
 				if found, ok := nodeNames[member]; ok {
@@ -743,7 +756,7 @@ func projectCenter(providers []rawProvider, groups []rawGroup) (*domain.CenterPr
 		if storeName(g.name) {
 			bind.groups[g.name] = groupRef{name: g.name, kind: g.kind, auto: auto, members: members}
 		}
-		now, nowState, _ := resolveNow(g.now, g.name, groupLabels, nodeNames, nodeDup)
+		now, nowState, _ := resolveNow(g.now, g.name, g.all, groupLabels, nodeNames, nodeDup, nodeHits, providerNames, prefer)
 		gitems = append(gitems, domain.CenterGroup{ID: g.name, Kind: g.kind, Members: len(g.all), Now: now, NowState: nowState})
 	}
 	slices.SortFunc(gitems, func(a, b domain.CenterGroup) int { return cmp.Compare(a.ID, b.ID) })
@@ -752,7 +765,75 @@ func projectCenter(providers []rawProvider, groups []rawGroup) (*domain.CenterPr
 	return prov, grp, exit, bind
 }
 
-func resolveNow(now, self string, groups map[string]string, nodes map[string]struct{ label string }, dup map[string]bool) (string, domain.State, string) {
+type nodeHit struct {
+	label, provider string
+}
+
+func nodeInGroup(name string, all []string, hits map[string][]nodeHit, providerNames map[string][]string, prefer map[string]bool) string {
+	found := hits[name]
+	if len(found) == 1 {
+		return found[0].label
+	}
+	if len(found) == 0 || len(all) == 0 {
+		return ""
+	}
+	inGroup := map[string]bool{}
+	for _, member := range all {
+		inGroup[member] = true
+	}
+	best, bestScore, ties := "", -1, 0
+	seen := map[string]bool{}
+	tied := []string{}
+	for _, hit := range found {
+		if seen[hit.provider] {
+			continue
+		}
+		seen[hit.provider] = true
+		score := 0
+		for _, node := range providerNames[hit.provider] {
+			if inGroup[node] {
+				score++
+			}
+		}
+		if score > bestScore {
+			best, bestScore, ties = hit.provider, score, 1
+			tied = []string{hit.provider}
+		} else if score == bestScore {
+			ties++
+			tied = append(tied, hit.provider)
+		}
+	}
+	if bestScore <= 0 {
+		return ""
+	}
+	if ties != 1 {
+		best = ""
+		for _, id := range tied {
+			if !prefer[id] {
+				continue
+			}
+			if best != "" {
+				return ""
+			}
+			best = id
+		}
+		if best == "" {
+			return ""
+		}
+	}
+	label, count := "", 0
+	for _, hit := range found {
+		if hit.provider == best {
+			label, count = hit.label, count+1
+		}
+	}
+	if count != 1 {
+		return ""
+	}
+	return label
+}
+
+func resolveNow(now, self string, all []string, groups map[string]string, nodes map[string]struct{ label string }, dup map[string]bool, hits map[string][]nodeHit, providerNames map[string][]string, prefer map[string]bool) (string, domain.State, string) {
 	if now == "" || now == self {
 		return "", domain.Unknown, ""
 	}
@@ -769,6 +850,9 @@ func resolveNow(now, self string, groups map[string]string, nodes map[string]str
 		return label, domain.Observed, "group"
 	}
 	if dup[now] {
+		if label := nodeInGroup(now, all, hits, providerNames, prefer); label != "" {
+			return label, domain.Observed, "node"
+		}
 		return "", domain.Unknown, ""
 	}
 	if found, ok := nodes[now]; ok {
@@ -862,7 +946,7 @@ func delay(x *exchange, op domain.CenterOp, bind centerBind) domain.CenterResult
 	if why != "" {
 		return domain.CenterResult{Code: actCode(why), Reason: why}
 	}
-	if box.Delay == nil || *box.Delay < 0 || *box.Delay > 60000 {
+	if box.Delay == nil || *box.Delay <= 0 || *box.Delay > 60000 {
 		return domain.CenterResult{Code: "invalid"}
 	}
 	d := *box.Delay

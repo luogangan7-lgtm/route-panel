@@ -1,0 +1,393 @@
+//go:build routepanel_center && !routepanel_trial
+
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/standalone"
+)
+
+const providerCacheLimit = 256 << 10
+
+type routerNodeGroup struct {
+	Source  string
+	Index   int
+	Label   string
+	Members []int
+}
+
+type routerRuleView struct {
+	ID, Behavior, Format, Target string
+}
+
+type cachedFeed struct {
+	names  []string
+	groups []cachedGroup
+}
+
+type cachedGroup struct {
+	label   string
+	members []string
+}
+
+var routeKitChain = []struct {
+	id, file, behavior, format, target string
+}{
+	{"rk-private", "mihomo-private.mrs", "domain", "mrs", "DIRECT"},
+	{"rk-webrtc-guard", "mihomo-webrtc-guard.list", "classical", "text", "REJECT"},
+	{"rk-ai-block", "mihomo-ai-block.mrs", "domain", "mrs", "REJECT"},
+	{"rk-ai", "mihomo-ai.mrs", "domain", "mrs", ""},
+	{"rk-ai-ip", "mihomo-ai-ip.mrs", "ipcidr", "mrs", ""},
+	{"rk-proxy", "mihomo-proxy.mrs", "domain", "mrs", ""},
+	{"rk-direct", "mihomo-direct.mrs", "domain", "mrs", "DIRECT"},
+	{"rk-cn-ip", "mihomo-cn-ip.mrs", "ipcidr", "mrs", "DIRECT"},
+}
+
+func (p *panel) attachNodeGroups(v *panelView, r standalone.Reply) {
+	if v.Router == nil {
+		return
+	}
+	for _, src := range v.Router.Sources {
+		if src.Type != "http" || src.ID == "" {
+			continue
+		}
+		feed, ok := p.readProviderCache(src.ID, r.Revision, r.PID)
+		if !ok {
+			continue
+		}
+		v.Router.NodeGroups = append(v.Router.NodeGroups, feed.publicGroups(src.ID)...)
+		if active, ok := p.activeNodeGroup(src.ID, feed, r.LastChange); ok {
+			v.Router.ActiveNodeGroup = &active
+		}
+	}
+}
+
+func (p *panel) activeNodeGroup(source string, feed cachedFeed, change string) (routerNodeGroup, bool) {
+	rec, err := p.files.Router(change)
+	if err != nil || rec.Change == "" {
+		return routerNodeGroup{}, false
+	}
+	var prof struct {
+		Pools []struct {
+			Type, Filter string
+			Sources      []string
+		} `json:"pools"`
+	}
+	if json.Unmarshal(rec.Profile, &prof) != nil {
+		return routerNodeGroup{}, false
+	}
+	filter := ""
+	for _, pool := range prof.Pools {
+		if pool.Type == "url-test" && len(pool.Sources) == 1 && pool.Sources[0] == source {
+			filter = pool.Filter
+		}
+	}
+	if filter == "" {
+		return routerNodeGroup{}, false
+	}
+	for _, group := range feed.publicGroups(source) {
+		if got, ok := feed.filterFor(group.Index); ok && got == filter {
+			return group, true
+		}
+	}
+	return routerNodeGroup{}, false
+}
+
+func (p *panel) readProviderCache(source string, rev uint64, pid int) (cachedFeed, bool) {
+	if !sourceLabelOK(source) || p.files.Run == "" {
+		return cachedFeed{}, false
+	}
+	stage := "even"
+	if rev%2 == 1 {
+		stage = "odd"
+	}
+	cfg := centerConfigPath(p.work(), stage, pid)
+	if cfg == "" {
+		return cachedFeed{}, false
+	}
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(cfg), "providers", source+".yaml"))
+	if err != nil || len(raw) == 0 || len(raw) > providerCacheLimit || !utf8.Valid(raw) {
+		return cachedFeed{}, false
+	}
+	return parseCachedFeed(raw)
+}
+
+func parseCachedFeed(raw []byte) (cachedFeed, bool) {
+	var doc struct {
+		Proxies []struct {
+			Name string `yaml:"name"`
+		} `yaml:"proxies"`
+		Groups []struct {
+			Name    string   `yaml:"name"`
+			Proxies []string `yaml:"proxies"`
+		} `yaml:"proxy-groups"`
+	}
+	if yaml.Unmarshal(raw, &doc) != nil || len(doc.Proxies) == 0 || len(doc.Proxies) > 256 {
+		return cachedFeed{}, false
+	}
+	feed := cachedFeed{names: make([]string, 0, len(doc.Proxies))}
+	seen := map[string]bool{}
+	for _, proxy := range doc.Proxies {
+		if proxy.Name == "" || seen[proxy.Name] {
+			return cachedFeed{}, false
+		}
+		seen[proxy.Name] = true
+		feed.names = append(feed.names, proxy.Name)
+	}
+	if len(doc.Groups) > 64 {
+		return cachedFeed{}, false
+	}
+	for _, group := range doc.Groups {
+		feed.groups = append(feed.groups, cachedGroup{label: group.Name, members: group.Proxies})
+	}
+	return feed, true
+}
+
+func (f cachedFeed) publicGroups(source string) []routerNodeGroup {
+	var out []routerNodeGroup
+	for i := range f.groups {
+		members := f.memberIndexes(i)
+		if len(members) == 0 || len(members) == len(f.names) {
+			continue
+		}
+		out = append(out, routerNodeGroup{Source: source, Index: i, Label: groupLabel(f.groups[i].label, i), Members: members})
+	}
+	return out
+}
+
+func (f cachedFeed) memberIndexes(index int) []int {
+	if index < 0 || index >= len(f.groups) {
+		return nil
+	}
+	byName := map[string]int{}
+	for i, name := range f.names {
+		byName[name] = i
+	}
+	groupAt := map[string]int{}
+	for i, group := range f.groups {
+		groupAt[group.label] = i
+	}
+	seen := map[string]bool{}
+	var walk func(string)
+	found := map[int]bool{}
+	walk = func(name string) {
+		if seen[name] || len(seen) > 512 {
+			return
+		}
+		seen[name] = true
+		if i, ok := byName[name]; ok {
+			found[i] = true
+			return
+		}
+		next, ok := groupAt[name]
+		if !ok {
+			return
+		}
+		for _, member := range f.groups[next].members {
+			walk(member)
+		}
+	}
+	for _, member := range f.groups[index].members {
+		walk(member)
+	}
+	out := make([]int, 0, len(found))
+	for i := range f.names {
+		if found[i] {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func (f cachedFeed) filterFor(index int) (string, bool) {
+	members := f.memberIndexes(index)
+	if len(members) == 0 || len(members) == len(f.names) {
+		return "", false
+	}
+	parts := make([]string, 0, len(members))
+	for _, i := range members {
+		name := f.names[i]
+		if name == "" || strings.Contains(name, "`") || strings.ContainsFunc(name, unicode.IsControl) {
+			return "", false
+		}
+		parts = append(parts, "^(?:"+regexp.QuoteMeta(name)+")$")
+	}
+	filter := strings.Join(parts, "`")
+	if len(filter) > 8192 {
+		return "", false
+	}
+	return filter, true
+}
+
+func groupLabel(label string, index int) string {
+	label = strings.TrimSpace(label)
+	if label == "" || !utf8.ValidString(label) || utf8.RuneCountInString(label) > 48 || strings.Contains(label, "://") || strings.ContainsFunc(label, unicode.IsControl) {
+		return "分组 " + strconv.Itoa(index+1)
+	}
+	return label
+}
+
+func sourceLabelOK(source string) bool {
+	if source == "" || len(source) > 64 {
+		return false
+	}
+	for i, r := range source {
+		switch {
+		case r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+		case i > 0 && (r == '_' || r == '.' || r == '-'):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func (p *panel) routerUseGroup(c panelCommand, prev standalone.Reply) string {
+	if c.SourceID == "" || c.SourceURL != "" || c.SourceInterval != 0 || len(c.SourcePools) != 1 {
+		return "router_pool"
+	}
+	index, err := strconv.Atoi(c.SourcePools[0])
+	if err != nil || index < 0 || index > 63 || strconv.Itoa(index) != c.SourcePools[0] {
+		return "router_pool"
+	}
+	prof, boot, code := p.loadRouterProfile(prev)
+	if code != "" {
+		return code
+	}
+	known, code := routerKnownSources(prof.Sources)
+	if code != "" {
+		return code
+	}
+	if !known[c.SourceID] {
+		return "router_source"
+	}
+	feed, ok := p.readProviderCache(c.SourceID, prev.Revision, prev.PID)
+	if !ok {
+		return "router_pool"
+	}
+	filter, ok := feed.filterFor(index)
+	if !ok {
+		return "router_pool"
+	}
+	next, code := routerEnsureAuto(prof, c.SourceID)
+	if code != "" {
+		return code
+	}
+	next, code = setAutoFilter(next, c.SourceID, filter)
+	if code != "" {
+		return code
+	}
+	return p.routerSourcePreview(next, boot, false, prev)
+}
+
+func setAutoFilter(prof routerProfile, source, filter string) (routerProfile, string) {
+	var pools []map[string]any
+	if json.Unmarshal(prof.Pools, &pools) != nil {
+		return prof, "router_pool"
+	}
+	found := false
+	for _, pool := range pools {
+		sources, _ := pool["sources"].([]any)
+		if pool["type"] == "url-test" && len(sources) == 1 && sources[0] == source {
+			if filter == "" {
+				delete(pool, "filter")
+			} else {
+				pool["filter"] = filter
+			}
+			found = true
+		}
+	}
+	if !found {
+		return prof, "router_pool"
+	}
+	raw, err := json.Marshal(pools)
+	if err != nil {
+		return prof, "router_pool"
+	}
+	prof.Pools = raw
+	return prof, ""
+}
+
+func (p *panel) routerRuleChain(c panelCommand, prev standalone.Reply) string {
+	if c.SourceID != "" || c.SourceURL != "" || c.SourceInterval != 0 || len(c.SourcePools) != 0 {
+		return "router_provider"
+	}
+	prof, boot, code := p.loadRouterProfile(prev)
+	if code != "" {
+		return code
+	}
+	var providers []map[string]any
+	if len(prof.RuleProviders) > 0 && json.Unmarshal(prof.RuleProviders, &providers) != nil {
+		return "router_rejected"
+	}
+	have := map[string]bool{}
+	for _, item := range providers {
+		id, _ := item["id"].(string)
+		have[id] = true
+	}
+	for _, item := range routeKitChain {
+		if have[item.id] {
+			return "router_provider"
+		}
+	}
+	target := ruleChainTarget(prof)
+	if target == "" {
+		return "router_rule"
+	}
+	added := make([]map[string]any, 0, len(routeKitChain))
+	rules := make([]map[string]any, 0, len(routeKitChain))
+	for _, item := range routeKitChain {
+		dest := item.target
+		if dest == "" {
+			dest = target
+		}
+		added = append(added, map[string]any{
+			"id": item.id, "behavior": item.behavior, "format": item.format,
+			"url":      "https://github.com/humaux/route-kit/releases/download/v2026.12.13.1/" + item.file,
+			"interval": 86400,
+		})
+		rules = append(rules, map[string]any{"type": "RULE-SET", "value": item.id, "target": dest})
+	}
+	var existing []map[string]any
+	if len(prof.Rules) > 0 && json.Unmarshal(prof.Rules, &existing) != nil {
+		return "router_rejected"
+	}
+	providers = append(added, providers...)
+	rules = append(rules, existing...)
+	var err error
+	if prof.RuleProviders, err = json.Marshal(providers); err != nil {
+		return "router_provider"
+	}
+	if prof.Rules, err = json.Marshal(rules); err != nil {
+		return "router_rule"
+	}
+	return p.routerSourcePreview(prof, boot, false, prev)
+}
+
+func ruleChainTarget(prof routerProfile) string {
+	if prof.Fallback != "" && prof.Fallback != "DIRECT" && prof.Fallback != "REJECT" {
+		return prof.Fallback
+	}
+	var pools []struct {
+		ID, Type string
+	}
+	if json.Unmarshal(prof.Pools, &pools) != nil {
+		return ""
+	}
+	for _, pool := range pools {
+		if pool.Type == "select" && pool.ID != "" {
+			return pool.ID
+		}
+	}
+	return ""
+}

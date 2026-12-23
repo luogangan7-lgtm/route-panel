@@ -149,7 +149,7 @@ func (c *Client) readCenterWide(ctx context.Context) (domain.CenterStatus, cente
 	groups, gWhy := readGroups(session)
 	session.close()
 	var bind centerBind
-	out.Providers, out.Groups, out.Exit, bind = finishCenter(providers, groups, pWhy, gWhy)
+	out.Providers, out.Groups, out.Exit, bind = finishCenter(providers, groups, pWhy, gWhy, c.preferred())
 	if out.Exit == nil {
 		out.Exit = &domain.CenterExit{State: domain.Unknown}
 	}

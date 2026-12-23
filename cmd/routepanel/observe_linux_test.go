@@ -18,11 +18,12 @@ import (
 )
 
 type fakeCenter struct {
-	status   domain.CenterStatus
-	result   domain.CenterResult
-	acts     []domain.CenterOp
-	reads    int
-	deadline time.Time
+	status      domain.CenterStatus
+	result      domain.CenterResult
+	acts        []domain.CenterOp
+	reads       int
+	deadline    time.Time
+	actDeadline time.Time
 }
 
 func (f *fakeCenter) CenterWide(ctx context.Context) domain.CenterStatus {
@@ -33,8 +34,11 @@ func (f *fakeCenter) CenterWide(ctx context.Context) domain.CenterStatus {
 	return f.status
 }
 
-func (f *fakeCenter) CenterAct(_ context.Context, op domain.CenterOp) domain.CenterResult {
+func (f *fakeCenter) CenterAct(ctx context.Context, op domain.CenterOp) domain.CenterResult {
 	f.acts = append(f.acts, op)
+	if deadline, ok := ctx.Deadline(); ok {
+		f.actDeadline = deadline
+	}
 	return f.result
 }
 
@@ -155,6 +159,42 @@ func TestPanelObserveMeasureFailure(t *testing.T) {
 			t.Fatalf("%s: %s", tc.result, raw)
 		}
 	}
+}
+
+func TestPanelObserveRefreshAllowsSubscriptionDownload(t *testing.T) {
+	home := t.TempDir()
+	run := t.TempDir()
+	if os.Chmod(home, 0700) != nil || os.Chmod(run, 0700) != nil {
+		t.Fatal("private dirs")
+	}
+	fake := &fakeCenter{status: domain.CenterStatus{State: domain.Observed, Version: "v1.19.35"}}
+	fake.result = domain.CenterResult{Code: "ok"}
+	p := &panel{ctx: context.Background(), files: center.Files{Home: home, Run: run}, centerTest: fake,
+		engine: func(r standalone.Request) (standalone.Reply, error) {
+			return standalone.Reply{Status: "ok", Running: true, Revision: 0, PID: 77}, nil
+		}}
+	s := service{p: p, code: "idle"}
+	started := time.Now()
+	raw, _ := s.request([]byte(`{"Action":"observe_refresh","ObserveProvider":"feed","Revision":0}`))
+	var view panelView
+	if json.Unmarshal(raw, &view) != nil || view.Code != "refreshed" || len(fake.acts) != 1 || fake.acts[0].Kind != "refresh" {
+		t.Fatal("refresh", string(raw))
+	}
+	if fake.actDeadline.Sub(started) < 15*time.Second {
+		t.Fatalf("refresh budget %s", fake.actDeadline.Sub(started))
+	}
+	fake.actDeadline = time.Time{}
+	started = time.Now()
+	delay := 15
+	fake.result = domain.CenterResult{Code: "ok", DelayMS: &delay}
+	raw, _ = s.request([]byte(`{"Action":"observe_delay","ObserveNode":"home:0","Revision":0}`))
+	if json.Unmarshal(raw, &view) != nil || view.Code != "delay_ok" {
+		t.Fatal("delay", string(raw))
+	}
+	if fake.actDeadline.IsZero() || fake.actDeadline.Sub(started) > 5*time.Second {
+		t.Fatalf("delay budget %s", fake.actDeadline.Sub(started))
+	}
+	assertNoSecret(t, string(raw))
 }
 
 func TestPanelObserveMeasureKeepsReadingWhenStatusRereadFails(t *testing.T) {

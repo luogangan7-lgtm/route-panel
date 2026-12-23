@@ -78,6 +78,31 @@ func TestRouterHistoryKeepsPrevious(t *testing.T) {
 	}
 }
 
+func TestKeepRouterDropsStagedHead(t *testing.T) {
+	f := isolated(t)
+	secret := "https://user:TOPSECRET@example.invalid/feed"
+	first := routerFixture("one", secret)
+	second := routerFixture("two", secret)
+	staged := routerFixture("staged", secret)
+	if f.StageRouter("", first) != nil || f.StageRouter(first.Change, second) != nil || f.StageRouter(second.Change, staged) != nil {
+		t.Fatal("save")
+	}
+	if err := f.KeepRouter(second.Change); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Router(staged.Change); err == nil {
+		t.Fatal("staged head remained")
+	}
+	got, err := f.Router(second.Change)
+	if err != nil || string(got.Profile) != string(second.Profile) {
+		t.Fatal("confirmed generation missing", err)
+	}
+	prev, err := f.RouterPrevious(second.Change)
+	if err != nil || prev.Change != first.Change {
+		t.Fatal("rollback copy missing", err)
+	}
+}
+
 func TestRouterSaveKeepsLastGood(t *testing.T) {
 	f := isolated(t)
 	source := Source{Change: "v1", Link: "https://example.invalid/keep"}

@@ -182,6 +182,7 @@ func (p *panel) viewFrom(code string, r standalone.Reply) panelView {
 	}
 	p.decorate(&v, r.LastChange)
 	p.attachRuntime(&v, r)
+	p.attachNodeGroups(&v, r)
 	return v
 }
 
@@ -531,7 +532,7 @@ func (p *panel) execute(c panelCommand) (code string) {
 			Expires: r.Preview.Expires, Checked: true, Rollback: true,
 		}}
 		return "preview"
-	case "router_preview", "router_apply", "router_cancel", "router_rollback", "router_source_add", "router_source_remove":
+	case "router_preview", "router_apply", "router_cancel", "router_rollback", "router_source_add", "router_source_remove", "router_pool_set", "router_rule_add", "router_rule_chain", "router_auto_enable", "router_use_source", "router_use_group":
 		return p.routerCommand(c, prev)
 	case "select", "apply", "cancel":
 		if p.draft == nil && p.router != nil {

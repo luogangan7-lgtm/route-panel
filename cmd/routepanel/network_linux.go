@@ -40,11 +40,18 @@ const (
 // Tests use it to fail that removal. Production leaves it nil.
 var beforeDropHelper func(*os.Root) error
 
-// bootHelperBody fails closed. The software-center manager is unpacked into
-// tmpfs only while a paired command runs, so boot cannot safely recheck and
-// reapply a saved generation. The hook may call this file; the file must not
-// touch iptables, nvram, or the core.
-var bootHelperBody = []byte("#!/bin/sh\n# Fail closed. Does not change firewall rules or start the core.\nexit 1\n")
+// legacyBootHelperBody is the previous fail-closed helper. SetBoot replaces it
+// so an upgraded install can resume after reboot.
+var legacyBootHelperBody = []byte("#!/bin/sh\n# Fail closed. Does not change firewall rules or start the core.\nexit 1\n")
+
+// bootHelperBody starts the packaged restore script. The helper itself does
+// not call iptables, nvram, or the core. The restore script verifies the
+// manager digest, then resumes only a saved generation that was left applied.
+var bootHelperBody = []byte("#!/bin/sh\n# Resume a saved router service after reboot.\n[ -f /koolshare/scripts/routepanel_boot.sh ] && [ ! -L /koolshare/scripts/routepanel_boot.sh ] && /bin/sh /koolshare/scripts/routepanel_boot.sh\nexit 0\n")
+
+func ownedHelper(body []byte) bool {
+	return bytes.Equal(body, bootHelperBody) || bytes.Equal(body, legacyBootHelperBody)
+}
 
 // centerNet is the production networkLifecycle. Tests pass a fake Runner,
 // Store, and boot root; live is set only for /jffs/routepanel-center/net.
@@ -412,10 +419,15 @@ func putHelper(r *os.Root) error {
 		return err
 	}
 	if exists {
-		if !bytes.Equal(body, bootHelperBody) {
+		if !ownedHelper(body) {
 			return errNetworkFailed
 		}
-		return chmodHelper(r)
+		if bytes.Equal(body, bootHelperBody) {
+			return chmodHelper(r)
+		}
+		if err := r.Remove(helperRel); err != nil {
+			return errNetworkFailed
+		}
 	}
 	if err := writeHelperFile(r); err != nil {
 		return err
@@ -447,7 +459,7 @@ func dropHelper(r *os.Root) error {
 	if !exists {
 		return nil
 	}
-	if !bytes.Equal(body, bootHelperBody) {
+	if !ownedHelper(body) {
 		return errNetworkFailed
 	}
 	if err := r.Remove(helperRel); err != nil {

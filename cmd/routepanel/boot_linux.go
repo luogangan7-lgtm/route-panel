@@ -1,0 +1,90 @@
+//go:build routepanel_center && !routepanel_trial
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/center"
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/standalone"
+)
+
+func (s *service) armResume() {
+	if s.p.needsResume() {
+		s.job = make(chan string, 1)
+		s.op = "boot-restore"
+		go func(done chan string) { done <- s.p.resumeRouter() }(s.job)
+		return
+	}
+	r, err := s.p.inspect()
+	if err != nil || r.LastChange == "" || s.p.network == nil {
+		return
+	}
+	rec, err := s.p.files.Router(r.LastChange)
+	if err == nil && rec.Applied {
+		_ = s.p.network.SetBoot(s.p.ctx, true)
+	}
+}
+
+func bootRestore(f center.Files) bool {
+	p := newPanel(context.Background(), f, nil)
+	if !p.needsResume() {
+		return true
+	}
+	_ = standalone.RestoreCache(filepath.Join(f.Home, "engine"), filepath.Join(f.Run, "engine"))
+	if !panelAlive(f) && !startPanel(f) {
+		return false
+	}
+	deadline := time.Now().Add(13 * time.Minute)
+	for time.Now().Before(deadline) {
+		var view struct {
+			Code    string
+			Running bool
+		}
+		raw := sendPanel(f, []byte(`{"Action":"status"}`))
+		if json.Unmarshal(raw, &view) == nil && view.Code != "working" && view.Code != "busy" {
+			return view.Running
+		}
+		time.Sleep(time.Second)
+	}
+	return false
+}
+
+func panelAlive(f center.Files) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	c, err := standalone.DialLocal(ctx, broker(f))
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
+func startPanel(f center.Files) bool {
+	self, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	cmd := exec.Command(self, "panel")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "GOMAXPROCS=2", "GODEBUG=disablethp=1", "HOME=" + f.Run, "TMPDIR=" + f.Run}
+	if cmd.Start() != nil {
+		return false
+	}
+	cmd.Process.Release()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if panelAlive(f) {
+			return true
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return false
+}

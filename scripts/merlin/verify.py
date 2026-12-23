@@ -42,8 +42,9 @@ def verify_center(blob):
         assert all(m.isfile() and m.name.startswith("routepanel/") for m in members)
         assert len(members) == len(contents)
     assert contents.keys() == {".valid", "install.sh", "bin/routepanel-center.tar.gz", "scripts/routepanel_center.sh",
-                                "scripts/uninstall_routepanel.sh", "webs/Module_routepanel.asp",
-                                "webs/Module_routepanel_parity.js", "res/icon-routepanel.png", "res/routepanel-notices.txt"}
+                                "scripts/routepanel_boot.sh", "scripts/uninstall_routepanel.sh", "webs/Module_routepanel.asp",
+                                "res/routepanel.css", "webs/Module_routepanel_parity.js",
+                                "res/icon-routepanel.png", "res/routepanel-notices.txt"}
     assert contents[".valid"] == b"hnd\n" and b"go.yaml.in/yaml/v3" in contents["res/routepanel-notices.txt"]
     packed = contents["bin/routepanel-center.tar.gz"]
     with tarfile.open(mode="r:gz", fileobj=io.BytesIO(packed)) as inner:
@@ -53,10 +54,13 @@ def verify_center(blob):
     assert_small_writable_load(manager, "software-center manager")
     assert standalone.compressed.encode() in manager and standalone.engine.encode() in manager
     html = contents["webs/Module_routepanel.asp"]
-    for element in (b"style", b"script"):
-        body, = re.findall(b"<" + element + b">(.*?)</" + element + b">", html, re.S)
-        csp = element + b"-src 'sha256-" + base64.b64encode(hashlib.sha256(body).digest()) + b"'"
-        assert csp in html, "inline body differs from content security policy"
+    body, = re.findall(b"<script>(.*?)</script>", html, re.S)
+    csp = b"script-src 'sha256-" + base64.b64encode(hashlib.sha256(body).digest()) + b"'"
+    assert csp in html, "inline body differs from content security policy"
+    css = contents["res/routepanel.css"]
+    assert b"style-src 'self'" in html and b"<style>" not in html
+    assert b'href="/res/routepanel.css"' in html and b"Module_routepanel.css" not in html
+    assert b".parityBar" in css and b"#00594F" in css and b"@mintInk@" not in css
     assert b"unsafe-inline" not in html and b'fields:{}' in html and b'type="password"' in html
     assert b"localStorage" not in html and b"sessionStorage" not in html
     assert len(html) <= 65536 and b'type="file"' in html

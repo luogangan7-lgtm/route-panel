@@ -154,10 +154,23 @@ func TestRouterNetworkBoot(t *testing.T) {
 		t.Fatal(err, serr, body)
 	}
 	if strings.Contains(string(body), "iptables") || strings.Contains(string(body), "nvram") {
-		t.Fatal("helper is not fail-closed")
+		t.Fatal("helper must not change firewall or nvram itself")
+	}
+	if bytes.Contains(body, []byte("exit 1")) || !bytes.Contains(body, []byte("/koolshare/scripts/routepanel_boot.sh")) {
+		t.Fatal("helper must start the packaged boot restore")
 	}
 	if err := net.SetBoot(context.Background(), true); err != nil {
 		t.Fatal("repeat", err)
+	}
+	legacy := []byte("#!/bin/sh\n# Fail closed. Does not change firewall rules or start the core.\nexit 1\n")
+	if err := os.WriteFile(helper, legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := net.SetBoot(context.Background(), true); err != nil {
+		t.Fatal("replace legacy helper", err)
+	}
+	if body, err = os.ReadFile(helper); err != nil || !bytes.Equal(body, bootHelperBody) {
+		t.Fatal("legacy helper remained", err)
 	}
 	if again, _ := os.ReadFile(path); bytes.Count(again, []byte("# RP-ROUTEPANEL-BEGIN\n")) != 1 {
 		t.Fatal("duplicate hook")

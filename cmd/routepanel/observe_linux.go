@@ -55,6 +55,9 @@ func (p *panel) attachRuntime(v *panelView, r standalone.Reply) {
 	}
 	st := domain.CenterStatus{State: domain.Unavailable, Reason: "unavailable", PID: r.PID}
 	if api := p.openCenter(r.Revision, r.PID); api != nil {
+		if prefer, ok := api.(interface{ PreferProviders([]string) }); ok {
+			prefer.PreferProviders(poolSources(v.Router))
+		}
 		parent := p.ctx
 		if parent == nil {
 			parent = context.Background()
@@ -67,6 +70,24 @@ func (p *panel) attachRuntime(v *panelView, r standalone.Reply) {
 		st.PID = r.PID
 	}
 	v.Observe = &st
+}
+
+func poolSources(router *routerPublic) []string {
+	if router == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var ids []string
+	for _, pool := range router.Pools {
+		for _, id := range pool.Sources {
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 func (p *panel) openCenter(rev uint64, pid int) centerAPI {
@@ -160,6 +181,11 @@ func (p *panel) observeAct(c panelCommand) panelView {
 		// A real RT-AX82U needs two /traffic frames (~1s apart) plus the
 		// controller handshake; 3s produced a "timeout" reading on device.
 		timeout = 6 * time.Second
+	}
+	if op.Kind == "refresh" {
+		// The controller waits for the provider download. 2s returned timeout
+		// on device after the subscription had already updated.
+		timeout = 26 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	res := api.CenterAct(ctx, op)

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -167,6 +168,9 @@ type routerPublic struct {
 	Pools                     []routerPoolView
 	Groups, Providers         []string          `json:",omitempty"`
 	Listen                    *routerListenView `json:",omitempty"`
+	NodeGroups                []routerNodeGroup `json:",omitempty"`
+	RuleSets                  []routerRuleView  `json:",omitempty"`
+	ActiveNodeGroup           *routerNodeGroup  `json:",omitempty"`
 }
 
 type routerInput struct {
@@ -263,6 +267,11 @@ func (p *panel) releaseNetwork(change string) string {
 	if p.files.SetRouterApplied(change, false) != nil {
 		return "save_failed"
 	}
+	if p.network != nil {
+		if err := p.network.SetBoot(p.ctx, false); err != nil {
+			return networkCode(err)
+		}
+	}
 	return ""
 }
 
@@ -282,6 +291,47 @@ func (p *panel) settleRecovered() {
 		return
 	}
 	_ = p.files.KeepSource(r.LastChange)
+}
+
+func (p *panel) needsResume() bool {
+	r, err := p.inspect()
+	if err != nil || r.Revision == 0 || r.Running || r.LastChange == "" {
+		return false
+	}
+	rec, err := p.files.Router(r.LastChange)
+	return err == nil && rec.Applied
+}
+
+// resumeRouter starts a generation that was still applied when the router
+// stopped. A user stop clears that bit, so reboot leaves the service stopped.
+func (p *panel) resumeRouter() string {
+	if !p.needsResume() {
+		return ""
+	}
+	if p.engine == nil {
+		_ = standalone.RestoreCache(filepath.Join(p.files.Home, "engine"), p.work())
+	}
+	if overcommitMemory() == "2" {
+		if err := fixMemoryPrecondition(); err != nil {
+			return "precondition_failed"
+		}
+	}
+	r, err := p.inspect()
+	if err != nil {
+		return "unknown"
+	}
+	code := p.execute(panelCommand{Action: "router_start", Revision: r.Revision})
+	if code == "network_conflict" {
+		if err := fixConflictPrecondition(); err != nil {
+			return "precondition_failed"
+		}
+		r, err = p.inspect()
+		if err != nil {
+			return "unknown"
+		}
+		code = p.execute(panelCommand{Action: "router_start", Revision: r.Revision})
+	}
+	return code
 }
 
 func (p *panel) attachRouter(change string) string {
@@ -304,11 +354,14 @@ func (p *panel) attachRouter(change string) string {
 		_ = p.cleanupNetwork()
 		return networkCode(err)
 	}
-	if rec.Boot {
-		if err := p.network.SetBoot(p.ctx, true); err != nil {
-			_ = p.cleanupNetwork()
-			return networkCode(err)
-		}
+	// A running router generation resumes after reboot. The document boot flag
+	// stays in the saved profile; the hook follows the applied service.
+	if err := p.network.SetBoot(p.ctx, true); err != nil {
+		_ = p.cleanupNetwork()
+		return networkCode(err)
+	}
+	if p.engine == nil {
+		_ = standalone.KeepCache(p.work(), filepath.Join(p.files.Home, "engine"))
 	}
 	if p.files.SetRouterApplied(rec.Change, true) != nil {
 		_ = p.cleanupNetwork()
@@ -320,7 +373,7 @@ func (p *panel) attachRouter(change string) string {
 func routerRevision(action string, routerDraft bool) bool {
 	switch action {
 	case "router_preview", "router_apply", "router_cancel", "router_rollback", "router_start", "router_stop",
-		"router_source_add", "router_source_remove", "router_memory_fix", "router_conflict_fix":
+		"router_source_add", "router_source_remove", "router_pool_set", "router_rule_add", "router_rule_chain", "router_auto_enable", "router_use_source", "router_use_group", "router_memory_fix", "router_conflict_fix":
 		return true
 	case "apply", "rollback", "cancel", "start", "stop":
 		return routerDraft
@@ -357,12 +410,19 @@ func (p *panel) stopCore() {
 	p.done = nil
 }
 
+func (p *panel) dropBoot() {
+	if p.network != nil {
+		_ = p.network.SetBoot(p.ctx, false)
+	}
+}
+
 func (p *panel) reclaim(change string) {
 	p.stopCore()
 	_ = p.cleanupNetwork()
 	if change != "" {
 		_ = p.files.SetRouterApplied(change, false)
 	}
+	p.dropBoot()
 }
 
 func (p *panel) restorePrevious(prev standalone.Reply, failed string) bool {
@@ -430,6 +490,7 @@ func (p *panel) restoreSource(prev standalone.Reply, failed string) bool {
 		return false
 	}
 	_ = p.files.SetRouterApplied(failed, false)
+	p.dropBoot()
 	_ = p.files.KeepSource(applied.LastChange)
 	return true
 }
@@ -475,6 +536,18 @@ func (p *panel) routerCommand(c panelCommand, prev standalone.Reply) string {
 		return p.routerSourceAdd(c, prev)
 	case "router_source_remove":
 		return p.routerSourceRemove(c, prev)
+	case "router_pool_set":
+		return p.routerPoolSet(c, prev)
+	case "router_rule_add":
+		return p.routerRuleAdd(c, prev)
+	case "router_rule_chain":
+		return p.routerRuleChain(c, prev)
+	case "router_auto_enable":
+		return p.routerAutoEnable(c, prev)
+	case "router_use_source":
+		return p.routerUseSource(c, prev)
+	case "router_use_group":
+		return p.routerUseGroup(c, prev)
 	case "router_rollback", "rollback":
 		return p.routerRollback(prev)
 	case "router_apply", "apply":
@@ -653,6 +726,272 @@ func (p *panel) routerSourceClear(c panelCommand, prev standalone.Reply) string 
 	return "cleared"
 }
 
+// routerPoolSet replaces one pool's members. The page sends the expected
+// revision, the pool id in SourceID, and the selected source ids. URLs stay
+// on the saved profile and are never required from the browser.
+func (p *panel) routerPoolSet(c panelCommand, prev standalone.Reply) string {
+	if c.SourceID == "" || c.SourceURL != "" || c.SourceInterval != 0 {
+		return "router_pool"
+	}
+	rec, err := p.files.Router(prev.LastChange)
+	if err != nil || rec.Change == "" {
+		return "conflict"
+	}
+	var prof routerProfile
+	if json.Unmarshal(rec.Profile, &prof) != nil {
+		return "unknown"
+	}
+	var sources []json.RawMessage
+	if json.Unmarshal(prof.Sources, &sources) != nil {
+		return "router_rejected"
+	}
+	known := make(map[string]bool, len(sources))
+	for _, raw := range sources {
+		var id struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(raw, &id) == nil && id.ID != "" {
+			known[id.ID] = true
+		}
+	}
+	pools, code := routerSetPool(prof.Pools, c.SourceID, c.SourcePools, known)
+	if code != "" {
+		return code
+	}
+	prof.Pools = pools
+	return p.routerSourcePreview(prof, rec.Boot, false, prev)
+}
+
+// routerSetPool writes the selected sources onto one named pool.
+func routerSetPool(raw json.RawMessage, pool string, want []string, known map[string]bool) (json.RawMessage, string) {
+	if pool == "" || len(want) == 0 || len(want) > 64 {
+		return nil, "router_pool"
+	}
+	seen := make(map[string]bool, len(want))
+	for _, id := range want {
+		if id == "" || !known[id] || seen[id] {
+			return nil, "router_pool"
+		}
+		seen[id] = true
+	}
+	var pools []map[string]json.RawMessage
+	if json.Unmarshal(raw, &pools) != nil {
+		return nil, "router_pool"
+	}
+	found := false
+	for i := range pools {
+		var id string
+		if json.Unmarshal(pools[i]["id"], &id) != nil || id != pool {
+			continue
+		}
+		found = true
+		b, err := json.Marshal(want)
+		if err != nil {
+			return nil, "router_pool"
+		}
+		pools[i]["sources"] = b
+	}
+	if !found {
+		return nil, "router_pool"
+	}
+	out, err := json.Marshal(pools)
+	if err != nil {
+		return nil, "router_pool"
+	}
+	return out, ""
+}
+
+func (p *panel) loadRouterProfile(prev standalone.Reply) (routerProfile, bool, string) {
+	rec, err := p.files.Router(prev.LastChange)
+	if err != nil || rec.Change == "" {
+		return routerProfile{}, false, "conflict"
+	}
+	var prof routerProfile
+	if json.Unmarshal(rec.Profile, &prof) != nil {
+		return routerProfile{}, false, "unknown"
+	}
+	return prof, rec.Boot, ""
+}
+
+func routerKnownSources(raw json.RawMessage) (map[string]bool, string) {
+	var sources []struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(raw, &sources) != nil {
+		return nil, "router_rejected"
+	}
+	known := make(map[string]bool, len(sources))
+	for _, src := range sources {
+		if src.ID != "" {
+			known[src.ID] = true
+		}
+	}
+	return known, ""
+}
+
+// routerRuleAdd appends one rule provider and its RULE-SET line to the saved profile.
+func (p *panel) routerRuleAdd(c panelCommand, prev standalone.Reply) string {
+	if c.SourceID == "" || c.SourceURL == "" || c.SourceInterval < 300 || c.SourceInterval > 86400 || len(c.SourcePools) != 3 {
+		return "router_provider"
+	}
+	prof, boot, code := p.loadRouterProfile(prev)
+	if code != "" {
+		return code
+	}
+	var providers []map[string]any
+	if len(prof.RuleProviders) > 0 && json.Unmarshal(prof.RuleProviders, &providers) != nil {
+		return "router_rejected"
+	}
+	for _, item := range providers {
+		if id, _ := item["id"].(string); id == c.SourceID {
+			return "router_provider"
+		}
+	}
+	providers = append(providers, map[string]any{
+		"id": c.SourceID, "behavior": c.SourcePools[0], "format": c.SourcePools[1],
+		"url": c.SourceURL, "interval": c.SourceInterval,
+	})
+	var rules []map[string]any
+	if len(prof.Rules) > 0 && json.Unmarshal(prof.Rules, &rules) != nil {
+		return "router_rejected"
+	}
+	rules = append(rules, map[string]any{"type": "RULE-SET", "value": c.SourceID, "target": c.SourcePools[2]})
+	var err error
+	if prof.RuleProviders, err = json.Marshal(providers); err != nil {
+		return "router_provider"
+	}
+	if prof.Rules, err = json.Marshal(rules); err != nil {
+		return "router_rule"
+	}
+	return p.routerSourcePreview(prof, boot, c.AllowHTTP, prev)
+}
+
+// routerAutoEnable adds a url-test pool for one subscription and a selector that can point at it.
+func (p *panel) routerAutoEnable(c panelCommand, prev standalone.Reply) string {
+	if c.SourceID == "" || c.SourceURL != "" || c.SourceInterval != 0 || len(c.SourcePools) != 0 {
+		return "router_pool"
+	}
+	prof, boot, code := p.loadRouterProfile(prev)
+	if code != "" {
+		return code
+	}
+	known, code := routerKnownSources(prof.Sources)
+	if code != "" {
+		return code
+	}
+	if !known[c.SourceID] {
+		return "router_source"
+	}
+	next, code := routerEnsureAuto(prof, c.SourceID)
+	if code != "" {
+		return code
+	}
+	next, code = setAutoFilter(next, c.SourceID, "")
+	if code != "" {
+		return code
+	}
+	return p.routerSourcePreview(next, boot, false, prev)
+}
+
+func routerEnsureAuto(prof routerProfile, source string) (routerProfile, string) {
+	var pools []map[string]any
+	if json.Unmarshal(prof.Pools, &pools) != nil || len(pools) == 0 {
+		return prof, "router_pool"
+	}
+	autoID := ""
+	used := map[string]bool{}
+	for _, pool := range pools {
+		id, _ := pool["id"].(string)
+		used[id] = true
+		sources, _ := pool["sources"].([]any)
+		if pool["type"] == "url-test" && len(sources) == 1 && sources[0] == source {
+			autoID = id
+		}
+	}
+	if autoID == "" {
+		if used["auto"] || len(pools) >= 64 {
+			return prof, "router_pool"
+		}
+		autoID = "auto"
+		pools = append(pools, map[string]any{"id": autoID, "type": "url-test", "sources": []any{source}, "interval": 300, "tolerance": 0, "timeout": 5000})
+	}
+	rawPools, err := json.Marshal(pools)
+	if err != nil {
+		return prof, "router_pool"
+	}
+	prof.Pools = rawPools
+	var groups []map[string]any
+	if len(prof.Groups) > 0 && json.Unmarshal(prof.Groups, &groups) != nil {
+		return prof, "router_group"
+	}
+	for _, group := range groups {
+		if group["id"] == prof.Fallback {
+			if proxies, _ := group["proxies"].([]any); len(proxies) > 0 && proxies[0] == autoID {
+				return prof, ""
+			}
+		}
+	}
+	entry := "entry"
+	for _, group := range groups {
+		if group["id"] == entry {
+			return prof, "router_group"
+		}
+	}
+	if used[entry] || len(groups) >= 64 {
+		return prof, "router_group"
+	}
+	proxies := []any{autoID}
+	if prof.Fallback != "" && prof.Fallback != autoID && prof.Fallback != entry {
+		proxies = append(proxies, prof.Fallback)
+	}
+	groups = append(groups, map[string]any{"id": entry, "type": "select", "proxies": proxies})
+	if prof.Groups, err = json.Marshal(groups); err != nil {
+		return prof, "router_group"
+	}
+	prof.Fallback = entry
+	return prof, ""
+}
+
+// routerUseSource moves every pool that only used the previous subscription onto the new one.
+func (p *panel) routerUseSource(c panelCommand, prev standalone.Reply) string {
+	if c.SourceID == "" || c.SourceURL != "" || c.SourceInterval != 0 || len(c.SourcePools) != 1 || c.SourcePools[0] == "" || c.SourcePools[0] == c.SourceID {
+		return "router_pool"
+	}
+	prof, boot, code := p.loadRouterProfile(prev)
+	if code != "" {
+		return code
+	}
+	known, code := routerKnownSources(prof.Sources)
+	if code != "" {
+		return code
+	}
+	if !known[c.SourceID] || !known[c.SourcePools[0]] {
+		return "router_pool"
+	}
+	var pools []map[string]any
+	if json.Unmarshal(prof.Pools, &pools) != nil {
+		return "router_pool"
+	}
+	changed := false
+	for _, pool := range pools {
+		sources, _ := pool["sources"].([]any)
+		if len(sources) == 1 && sources[0] == c.SourcePools[0] {
+			pool["sources"] = []any{c.SourceID}
+			delete(pool, "filter")
+			changed = true
+		}
+	}
+	if !changed {
+		return "router_pool"
+	}
+	raw, err := json.Marshal(pools)
+	if err != nil {
+		return "router_pool"
+	}
+	prof.Pools = raw
+	return p.routerSourcePreview(prof, boot, false, prev)
+}
+
 // routerSourcePools appends source to the named pools (and only them).
 func routerSourcePools(raw json.RawMessage, source string, want []string) (json.RawMessage, string) {
 	var pools []map[string]json.RawMessage
@@ -818,7 +1157,20 @@ func (p *panel) routerApply(c panelCommand, prev standalone.Reply) string {
 			base = ""
 		}
 	}
-	if p.files.StageRouter(base, rec) != nil || p.files.StageSource(sourceBase, marker) != nil {
+	if sourceBase != "" {
+		if _, err := p.files.Source(sourceBase); err != nil {
+			if _, rerr := p.files.Router(prev.LastChange); rerr == nil {
+				sourceBase = ""
+			}
+		}
+	}
+	if p.files.StageRouter(base, rec) != nil {
+		return "save_failed"
+	}
+	if p.files.StageSource(sourceBase, marker) != nil {
+		if prev.LastChange != "" {
+			_ = p.files.KeepRouter(prev.LastChange)
+		}
 		return "save_failed"
 	}
 	if time.Now().UnixMilli() >= d.expires {
@@ -850,6 +1202,7 @@ func (p *panel) finishV1(c panelCommand, prev standalone.Reply, d *routerDraft) 
 		return clean
 	}
 	_ = p.files.SetRouterApplied(prev.LastChange, false)
+	p.dropBoot()
 	_ = p.files.KeepSource(d.confirm)
 	return "applied"
 }
@@ -988,7 +1341,9 @@ func summarize(profile []byte) (routerPublic, string) {
 			ID string `json:"id"`
 		} `json:"groups"`
 		RuleProviders []struct {
-			ID string `json:"id"`
+			ID       string `json:"id"`
+			Behavior string `json:"behavior"`
+			Format   string `json:"format"`
 		} `json:"ruleProviders"`
 		Rules    []json.RawMessage `json:"rules"`
 		Fallback string            `json:"fallback"`
@@ -1037,8 +1392,18 @@ func summarize(profile []byte) (routerPublic, string) {
 	for _, group := range doc.Groups {
 		pub.Groups = append(pub.Groups, group.ID)
 	}
+	targets := map[string]string{}
+	for _, raw := range doc.Rules {
+		var rule struct {
+			Type, Value, Target string
+		}
+		if json.Unmarshal(raw, &rule) == nil && rule.Type == "RULE-SET" && rule.Value != "" {
+			targets[rule.Value] = rule.Target
+		}
+	}
 	for _, provider := range doc.RuleProviders {
 		pub.Providers = append(pub.Providers, provider.ID)
+		pub.RuleSets = append(pub.RuleSets, routerRuleView{ID: provider.ID, Behavior: provider.Behavior, Format: provider.Format, Target: targets[provider.ID]})
 	}
 	if doc.Listen != nil {
 		pub.Listen = &routerListenView{

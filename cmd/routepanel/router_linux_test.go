@@ -136,11 +136,12 @@ func (m *memEngine) Do(r standalone.Request) (standalone.Reply, error) {
 }
 
 type memNet struct {
-	calls   []string
-	plans   []networkPlan
-	fail    string
-	budget  int
-	metered bool
+	calls        []string
+	plans        []networkPlan
+	fail         string
+	budget       int
+	metered      bool
+	conflictOnce bool
 }
 
 func (n *memNet) reject(op string) bool {
@@ -157,6 +158,10 @@ func (n *memNet) reject(op string) bool {
 func (n *memNet) Apply(_ context.Context, plan networkPlan) error {
 	n.calls = append(n.calls, "apply")
 	n.plans = append(n.plans, plan)
+	if n.conflictOnce {
+		n.conflictOnce = false
+		return errNetworkConflict
+	}
 	if n.reject("apply") {
 		return fmt.Errorf("iptables: SENTINEL-DO-NOT-USE")
 	}
@@ -289,7 +294,7 @@ func TestRouterLifecycle(t *testing.T) {
 		t.Fatal(code)
 	}
 	assertClean(t, "apply", "applied")
-	if eng.rev != 1 || eng.change != confirm || !eng.running || strings.Join(net.calls, ",") != "cleanup,apply" {
+	if eng.rev != 1 || eng.change != confirm || !eng.running || strings.Join(net.calls, ",") != "cleanup,apply,boot" {
 		t.Fatalf("first generation rev %d calls %v", eng.rev, net.calls)
 	}
 	if again := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 1}); again != "expired" {
@@ -312,13 +317,13 @@ func TestRouterLifecycle(t *testing.T) {
 	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 1}); code != "applied" || eng.rev != 2 {
 		t.Fatal("switch", code, eng.rev)
 	}
-	if strings.Join(net.calls, ",") != "cleanup,apply,cleanup,apply" {
+	if strings.Join(net.calls, ",") != "cleanup,apply,boot,cleanup,apply,boot" {
 		t.Fatal("switch network", net.calls)
 	}
 	if code := p.execute(panelCommand{Action: "router_stop", Revision: 2}); code != "stopped" || eng.running {
 		t.Fatal("stop", code)
 	}
-	if strings.Join(net.calls, ",") != "cleanup,apply,cleanup,apply,cleanup" {
+	if strings.Join(net.calls, ",") != "cleanup,apply,boot,cleanup,apply,boot,cleanup,boot" {
 		t.Fatal("stop cleanup", net.calls)
 	}
 	if code := p.execute(panelCommand{Action: "router_start", Revision: 2}); code != "started" || !eng.running {
@@ -331,7 +336,7 @@ func TestRouterLifecycle(t *testing.T) {
 	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 2}); code != "applied" || eng.rev != 3 || !eng.running {
 		t.Fatal("rollback", code, eng.rev)
 	}
-	if net.calls[len(net.calls)-2] != "cleanup" || net.calls[len(net.calls)-1] != "apply" {
+	if net.calls[len(net.calls)-3] != "cleanup" || net.calls[len(net.calls)-2] != "apply" || net.calls[len(net.calls)-1] != "boot" {
 		t.Fatal("rollback network", net.calls)
 	}
 	plan := net.plans[len(net.plans)-1]
@@ -351,7 +356,7 @@ func TestRouterNetworkFailure(t *testing.T) {
 		t.Fatal(code, eng.running, eng.calls)
 	}
 	assertClean(t, "network failure", code)
-	if strings.Join(net.calls, ",") != "cleanup,apply,cleanup,cleanup" {
+	if strings.Join(net.calls, ",") != "cleanup,apply,cleanup,cleanup,boot" {
 		t.Fatal(net.calls)
 	}
 	rec, err := p.files.Router(eng.change)
@@ -366,6 +371,59 @@ func TestRouterNetworkFailure(t *testing.T) {
 		t.Fatal(code, eng.calls)
 	}
 	assertClean(t, "unavailable", code)
+}
+
+func TestRouterResumeAfterReboot(t *testing.T) {
+	eng := &memEngine{}
+	net := &memNet{}
+	p := testPanel(t, eng, net)
+	doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, false)
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	saved := append([]byte(nil), eng.current...)
+	// Reboot drops the core, the panel process, and the tmpfs rules. The saved generation stays applied.
+	eng.running = false
+	p.done, p.cancel = nil, nil
+	oldRead, oldWrite := overcommitMemory, writeOvercommit
+	defer func() { overcommitMemory, writeOvercommit = oldRead, oldWrite }()
+	val := "2"
+	overcommitMemory = func() string { return val }
+	writeOvercommit = func() error { val = "1"; return nil }
+	oldNVRAM := nvramExec
+	defer func() { nvramExec = oldNVRAM }()
+	vals := map[string]string{"wrs_protect_enable": "1", "qos_enable": "1", "bwdpi_enable": "1", "fc_disable": "0", "ctf_disable": "0"}
+	nvramExec = func(args ...string) (string, error) {
+		switch args[0] {
+		case "get":
+			return vals[args[1]], nil
+		case "set":
+			kv := strings.SplitN(args[1], "=", 2)
+			vals[kv[0]] = kv[1]
+			return "", nil
+		case "commit":
+			return "", nil
+		}
+		return "", fmt.Errorf("unexpected")
+	}
+	net.conflictOnce = true
+	if code := p.resumeRouter(); code != "started" || !eng.running || val != "1" {
+		t.Fatalf("resume %s running %v overcommit %s", code, eng.running, val)
+	}
+	if !bytes.Equal(eng.current, saved) || eng.change != confirm {
+		t.Fatal("resume changed the saved generation")
+	}
+	if vals["fc_disable"] != "1" || vals["wrs_protect_enable"] != "0" {
+		t.Fatalf("conflicts left in place %v", vals)
+	}
+	if code := p.execute(panelCommand{Action: "router_stop", Revision: 1}); code != "stopped" {
+		t.Fatal(code)
+	}
+	eng.running = false
+	if code := p.resumeRouter(); code != "" || eng.running {
+		t.Fatalf("stopped service resumed: %s", code)
+	}
 }
 
 func TestRouterBoot(t *testing.T) {
@@ -417,7 +475,7 @@ func TestRouterKeepsV1Source(t *testing.T) {
 	if err != nil || got.Link != saved.Link || got.Protocol != saved.Protocol {
 		t.Fatal("restored source")
 	}
-	if net.calls[len(net.calls)-1] != "cleanup" {
+	if net.calls[len(net.calls)-2] != "cleanup" || net.calls[len(net.calls)-1] != "boot" {
 		t.Fatal("rollback to loopback left router rules")
 	}
 }
@@ -443,7 +501,7 @@ func TestLoopbackApplyClearsRouterRules(t *testing.T) {
 	if code := p.execute(panelCommand{Action: "apply", Confirm: d.preview.Confirm, Revision: 1}); code != "applied" || eng.rev != 2 {
 		t.Fatal(code, eng.rev)
 	}
-	if strings.Join(net.calls[before:], ",") != "cleanup" {
+	if strings.Join(net.calls[before:], ",") != "cleanup,boot" {
 		t.Fatal("loopback apply kept router rules", net.calls)
 	}
 	if rec, err := p.files.Router(rconfirm); err != nil || rec.Applied {
@@ -1032,6 +1090,241 @@ func TestRouterSourceAddRemove(t *testing.T) {
 	}
 	if got := p.router.summary.Pools[0].Sources; len(got) != 1 || got[0] != "home" {
 		t.Fatalf("pool was not refilled with the remaining source: %v", got)
+	}
+}
+
+func TestRouterPoolSet(t *testing.T) {
+	eng := &memEngine{}
+	net := &memNet{}
+	p := testPanel(t, eng, net)
+	doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, false)
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	if code := p.execute(panelCommand{Action: "router_pool_set", SourceID: "auto", SourcePools: []string{"home", "feed"}, Revision: 1}); code != "preview" || p.router == nil {
+		t.Fatalf("pool set: %s", code)
+	}
+	if got := p.router.summary.Pools[1].Sources; len(got) != 2 || got[0] != "home" || got[1] != "feed" {
+		t.Fatalf("auto pool members: %v", got)
+	}
+	if got := p.router.summary.Pools[0].Sources; len(got) != 2 {
+		t.Fatalf("manual pool changed: %v", got)
+	}
+	confirm = p.router.confirm
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 1}); code != "applied" {
+		t.Fatal(code)
+	}
+	rec, err := p.files.Router(eng.change)
+	if err != nil || !bytes.Contains(rec.Profile, []byte(`"id":"auto"`)) || !bytes.Contains(rec.Profile, []byte(`"sources":["home","feed"]`)) {
+		t.Fatal("saved profile missing pool membership")
+	}
+	if !bytes.Contains(rec.Profile, []byte("SENTINEL-URL-DO-NOT-USE")) {
+		t.Fatal("pool set dropped the saved subscription URL")
+	}
+	if code := p.execute(panelCommand{Action: "router_pool_set", SourceID: "auto", SourcePools: []string{"home", "feed"}, Revision: 2}); code != "unchanged" {
+		t.Fatal("same membership", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_pool_set", SourceID: "auto", SourcePools: nil, Revision: 2}); code != "router_pool" {
+		t.Fatal("empty pool", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_pool_set", SourceID: "missing", SourcePools: []string{"home"}, Revision: 2}); code != "router_pool" {
+		t.Fatal("missing pool", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_pool_set", SourceID: "auto", SourcePools: []string{"ghost"}, Revision: 2}); code != "router_pool" {
+		t.Fatal("unknown source", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_pool_set", SourceID: "auto", SourcePools: []string{"home", "home"}, Revision: 2}); code != "router_pool" {
+		t.Fatal("duplicate source", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_pool_set", SourceID: "auto", SourceURL: "https://x.example/s", SourcePools: []string{"feed"}, Revision: 2}); code != "router_pool" {
+		t.Fatal("url must stay off the pool command", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_pool_set", SourceID: "auto", SourcePools: []string{"feed"}, Revision: 1}); code != "conflict" {
+		t.Fatal("stale revision", code)
+	}
+}
+
+func manualRouter(httpURL string) []byte {
+	return []byte(fmt.Sprintf(`{"sources":[{"id":"home","type":"http","url":%q,"interval":3600},{"id":"feed","type":"http","url":"https://127.0.0.1/feed","interval":3600}],"pools":[{"id":"pool","type":"select","sources":["home"]},{"id":"side","type":"select","sources":["feed"]}],"fallback":"pool","listen":{"allowLan":false,"bindAddress":"127.0.0.1","redirPort":0,"tproxyPort":0,"tun":false},"dns":{"enable":true,"listen":"127.0.0.1:23453","defaultNameserver":["203.0.113.50"],"nameserver":["203.0.113.50"]}}`, httpURL))
+}
+
+func TestRouterRuleAddKeepsSavedSources(t *testing.T) {
+	eng := &memEngine{}
+	p := testPanel(t, eng, &memNet{})
+	doc := manualRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE")
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	if code := p.execute(panelCommand{Action: "router_rule_add", SourceID: "ads", SourceURL: "https://rules.example/ads.txt?token=SENTINEL-RULE", SourceInterval: 86400, SourcePools: []string{"domain", "text", "REJECT"}, Revision: 1}); code != "preview" || p.router == nil {
+		t.Fatalf("rule add: %s", code)
+	}
+	if len(p.router.summary.Sources) != 2 || len(p.router.summary.Providers) != 1 || p.router.summary.Providers[0] != "ads" || p.router.summary.Rules != 1 || p.router.summary.Fallback != "pool" {
+		t.Fatalf("rule add changed the saved subscription or fallback: %+v", p.router.summary)
+	}
+	raw, _ := json.Marshal(p.router.summary)
+	if bytes.Contains(raw, []byte("SENTINEL")) || bytes.Contains(raw, []byte("https://")) {
+		t.Fatal("rule preview echoed a URL")
+	}
+	if code := p.execute(panelCommand{Action: "router_rule_add", SourceID: "ads", SourceURL: "https://rules.example/ads.txt", SourceInterval: 86400, SourcePools: []string{"domain", "mrs", "REJECT"}, Revision: 1}); code != "preview" {
+		t.Fatal("mrs domain should preview", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_rule_add", SourceID: "bad", SourceURL: "https://rules.example/x.txt", SourceInterval: 86400, SourcePools: []string{"classical", "mrs", "REJECT"}, Revision: 1}); code != "router_provider" {
+		t.Fatal("classical mrs", code)
+	}
+}
+
+func TestRouterAutoEnableAndUseSource(t *testing.T) {
+	eng := &memEngine{}
+	p := testPanel(t, eng, &memNet{})
+	doc := manualRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE")
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	if code := p.execute(panelCommand{Action: "router_auto_enable", SourceID: "home", Revision: 1}); code != "preview" || p.router == nil {
+		t.Fatalf("auto enable: %s", code)
+	}
+	if len(p.router.summary.Pools) != 3 || p.router.summary.Pools[2].ID != "auto" || p.router.summary.Pools[2].Type != "url-test" || len(p.router.summary.Pools[2].Sources) != 1 || p.router.summary.Pools[2].Sources[0] != "home" {
+		t.Fatalf("auto pool: %+v", p.router.summary.Pools)
+	}
+	if len(p.router.summary.Groups) != 1 || p.router.summary.Groups[0] != "entry" || p.router.summary.Fallback != "entry" {
+		t.Fatalf("auto group: groups %v fallback %s", p.router.summary.Groups, p.router.summary.Fallback)
+	}
+	if got := p.router.summary.Pools[1].Sources; len(got) != 1 || got[0] != "feed" {
+		t.Fatal("auto enable changed the other subscription pool")
+	}
+	confirm = p.router.confirm
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 1}); code != "applied" {
+		t.Fatal(code)
+	}
+	if code := p.execute(panelCommand{Action: "router_use_source", SourceID: "feed", SourcePools: []string{"home"}, Revision: 2}); code != "preview" || p.router == nil {
+		t.Fatalf("use source: %s", code)
+	}
+	if got := p.router.summary.Pools[0].Sources; len(got) != 1 || got[0] != "feed" {
+		t.Fatalf("select pool stayed on the old subscription: %v", got)
+	}
+	if got := p.router.summary.Pools[2].Sources; len(got) != 1 || got[0] != "feed" {
+		t.Fatalf("auto pool stayed on the old subscription: %v", got)
+	}
+	if got := p.router.summary.Pools[1].Sources; len(got) != 1 || got[0] != "feed" {
+		t.Fatalf("side pool: %v", got)
+	}
+	raw, _ := json.Marshal(p.view("preview"))
+	if bytes.Contains(raw, []byte("SENTINEL")) || bytes.Contains(raw, []byte("https://")) {
+		t.Fatal("source switch echoed a URL")
+	}
+}
+
+func TestRouterUseGroupFiltersOneSubscription(t *testing.T) {
+	eng := &memEngine{}
+	p := testPanel(t, eng, &memNet{})
+	doc := manualRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE")
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	cache := []byte("proxies:\n  - {name: Node-A, type: ss, server: 192.0.2.1, port: 1, cipher: aes-128-gcm, password: x}\n  - {name: Node-B, type: ss, server: 192.0.2.2, port: 1, cipher: aes-128-gcm, password: x}\n  - {name: Node-C, type: ss, server: 192.0.2.3, port: 1, cipher: aes-128-gcm, password: x}\nproxy-groups:\n  - {name: All, type: select, proxies: [Node-A, Node-B, Node-C]}\n  - {name: Coast, type: url-test, proxies: [Node-A, Node-C]}\n")
+	for _, stage := range []string{"even", "odd"} {
+		dir := filepath.Join(p.files.Run, "engine", stage)
+		if os.MkdirAll(filepath.Join(dir, "providers"), 0700) != nil || os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("secret: test\n"), 0600) != nil || os.WriteFile(filepath.Join(dir, "providers", "home.yaml"), cache, 0600) != nil {
+			t.Fatal("cache")
+		}
+	}
+	view := p.view("idle")
+	raw, _ := json.Marshal(view)
+	if bytes.Contains(raw, []byte("Node-A")) || bytes.Contains(raw, []byte("Node-C")) || bytes.Contains(raw, []byte("SENTINEL")) {
+		t.Fatal("group view echoed a node name or URL")
+	}
+	if view.Router == nil || len(view.Router.NodeGroups) != 1 || view.Router.NodeGroups[0].Label != "Coast" || view.Router.NodeGroups[0].Index != 1 || len(view.Router.NodeGroups[0].Members) != 2 || view.Router.NodeGroups[0].Members[0] != 0 || view.Router.NodeGroups[0].Members[1] != 2 {
+		t.Fatalf("groups: %+v", view.Router)
+	}
+	if code := p.execute(panelCommand{Action: "router_use_group", SourceID: "home", SourcePools: []string{"1"}, Revision: 1}); code != "preview" || p.router == nil {
+		t.Fatalf("use group: %s", code)
+	}
+	var prof struct {
+		Pools []struct {
+			ID, Type, Filter string
+			Sources          []string
+		} `json:"pools"`
+		Fallback string `json:"fallback"`
+	}
+	if json.Unmarshal(p.router.profile, &prof) != nil || prof.Fallback != "entry" {
+		t.Fatalf("profile %s", p.router.profile)
+	}
+	var auto *struct {
+		ID, Type, Filter string
+		Sources          []string
+	}
+	for i := range prof.Pools {
+		if prof.Pools[i].Type == "url-test" {
+			auto = &prof.Pools[i]
+		}
+	}
+	if auto == nil || auto.Sources[0] != "home" || !strings.Contains(auto.Filter, "Node-A") || !strings.Contains(auto.Filter, "Node-C") || strings.Contains(auto.Filter, "Node-B") {
+		t.Fatalf("filter %+v", auto)
+	}
+	shown, _ := json.Marshal(p.view("preview"))
+	if bytes.Contains(shown, []byte("Node-A")) || bytes.Contains(shown, []byte("https://")) {
+		t.Fatal("preview echoed a node name or URL")
+	}
+}
+
+func TestRouterRuleChainKeepsSubscriptions(t *testing.T) {
+	eng := &memEngine{}
+	p := testPanel(t, eng, &memNet{})
+	doc := manualRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE")
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	if code := p.execute(panelCommand{Action: "router_rule_chain", Revision: 1}); code != "preview" || p.router == nil {
+		t.Fatalf("rule chain: %s", code)
+	}
+	if len(p.router.summary.Sources) != 2 || len(p.router.summary.RuleSets) != 8 || p.router.summary.RuleSets[0].ID != "rk-private" || p.router.summary.RuleSets[1].Format != "text" || p.router.summary.RuleSets[4].Behavior != "ipcidr" || p.router.summary.RuleSets[3].Target != "pool" || p.router.summary.Fallback != "pool" {
+		t.Fatalf("chain summary: %+v", p.router.summary)
+	}
+	raw, _ := json.Marshal(p.view("preview"))
+	if bytes.Contains(raw, []byte("https://")) || bytes.Contains(raw, []byte("SENTINEL")) {
+		t.Fatal("rule chain preview echoed a URL")
+	}
+	if !bytes.Contains(p.router.profile, []byte("releases/download/v2026.12.13.1/mihomo-private.mrs")) || bytes.Contains(p.router.profile, []byte("v2026.12.19")) {
+		t.Fatal("rule chain is not pinned to the contract release")
+	}
+}
+
+func TestRouterApplyWhenSourceMarkerMissing(t *testing.T) {
+	eng := &memEngine{}
+	p := testPanel(t, eng, &memNet{})
+	doc := manualRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE")
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	saved, err := p.files.Source(eng.change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.Change = strings.Repeat("a", 64)
+	if err := p.files.StageSource("", saved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.files.Source(eng.change); err == nil {
+		t.Fatal("fixture still has the live source marker")
+	}
+	if code := p.execute(panelCommand{Action: "router_auto_enable", SourceID: "home", Revision: 1}); code != "preview" || p.router == nil {
+		t.Fatalf("auto enable: %s", code)
+	}
+	confirm = p.router.confirm
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 1}); code != "applied" {
+		t.Fatalf("apply with a missing source marker: %s", code)
+	}
+	if _, err := p.files.Router(eng.change); err != nil {
+		t.Fatal("applied router generation missing", err)
+	}
+	if _, err := p.files.Source(eng.change); err != nil {
+		t.Fatal("applied source marker missing", err)
 	}
 }
 

@@ -20,10 +20,12 @@ import (
 )
 
 type Client struct {
-	dialer net.Dialer
-	addr   string
-	token  string
-	salt   [32]byte
+	dialer   net.Dialer
+	addr     string
+	token    string
+	salt     [32]byte
+	preferMu sync.Mutex
+	prefer   []string
 }
 
 func New(port int, token string) (*Client, error) {
@@ -36,6 +38,46 @@ func New(port int, token string) (*Client, error) {
 	}
 	rand.Read(c.salt[:])
 	return c, nil
+}
+
+// PreferProviders names the subscriptions the running pools actually use.
+// Shared node names stay unresolved unless exactly one of those pools owns the tie.
+func (c *Client) PreferProviders(ids []string) {
+	next := append([]string(nil), ids...)
+	c.preferMu.Lock()
+	same := len(c.prefer) == len(next)
+	if same {
+		for i := range next {
+			if c.prefer[i] != next[i] {
+				same = false
+				break
+			}
+		}
+	}
+	c.prefer = next
+	c.preferMu.Unlock()
+	if same {
+		return
+	}
+	m := memo(c)
+	m.mu.Lock()
+	m.seen = time.Time{}
+	m.mu.Unlock()
+}
+
+func (c *Client) preferred() map[string]bool {
+	c.preferMu.Lock()
+	defer c.preferMu.Unlock()
+	if len(c.prefer) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(c.prefer))
+	for _, id := range c.prefer {
+		if id != "" {
+			out[id] = true
+		}
+	}
+	return out
 }
 
 func missing[T any](why string) domain.Reading[T] {

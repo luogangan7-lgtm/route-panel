@@ -41,7 +41,10 @@ var requestID = regexp.MustCompile("^[0-9]{8}$")
 // broker socket. observe_measure needs a 6s controller window plus a 2s
 // status read on each side of the action; the old 4s deadline cut the reply
 // off and rpcPanel turned a successful measurement into "unknown".
-const panelRequestBudget = 15 * time.Second
+// observe_refresh waits for the provider download: a live subscription was
+// still updating after the page had already shown a timeout, and one recheck
+// landed at 15s.
+const panelRequestBudget = 35 * time.Second
 
 // Use the software center's loopback callback directly. A lost reply must
 // never redirect, retry the command or produce a second, conflicting result.
@@ -117,6 +120,8 @@ func command(args []string) bool {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
 		return listenPanel(ctx, f) == nil
+	case "boot-restore":
+		return bootRestore(f)
 	}
 	return false
 }
@@ -242,14 +247,17 @@ func (s *service) request(raw []byte) ([]byte, bool) {
 		}
 	}
 	part := cmd.Action == "import" || cmd.Action == "router_preview" || cmd.Action == "preview" && cmd.Data != nil
-	if cmd.Gzip && cmd.Action != "import" && cmd.Action != "router_preview" || cmd.AllowHTTP && cmd.Action != "preview" && cmd.Action != "refresh" && cmd.Action != "router_preview" && cmd.Action != "router_source_add" {
+	if cmd.Gzip && cmd.Action != "import" && cmd.Action != "router_preview" || cmd.AllowHTTP && cmd.Action != "preview" && cmd.Action != "refresh" && cmd.Action != "router_preview" && cmd.Action != "router_source_add" && cmd.Action != "router_rule_add" {
 		return nil, false
 	}
 	if part && cmd.Link != "" || !part && (cmd.Data != nil || cmd.Offset != 0 || cmd.Size != 0 || cmd.Digest != "") {
 		return nil, false
 	}
 	switch cmd.Action {
-	case "router_source_add", "router_source_remove":
+	case "router_source_add", "router_source_remove", "router_pool_set", "router_rule_add", "router_rule_chain", "router_auto_enable", "router_use_source", "router_use_group":
+		if (cmd.Action == "router_pool_set" || cmd.Action == "router_auto_enable" || cmd.Action == "router_use_source" || cmd.Action == "router_use_group" || cmd.Action == "router_rule_chain") && (cmd.SourceURL != "" || cmd.SourceInterval != 0) {
+			return nil, false
+		}
 	default:
 		if cmd.SourceID != "" || cmd.SourceURL != "" || cmd.SourceInterval != 0 || len(cmd.SourcePools) != 0 {
 			return nil, false
@@ -272,7 +280,7 @@ func (s *service) request(raw []byte) ([]byte, bool) {
 		}
 	case "import", "preview", "select", "refresh", "apply", "start", "stop", "cancel", "rollback", "recover",
 		"router_preview", "router_apply", "router_cancel", "router_rollback", "router_start", "router_stop",
-		"router_source_add", "router_source_remove", "router_memory_fix", "router_conflict_fix":
+		"router_source_add", "router_source_remove", "router_pool_set", "router_rule_add", "router_rule_chain", "router_auto_enable", "router_use_source", "router_use_group", "router_memory_fix", "router_conflict_fix":
 		if !operationID.MatchString(cmd.Operation) || cmd.Action != "preview" && cmd.Link != "" {
 			return nil, false
 		}
@@ -355,6 +363,7 @@ func listenPanel(ctx context.Context, f center.Files) error {
 	defer release()
 	ctx, cancel := context.WithCancel(ctx)
 	s := service{p: newPanel(ctx, f, net), code: "idle"}
+	s.armResume()
 	defer func() {
 		cancel()
 		if s.job != nil {

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -283,7 +284,7 @@ func compilePoolsV2(value any, providers object) ([]object, map[string]bool, err
 				return nil, nil, fmt.Errorf("invalid pool at index %d", i)
 			}
 		case "url-test":
-			if !pool.only("id", "type", "sources", "interval", "tolerance", "timeout", "url", "expectedStatus") {
+			if !pool.only("id", "type", "sources", "interval", "tolerance", "timeout", "url", "expectedStatus", "filter") {
 				return nil, nil, fmt.Errorf("invalid pool at index %d", i)
 			}
 		default:
@@ -308,6 +309,13 @@ func compilePoolsV2(value any, providers object) ([]object, map[string]bool, err
 			return nil, nil, fmt.Errorf("invalid pool at index %d", i)
 		}
 		extra["name"], extra["type"], extra["use"] = id, "url-test", use
+		if raw, given := pool["filter"]; given {
+			filter, ok := raw.(string)
+			if !ok || !poolFilter(filter) {
+				return nil, nil, fmt.Errorf("invalid pool at index %d", i)
+			}
+			extra["filter"] = filter
+		}
 		groups = append(groups, extra)
 	}
 	return groups, known, nil
@@ -581,8 +589,10 @@ func compileDNS(value any, given bool, behaviors map[string]string) (object, int
 		}
 		mode = text
 	}
-	respect := false
+	respect := true
+	respectSet := false
 	if raw, set := cfg["respectRules"]; set {
+		respectSet = true
 		if respect, ok = raw.(bool); !ok {
 			return nil, 0, errors.New("invalid dns")
 		}
@@ -602,7 +612,10 @@ func compileDNS(value any, given bool, behaviors map[string]string) (object, int
 		}
 	}
 	if respect && len(proxyNS) == 0 {
-		return nil, 0, errors.New("invalid dns")
+		if respectSet {
+			return nil, 0, errors.New("invalid dns")
+		}
+		proxyNS = append([]string(nil), defaults...)
 	}
 	if raw, set := cfg["directNameserver"]; set {
 		if directNS, _, ok = dnsList(raw, false); !ok {
@@ -900,4 +913,19 @@ func (o orderedJSON) MarshalJSON() ([]byte, error) {
 	}
 	buf.WriteByte('}')
 	return buf.Bytes(), nil
+}
+
+func poolFilter(filter string) bool {
+	if filter == "" || len(filter) > 8192 || !utf8.ValidString(filter) {
+		return false
+	}
+	for _, part := range strings.Split(filter, "`") {
+		if part == "" || strings.ContainsFunc(part, func(r rune) bool { return r < 32 || r == 127 }) {
+			return false
+		}
+		if _, err := regexp.Compile(part); err != nil {
+			return false
+		}
+	}
+	return true
 }

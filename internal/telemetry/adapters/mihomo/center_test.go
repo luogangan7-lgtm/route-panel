@@ -38,7 +38,7 @@ func centerFixture(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"providers":{
 			"src:home":{"name":"src:home","type":"Proxy","vehicleType":"HTTP","updatedAt":"2026-12-16T00:00:00Z","testUrl":%q,"subscriptionInfo":{"Upload":1,"Download":2},"proxies":[
 				{"name":%q,"type":"ss","password":%q,"server":"192.0.2.9","extra":{"%s":{"alive":true}},"history":[{"time":"2026-12-16T00:00:01Z","delay":120}]},
-				{"name":%q,"type":"ss","password":%q,"history":[]}
+				{"name":%q,"type":"ss","password":%q,"history":[{"time":"2026-12-16T00:00:02Z","delay":0}]}
 			]},
 			"src:feed":{"name":"src:feed","type":"Proxy","vehicleType":"Inline","proxies":null},
 			"builtin":{"name":"builtin","type":"Proxy","vehicleType":"Compatible","proxies":[{"name":"DIRECT","type":"Direct"}]}
@@ -108,7 +108,7 @@ func TestCenterRead(t *testing.T) {
 		t.Fatalf("health %#v", home.Health)
 	}
 	if home.Health[1].ID != "home:1" || home.Health[1].DelayMS != nil {
-		t.Fatalf("missing delay must stay unknown %#v", home.Health[1])
+		t.Fatalf("zero delay must stay unknown %#v", home.Health[1])
 	}
 	if feed == nil || feed.Status != "missing" || feed.Nodes != nil || feed.Health != nil {
 		t.Fatalf("missing provider %#v", feed)
@@ -317,6 +317,17 @@ func TestCenterActions(t *testing.T) {
 	if res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "refresh", Provider: "home"}); res.Code != "ok" {
 		t.Fatal(res)
 	}
+	slow := local(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/providers/proxies/") {
+			time.Sleep(3 * time.Second)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		centerFixture(w, r)
+	})
+	if res := slow.CenterAct(t.Context(), domain.CenterOp{Kind: "refresh", Provider: "home"}); res.Code != "ok" {
+		t.Fatalf("subscription refresh must outlast the short action budget %#v", res)
+	}
 	if res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "refresh", Provider: "feed"}); res.Code != "rejected" {
 		t.Fatal("inline refresh", res)
 	}
@@ -343,6 +354,126 @@ func TestCenterActions(t *testing.T) {
 	}
 	if strings.Contains(joined, "PUT /proxies/"+centerSentinel) {
 		t.Fatal("unlisted target was sent")
+	}
+}
+
+func TestCenterDuplicateNodeNameResolvesInsideGroup(t *testing.T) {
+	const shared = "dup-secret-node"
+	client := local(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			centerFixture(w, r)
+			return
+		}
+		switch r.URL.Path {
+		case "/providers/proxies":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"providers":{
+				"src:home":{"name":"src:home","type":"Proxy","vehicleType":"HTTP","proxies":[{"name":%q,"type":"ss"},{"name":"home-only-secret","type":"ss"}]},
+				"src:feed":{"name":"src:feed","type":"Proxy","vehicleType":"HTTP","proxies":[{"name":%q,"type":"ss"},{"name":"feed-only-secret","type":"ss"}]}
+			}}`, shared, shared)
+		case "/group":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"proxies":[
+				{"name":"auto","type":"URLTest","now":%q,"all":[%q,"feed-only-secret"]},
+				{"name":"ENTRY","type":"Selector","now":"auto","all":["auto","DIRECT"]},
+				{"name":"GLOBAL","type":"Selector","now":"DIRECT","all":["DIRECT"]}
+			]}`, shared, shared)
+		default:
+			centerFixture(w, r)
+		}
+	})
+	got := client.Center(t.Context())
+	raw, _ := json.Marshal(got)
+	if strings.Contains(string(raw), shared) || strings.Contains(string(raw), "feed-only-secret") || strings.Contains(string(raw), "home-only-secret") {
+		t.Fatalf("raw node name leaked: %s", raw)
+	}
+	if got.Exit == nil || got.Exit.State != domain.Observed || got.Exit.Kind != "node" || got.Exit.Now != "feed:0" || got.Exit.Group != "auto" {
+		t.Fatalf("duplicate name hid the group exit %#v", got.Exit)
+	}
+}
+
+func TestCenterSharedNodeNamesPreferActivePool(t *testing.T) {
+	const shared = "shared-secret-node"
+	const peer = "peer-secret-node"
+	client := local(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			centerFixture(w, r)
+			return
+		}
+		switch r.URL.Path {
+		case "/providers/proxies":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"providers":{
+				"src:home":{"name":"src:home","type":"Proxy","vehicleType":"HTTP","proxies":[{"name":%q,"type":"ss"},{"name":%q,"type":"ss"}]},
+				"src:feed":{"name":"src:feed","type":"Proxy","vehicleType":"HTTP","proxies":[{"name":%q,"type":"ss"},{"name":%q,"type":"ss"}]}
+			}}`, shared, peer, shared, peer)
+		case "/group":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"proxies":[
+				{"name":"auto","type":"URLTest","now":%q,"all":[%q,%q]},
+				{"name":"ENTRY","type":"Selector","now":"auto","all":["auto","DIRECT"]},
+				{"name":"GLOBAL","type":"Selector","now":"DIRECT","all":["DIRECT"]}
+			]}`, shared, shared, peer)
+		default:
+			centerFixture(w, r)
+		}
+	})
+	tied := client.Center(t.Context())
+	if tied.Exit == nil || tied.Exit.Kind == "node" {
+		t.Fatalf("shared names without an active pool should stay unresolved %#v", tied.Exit)
+	}
+	client.PreferProviders([]string{"feed"})
+	got := client.Center(t.Context())
+	raw, _ := json.Marshal(got)
+	if strings.Contains(string(raw), shared) || strings.Contains(string(raw), peer) {
+		t.Fatalf("raw node name leaked: %s", raw)
+	}
+	if got.Exit == nil || got.Exit.State != domain.Observed || got.Exit.Kind != "node" || got.Exit.Now != "feed:0" || got.Exit.Group != "auto" {
+		t.Fatalf("active pool did not break the shared-name tie %#v", got.Exit)
+	}
+}
+
+func TestCenterSpacedNodeNameStaysSelectable(t *testing.T) {
+	const spaced = "Hong Kong Secret"
+	var put string
+	client := local(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			centerFixture(w, r)
+			return
+		}
+		if r.Method == http.MethodPut {
+			body, _ := io.ReadAll(io.LimitReader(r.Body, 2048))
+			put = r.URL.Path + " " + string(body)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		switch r.URL.Path {
+		case "/providers/proxies":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"providers":{"src:home":{"name":"src:home","type":"Proxy","vehicleType":"HTTP","proxies":[{"name":%q,"type":"ss","history":[{"delay":42}]}]}}}`, spaced)
+		case "/group":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"proxies":[{"name":"manual","type":"Selector","now":%q,"all":[%q,"DIRECT"]}]}`, spaced, spaced)
+		default:
+			centerFixture(w, r)
+		}
+	})
+	got := client.Center(t.Context())
+	raw, _ := json.Marshal(got)
+	if strings.Contains(string(raw), spaced) {
+		t.Fatalf("spaced node name leaked: %s", raw)
+	}
+	if got.Providers == nil || len(got.Providers.Items) != 1 || got.Providers.Items[0].Nodes == nil || *got.Providers.Items[0].Nodes != 1 {
+		t.Fatalf("spaced node dropped %#v", got.Providers)
+	}
+	if got.Exit == nil || got.Exit.Now != "home:0" || got.Exit.Kind != "node" {
+		t.Fatalf("spaced exit %#v", got.Exit)
+	}
+	if res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "select", Group: "manual", Node: "home:0"}); res.Code != "ok" {
+		t.Fatalf("spaced select %#v", res)
+	}
+	if !strings.Contains(put, "/proxies/manual") || !strings.Contains(put, spaced) {
+		t.Fatalf("select did not target spaced node %q", put)
 	}
 }
 

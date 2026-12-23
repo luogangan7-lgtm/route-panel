@@ -12,15 +12,20 @@ import tempfile
 from package import archive, center_env, digest, env, installers, root, source
 
 
-def page():
+def stylesheet():
     tokens = json.loads((root / "docs/design/tokens.json").read_bytes())
     css = (source / "center.css").read_text()
     css = re.sub(r"@([a-zA-Z]+)@", lambda m: tokens["colors"][m[1]], css)
+    if re.search(r"@[A-Za-z]+@", css):
+        raise ValueError("unexpanded stylesheet token")
+    return css.encode()
+
+
+def page():
     js = (source / "center.js").read_text()
     html = (source / "center.html").read_text()
-    for name, data in (("SCRIPT", js), ("STYLE", css)):
-        h = base64.b64encode(hashlib.sha256(data.encode()).digest()).decode("ascii")
-        html = html.replace("@" + name + "HASH@", h).replace("@" + name + "@", data)
+    digest = base64.b64encode(hashlib.sha256(js.encode()).digest()).decode("ascii")
+    html = html.replace("@SCRIPTHASH@", digest).replace("@SCRIPT@", js)
     if re.search(r"@[A-Z]+@", html) or "<%" in html:
         raise ValueError("unexpanded or server-side markup")
     return html.encode()
@@ -43,9 +48,11 @@ def build():
     files = {
         "bin/routepanel-center.tar.gz": packed,
         "scripts/routepanel_center.sh": (source / "routepanel_center.sh").read_text().replace("@LOADER@", loader).encode(),
+        "scripts/routepanel_boot.sh": (source / "routepanel_boot.sh").read_text().replace("@LOADER@", loader).encode(),
         "res/icon-routepanel.png": (source / "icon-routepanel.png").read_bytes(),
         "res/routepanel-notices.txt": notice,
         "webs/Module_routepanel.asp": page(),
+        "res/routepanel.css": stylesheet(),
         "webs/Module_routepanel_parity.js": (source / "center-parity.js").read_bytes(),
     }
     installers(files, {

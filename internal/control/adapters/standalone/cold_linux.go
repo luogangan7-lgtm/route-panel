@@ -144,6 +144,71 @@ func (r coldRelease) verifyCache(name string) error {
 	return nil
 }
 
+const cacheName = "mihomo-v1.19.35.gz"
+
+// RestoreCache copies a previously saved verified image into the tmpfs work
+// directory. A missing saved image is not an error; ColdStart can download it.
+func RestoreCache(saved, work string) error {
+	r := coldRelease{size: assetSize, packed: assetSHA}
+	dst := filepath.Join(work, cacheName)
+	if r.verifyCache(dst) == nil {
+		return nil
+	}
+	src := filepath.Join(saved, cacheName)
+	if err := r.verifyCache(src); err != nil {
+		return nil
+	}
+	if err := os.MkdirAll(work, 0700); err != nil {
+		return errAsset
+	}
+	return copyCache(src, dst)
+}
+
+// KeepCache stores the verified tmpfs image when the saved directory has room.
+// A full disk leaves boot recovery on the existing download path.
+func KeepCache(work, saved string) error {
+	r := coldRelease{size: assetSize, packed: assetSHA}
+	src := filepath.Join(work, cacheName)
+	if err := r.verifyCache(src); err != nil {
+		return nil
+	}
+	if err := os.MkdirAll(saved, 0700); err != nil {
+		return errAsset
+	}
+	var fs syscall.Statfs_t
+	if syscall.Statfs(saved, &fs) != nil || int64(fs.Bavail)*int64(fs.Bsize) < r.size+(2<<20) {
+		return nil
+	}
+	return copyCache(src, filepath.Join(saved, cacheName))
+}
+
+func copyCache(src, dst string) error {
+	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return errAsset
+	}
+	defer in.Close()
+	tmp := dst + ".new"
+	_ = os.Remove(tmp)
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return errAsset
+	}
+	_, copyErr := io.Copy(out, in)
+	modeErr := out.Chmod(0400)
+	syncErr := out.Sync()
+	closeErr := out.Close()
+	if copyErr != nil || modeErr != nil || syncErr != nil || closeErr != nil {
+		_ = os.Remove(tmp)
+		return errAsset
+	}
+	if os.Rename(tmp, dst) != nil {
+		_ = os.Remove(tmp)
+		return errAsset
+	}
+	return nil
+}
+
 // ForgetCache removes only this release's verified temporary image once the
 // software-center manager has shut down and released its workspace.
 func ForgetCache(work string) error {
@@ -152,7 +217,7 @@ func ForgetCache(work string) error {
 		return err
 	}
 	defer guard.Close()
-	name := filepath.Join(work, "mihomo-v1.19.35.gz")
+	name := filepath.Join(work, cacheName)
 	r := coldRelease{size: assetSize, packed: assetSHA}
 	err = r.verifyCache(name)
 	if os.IsNotExist(err) {

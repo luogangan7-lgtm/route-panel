@@ -17,6 +17,18 @@ root = source.parents[1]
 _overlays = []
 
 
+def _toolchain_source(goroot, rel):
+    direct = goroot / rel
+    if direct.is_file():
+        return direct
+    mirror = os.environ.get("ROUTEPANEL_GOROOT", "").strip()
+    if mirror:
+        copied = Path(mirror) / rel
+        if copied.is_file():
+            return copied
+    return None
+
+
 def armv7_env(base, arena=False):
     # Go 1.26/1.27 leaves a 32 MiB FIPS entropy scratch buffer in .noptrbss.
     # Strict-overcommit routers charge it at exec and refuse to start a binary
@@ -27,9 +39,17 @@ def armv7_env(base, arena=False):
     if "-overlay" in base.get("GOFLAGS", ""):
         raise RuntimeError("GOFLAGS must not already select an overlay")
     goroot = Path(subprocess.check_output(["go", "env", "GOROOT"], cwd=root, env=base, text=True).strip())
-    entropy = goroot / "src/crypto/internal/entropy/v1.0.0/entropy.go"
-    drbg = goroot / "src/crypto/internal/fips140/drbg/entropy_fips140.go"
-    if not entropy.is_file() or not drbg.is_file():
+    version = subprocess.check_output(["go", "env", "GOVERSION"], cwd=root, env=base, text=True).strip()
+    entropy_rel = "src/crypto/internal/entropy/v1.0.0/entropy.go"
+    drbg_rel = "src/crypto/internal/fips140/drbg/entropy_fips140.go"
+    entropy = _toolchain_source(goroot, entropy_rel)
+    drbg = _toolchain_source(goroot, drbg_rel)
+    if entropy is None or drbg is None:
+        # A containerized `go` reports a GOROOT the host cannot open. Skipping the
+        # overlay there ships the 32 MiB FIPS reservation; verify's 4 MiB gate
+        # catches that only after the bad binary is already built.
+        if version.startswith(("go1.26", "go1.27")):
+            raise RuntimeError("Go toolchain sources for the ARMv7 overlay are not readable")
         return base  # Go <1.26 has no FIPS buffer; verify's 4 MiB gate covers new layouts.
     text, drbg_text = entropy.read_text(), drbg.read_text()
     kind = "type ScratchBuffer [1 << 25]byte"
@@ -44,7 +64,7 @@ def armv7_env(base, arena=False):
     patched = Path(overlay.name) / "entropy.go"
     patched.write_text(text.replace(kind, "type ScratchBuffer [1 << 20]byte", 1).replace(
         mask, "idx := (lcgState >> 6) & (1<<20 - 1)", 1))
-    replacements = {str(entropy): str(patched)}
+    replacements = {str(goroot / entropy_rel): str(patched)}
     if arena:
         # Go's 32-bit mallocinit also pre-reserves a 512 MiB arena and ~258 MiB
         # of arena metadata. Those PROT_NONE mappings are not committed, but
@@ -55,7 +75,9 @@ def armv7_env(base, arena=False):
         # up-front heap reservation makes sysAlloc use the same on-demand
         # arenaHints path as 64-bit Go. Only the center manager needs it:
         # the standalone package has no room for one more 4 KiB block.
-        malloc = goroot / "src/runtime/malloc.go"
+        malloc = _toolchain_source(goroot, "src/runtime/malloc.go")
+        if malloc is None:
+            raise RuntimeError("Go runtime sources for the ARMv7 arena overlay are not readable")
         malloc_text = malloc.read_text()
         arena_block = ("\t\tarenaSizes := []uintptr{\n"
                        "\t\t\t512 << 20,\n"
@@ -66,7 +88,7 @@ def armv7_env(base, arena=False):
             raise RuntimeError("unsupported Go 32-bit arena reservation layout; refusing to patch")
         patched_malloc = Path(overlay.name) / "malloc.go"
         patched_malloc.write_text(malloc_text.replace(arena_block, "\t\tarenaSizes := []uintptr{}\n", 1))
-        replacements[str(malloc)] = str(patched_malloc)
+        replacements[str(goroot / "src/runtime/malloc.go")] = str(patched_malloc)
     spec = Path(overlay.name) / "overlay.json"
     spec.write_text(json.dumps({"Replace": replacements}))
     if any(c.isspace() for c in str(spec)):

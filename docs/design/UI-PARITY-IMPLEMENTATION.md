@@ -7,10 +7,10 @@
 
 | 页 | Figma 信息层级 | 本地实现（本轮） | 诚实边界 |
 | --- | --- | --- | --- |
-| 网络总览 O | 当前出口 / 60 秒流量 / 最近切换 / 订阅用量 / 分流与隐私 | hero 显示观测出口（26px 薄荷字）+ 实时上下行；新增 `#trafficCard`、`#usageFacts`、`#switchList`，以及 `查看分流规则 →` / `隐私检查 →`；`#routerCard`、`#observeCard` 收进可展开摘要，避免页面被字段表撑高 | 用量/到期/最近同步无后端字段，显示「未采集」；事件只映射白名单 code |
-| 订阅池 N | 候选范围 / 可用范围 / 节点表 / 检测 / 实际出口 | `候选范围` 来源卡（订阅节点数、自动优选标签、实际出口、宽带实测入口）；`可用范围` 表（来源 / 节点 / 连通性 / 延迟 / 近期变化 / 选择结果）；`检测池内延迟` 调 `observe_delay` | 只有 Observe.Health 有读数时填延迟，其余保持「未采集/未选择」；不再显示 `pool · select · home` 等内部串 |
-| 订阅管理 S | 全部来源总表 / 用量 / 同步 / 所属池 / 协作说明 | 导航先出「全部来源」表（来源名称 / 可用·全部 / 本期用量 / 最近同步 / 所属池 / 详情），`＋ 添加订阅` 才进入既有编辑页；补「订阅之间如何协作？」「规则独立更新」 | 用量与最近同步后端未下发，显示「未采集」；可用数只在有观测节点时给出 |
-| 分流规则 R | 规则组表 / 源标识 / 格式 / 匹配后 / 逐组操作 | `分流规则集` 表（顺序 / 规则组 / 源标识 / 格式 / 匹配后 / 操作），`从链接添加`、`检查规则更新`（`observe_refresh`）、`编辑分流规则`；底部本地规则顺序说明 | 格式在状态里没有字段，按 Figma 文案示例显示「域名 · MRS」；不假造逐条顺序 |
+| 网络总览 O | 当前出口 / 60 秒流量 / 最近切换 / 订阅用量 / 分流与隐私 | hero 显示观测出口（26px 薄荷字）+ 实时上下行；`#trafficChart` 用本页收到的速率画最近 60 秒，样本不足写「样本不足」；另有 `#usageFacts`、`#switchList`，以及 `查看分流规则 →` / `隐私检查 →`；`#routerCard`、`#observeCard` 收进可展开摘要，避免页面被字段表撑高 | 用量和到期无后端字段时显示「未采集」；最近同步有来源更新时间才写相对时间；事件只映射白名单 code |
+| 使用节点 SU 77:389 | 只列当前订阅节点 / 当前出口 / 选用 / 自动优选 | 导航「使用节点」；只渲染当前订阅的观测节点；未测延迟写「未测」；没有同订阅 `url-test` 时 `开启这条订阅的自动优选` 调 `router_auto_enable`；已有优选池时 `选用` 若出口策略组不在手动池则先切回手动池再 `observe_select`，`自动优选` 调 `observe_auto` | 用量无字段时不在本页编造；其他订阅节点不进入列表。旧帧 N 6:5 不再是日常稿 |
+| 订阅链接 SL 77:255 | 多链接保存 / 当前使用 / 使用这条 / 删除确认 | 列表显示已保存链接；`使用这条` 先确认再 `router_use_source`，把只使用当前订阅的池一起改到新订阅；删除先确认。切换确认帧 SX 77:525，删除确认帧 SDL 77:631 | 链接不回显；用量无字段写「用量未采集」。仍引用其他来源的池会在确认卡上点名，这次不改 |
+| 分流规则 R | 规则组表 / 源标识 / 格式 / 匹配后 / 逐组操作 | `分流规则集` 表（顺序 / 规则组 / 源标识 / 格式 / 匹配后 / 操作），`从链接添加` 在本页填写名称、链接和去向后调 `router_rule_add` 预览，`检查规则更新`（`observe_refresh`）、`编辑分流规则`；底部本地规则顺序说明 | 从链接添加目前固定 `domain` + `text`。格式在状态里没有字段，表上仍按 Figma 文案示例显示「域名 · MRS」；不假造逐条顺序 |
 | 带宽实测 B | 测量路径与预算 / 预检 / 流量警告 / 结果 | `测量路径与预算`、`本次最多消耗`（预检大字）、`会占用订阅流量`、`当前读数`；保留 `带宽测速` 原动作 | 后端 `observe_measure` 不接受预算/档位参数，页面明确写「由控制器决定」，不伪造 32/256 MiB 档位 |
 | 隐私检查 P | 需要终端复测 / 三类证据 / 怎样复测 | 深色结论横幅 + `查看分流规则`；`分别核对三类证据`（策略配置 已读取 / 实际命中 证据不足 / 终端复测 等待复测）；`怎样复测？` + `返回网络总览` | 仍坚持「无探针、待终端复测」；Figma `PV` 的「DNS 泄漏已通过 6/6」与当前能力矛盾，未采用 |
 
@@ -26,6 +26,7 @@
 - 安装包新增一个 webs 文件；`installers()` 的 PAYLOAD/REMOVE 由文件清单自动覆盖，`verify.py` 的期望键与 `architecture/boundaries_test.go` 的 HEX-COVERAGE 白名单同步更新。
 - 测试夹具改为同一 VM context 先跑外部模块、再跑内联脚本，保持「无网络、无真实路由器」的离线验证。
 - 外部脚本只暴露 `window.RPParity` 的六个渲染函数；调用参数由内联闭包显式传入，不传密钥、不碰 IndexedDB、不新增网络出口。
+- 页面样式不能内联：设备 CSP 会丢掉 `setAttribute("style")`。内联样式表又会把 ASP 顶过 65536 B，所以样式表单独安装。真机上 `Module_*.css` 即使文件在盘上也返回空的 `text/css`，`/res/softcenter.css` 和插件图标 `/res/icon-routepanel.png` 能正常读出。样式表因此安装为 `res/routepanel.css`，页面引用 `/res/routepanel.css`，CSP 保持 `style-src 'self'`。总览流量条要接受十进制字符串速率；「节点延迟」显示当前出口的观测延迟，和 Figma 总览一致。活跃连接没有刻度，不画空进度条。
 
 ## 3 · 证据
 
@@ -58,9 +59,9 @@
 | 六页导航 | Figma 主帧 | 本地渲染函数 | 仓内 `Figma parity:` 用例 | 真机证据 |
 | --- | --- | --- | --- | --- |
 | `home` 网络总览 | `O · 网络总览` 5:2 | `RPParity.overview(c)`（`#trafficFacts`/`#usageFacts`/`#switchList`/`#exitName`） | 网络总览 adds usage, switch history and cross-page links | `661f5dbee…` 已复核；`6144d3dc…` 待通道恢复 |
-| `pool` 订阅池 | `N · 合并优选` 6:5 | `RPParity.pool(c)`（候选范围 / 可用范围表 / `poolDetect`） | 订阅池 presents candidate sources and a node table | 同上 |
-| `subs` 订阅管理 | `S · 订阅管理` 17:116 | `RPParity.subs(c)`（全部来源表 / `subs-refresh-<i>`） | 订阅管理 shows real sync reading and a per-source update action；presents a source overview before the editor | 同上；`observe_refresh` 端到端仍待复核 |
-| `rules` 分流规则 | `R · 分流规则` 7:509 | `RPParity.rules(c)`（分流规则集表 / `rulesRefresh`） | 分流规则 presents a rule-set table with update and edit actions | 同上 |
+| `pool` 使用节点 | `SU · 使用节点` 77:389 | `RPParity.pool(c)`（只列当前订阅节点 / `node-pick-<i>` / `poolAuto`） | 使用节点 lists only current-subscription nodes and keeps unmeasured delay honest | 本地测试覆盖开启自动优选与手选切回手动池；真机结果以本轮核对为准 |
+| `subs` 订阅管理 | `SL · 订阅链接` 77:255 | `RPParity.subs(c)`（当前使用 / 使用这条 / 删除确认 / `subs-refresh-<i>`） | 订阅管理 shows real sync reading and a per-source update action；switching the current subscription asks before router_use_source | 切换确认 `SX` 77:525，删除确认 `SDL` 77:631 |
+| `rules` 分流规则 | `R · 分流规则` 7:509 | `RPParity.rules(c)`（分流规则集表 / `rulesAdd` / `ruleImport`） | 分流规则 presents a rule-set table with update and edit actions | 从链接添加走本页预览，不进入空白编辑器 |
 | `bandwidth` 带宽实测 | `B · 带宽实测` 8:62 | `RPParity.bandwidth(c)`（测量路径与预算 / 本次最多消耗 / `bandMeasure`） | 带宽实测 shows the measured reading…；shows a zero reading…；explains path, budget and traffic cost | 同上；`本次读数0 B/s` 已在旧包真机回归 |
 | `navPrivacy` 隐私检查 | `P · 隐私检查` 20:640 | `RPParity.privacy(c)`（三类证据分层 / 怎样复测） | 隐私检查 shows three evidence layers and terminal retest | 同上 |
 

@@ -1,5 +1,5 @@
 "use strict";
-const {test} = require("node:test");
+const {test, afterEach} = require("node:test");
 const assert = require("node:assert/strict");
 const {readFileSync} = require("node:fs");
 const {gunzipSync} = require("node:zlib");
@@ -175,8 +175,10 @@ function page(saved, fetch) {
     if (node.tagName) arm(node);
     for (const child of [...node.children]) walk(child);
   })(root);
-  const document = {hidden:true, querySelector: selector => findAll(root, selector)[0] ?? null, getElementById:el, addEventListener(){},
-    createElement(tag) { const node = element(tag, new Map(), null); arm(node); return node; }};
+  const pageListeners = [];
+  const document = {hidden:true, querySelector: selector => findAll(root, selector)[0] ?? null, getElementById:el, addEventListener(type, fn) { if (type === "visibilitychange") pageListeners.push(fn); },
+    createElement(tag) { const node = element(tag, new Map(), null); node.namespaceURI = "http://www.w3.org/1999/xhtml"; arm(node); return node; },
+    createElementNS(ns, tag) { const node = element(tag, new Map(), null); node.namespaceURI = ns; arm(node); return node; }};
   const indexedDB = {open() {
     const req = {result:{close(){}, transaction() {
       const read = {result:saved};
@@ -192,9 +194,9 @@ function page(saved, fetch) {
   window.scrollTo = (x, y) => scrolled.push([x, y]);
   const sandbox = {window, top:window, document, indexedDB, crypto:webcrypto, isSecureContext:true,
     location:{origin:"https://router.test",protocol:"https:",pathname:path}, TextEncoder, TextDecoder,
-    addEventListener(){}, fetch:(url,opts)=>{ urls.push(String(url)); return fetch(url,opts); }, AbortController, AbortSignal, atob, btoa, Blob,
+    addEventListener(type, fn) { if (type === "pagehide") pageListeners.push(fn); }, fetch:(url,opts)=>{ urls.push(String(url)); return fetch(url,opts); }, AbortController, AbortSignal, atob, btoa, Blob,
     Option: class { constructor(text,value) { this.textContent = text; this.value = value; } },
-    setTimeout:(fn,ms)=>setTimeout(fn,ms>=120000 ? 150 : ms>=60000 ? 75 : ms>=18000 ? 150 : 1), clearTimeout};
+    setTimeout:(fn,ms)=>setTimeout(fn,ms>=120000 ? 150 : ms>=60000 ? 75 : ms>=18000 ? 150 : ms), clearTimeout};
   const context = createContext(sandbox);
   runInContext(paritySource, context);
   runInContext(source, context);
@@ -202,8 +204,12 @@ function page(saved, fetch) {
   el.puts = puts;
   el.urls = urls;
   el.scrolled = scrolled;
+  el.pause = () => { document.hidden = true; for (const fn of pageListeners) fn(); };
+  opened.push(el);
   return el;
 }
+const opened = [];
+afterEach(() => { while (opened.length) opened.pop().pause(); });
 
 test("plain HTTP requires explicit consent before every read", async () => {
   const paths = [];
@@ -468,7 +474,8 @@ async function session(views) {
     }
     const picked = views[Math.min(n, views.length-1)];
     n++;
-    const view = typeof picked==="function" ? picked(request) : picked;
+    let view = typeof picked==="function" ? picked(request) : picked;
+    if (view && typeof view.then === "function") view = await view;
     const reply = {...view};
     if (request.Action === "status") {
       if (!("Operation" in reply)) delete reply.Operation;
@@ -490,7 +497,7 @@ test("router status shows a safe summary and keeps loopback and rollback", async
   const {el} = await session([routerState()]);
   assert.equal(el("overview").hidden,false);
   assert.equal(el("router").hidden,true);
-  assert.equal(el("liveTitle").textContent,"路由器模式");
+  assert.equal(el("liveTitle").textContent,"当前出口");
   assert.equal(el("routerCard").hidden,false);
   assert.match(el("routerRev").textContent,/版本 3/);
   assert.match(el("routerSources").textContent,/home · inline · 1 个节点/);
@@ -501,7 +508,7 @@ test("router status shows a safe summary and keeps loopback and rollback", async
   assert.match(el("routerRules").textContent,/ads/);
   assert.equal(el("routerDNS").textContent,"启用");
   assert.match(el("routerListen").textContent,/仅本机 · 127.0.0.1 · redir 0 · tproxy 0 · TUN 关/);
-  assert.equal(el("routerBoot").textContent,"开机恢复");
+  assert.equal(el("routerBoot").textContent,"停止后不恢复");
   assert.equal(el("routerApplied").textContent,"未接管");
   assert.equal(el("lan").textContent,"未接管");
   assert.equal(el("rollback").hidden,false);
@@ -848,6 +855,8 @@ test("rollback, stop and server router errors keep fixed copy", async () => {
   assert.equal(calls.at(-1).Action,"router_rollback");
   assert.equal(el("routeReview").hidden,false);
   assert.equal(el("routeApply").textContent,"确认回退");
+  assert.match(el("intro").textContent,/确认回退/);
+  assert.equal(el("intro").textContent.includes("确认切换"),false);
   assert.match(el("routeDigest").textContent,/oldsrc · inline · 1 个节点/);
   const stopping = routerState({Running:true,Ready:true});
   const stopped = routerState({Code:"stopped",Running:false,Ready:false,Router:{Applied:false}});
@@ -898,6 +907,10 @@ test("invalid inline nodes stay out of the error text", async () => {
 test("the page keeps its local content security policy", () => {
   assert.match(pageHtml,/default-src 'none'/);
   assert.match(pageHtml,/script-src 'sha256-[^']+' 'self'/);
+  assert.match(pageHtml,/style-src 'self'/);
+  assert.match(pageHtml,/<link rel="stylesheet" href="\/res\/routepanel\.css">/);
+  assert.equal(pageHtml.includes("/Module_routepanel.css"), false);
+  assert.equal(pageHtml.includes("<style>"), false);
   assert.match(pageHtml,/<script src="\/Module_routepanel_parity\.js"><\/script>/);
   assert.match(pageHtml,/connect-src 'self'/);
   assert.match(pageHtml,/form-action 'none'/);
@@ -1333,20 +1346,28 @@ test("network_conflict offers automatic conflict fix", async () => {
 });
 
 
-test("six-section nav: 订阅池 page shows pools, sources and edit entry", async () => {
-  const {el} = await session([routerState()]);
+test("six-section nav: 使用节点 page shows only the current subscription", async () => {
+  const observed = observeState();
+  observed.Observe.Exit = {State:"observed",Group:"ENTRY",Now:"feed:01",Kind:"selector"};
+  observed.Observe.Providers.Items = [
+    {ID:"home",Vehicle:"inline",Status:"ready",Nodes:1,Health:[{ID:"home:0",DelayMS:20,CheckedMS:1}]},
+    {ID:"feed",Vehicle:"http",Status:"ready",Nodes:12,Health:[{ID:"feed:01",DelayMS:35,CheckedMS:1},{ID:"feed:02",CheckedMS:2}]}
+  ];
+  const {el} = await session([{...routerState({Router:{Pools:[{ID:"manual",Type:"select",Sources:["feed"]},{ID:"auto",Type:"url-test",Sources:["feed"],Interval:300,Tolerance:50,Timeout:5000}]}}), Observe:observed.Observe}]);
   assert.equal(el("morePage").hidden,true);
   await el("pool").onclick();
   assert.equal(el("morePage").hidden,false);
   assert.equal(el("overview").hidden,true);
   assert.equal(el("pool").getAttribute("aria-current"),"page");
+  assert.equal(el("heading").textContent,"使用节点");
   const text = flat(el("moreBody"));
-  for (const label of ["候选范围","可用范围","自动优选","连通性","延迟","选择结果"]) {
+  for (const label of ["当前订阅","feed","节点 02","35 ms","未测","更换订阅"]) {
     assert.match(text,new RegExp(label));
   }
+  assert.equal(text.includes("home:0"),false,"其他订阅的节点不应进入当前列表");
+  assert.equal(text.includes("节点 0") && text.includes("home"),false);
   assert.equal(/ · select · | · url-test · /.test(text),false,"内部字段措辞不应出现在用户页面");
-  await el("pool-open-0").onclick();
-  assert.equal(el("router").hidden,false);
+  assert.equal(text.includes("://"),false);
 });
 
 test("six-section nav: 分流规则 page shows rule count, providers and fallback", async () => {
@@ -1355,7 +1376,7 @@ test("six-section nav: 分流规则 page shows rule count, providers and fallbac
   assert.equal(el("morePage").hidden,false);
   assert.equal(el("rules").getAttribute("aria-current"),"page");
   const text = flat(el("moreBody"));
-  for (const label of ["分流规则集","规则组","源标识","格式","匹配后","操作","2 条本地规则","兜底 DIRECT","查看顺序"]) {
+  for (const label of ["分流规则集","规则组","源标识","格式","匹配后","操作","2 条规则","兜底 DIRECT","查看顺序"]) {
     assert.match(text,new RegExp(label));
   }
   assert.equal(/规则集 · ads/.test(text),false,"内部字段措辞不应出现在用户页面");
@@ -1398,7 +1419,7 @@ test("six-section nav: 隐私检查 keeps unknown readings unknown when Router i
 
 test("Figma EMPTY parity: no-router pages show designed steps, CTAs and scope note", async () => {
   const {el} = await session([paired]);
-  const labels = ["尚未配置","还没有路由器配置","先添加订阅并建立节点池","1 添加来源","2 建立节点池",
+  const labels = ["尚未配置","还没有路由器配置","先添加订阅并选用其中一条","1 添加订阅","2 选用一条",
     "3 核对当前出口","编辑路由配置后，再回到这里核对","同一空态也适用于 分流规则、带宽实测、隐私检查 页"];
   for (const nav of ["pool","subs","rules","navPrivacy"]) {
     await el(nav).onclick();
@@ -1432,27 +1453,32 @@ test("six-section nav: returning to 网络总览 clears the extra nav page highl
 test("overview uses observed actual exit and realtime traffic for router mode", async () => {
   const st = {...routerState(), Observe: observeState().Observe};
   const {el} = await session([st]);
-  assert.equal(el("active").textContent,"home:01");
-  assert.match(el("live").textContent,/内核运行中/);
-  assert.match(el("live").textContent,/↓2\.0 KiB\/s/);
-  assert.match(el("live").textContent,/↑1\.0 KiB\/s/);
+  assert.equal(el("active").textContent,"节点 02");
+  assert.equal(el("live").textContent,"节点 02");
+  assert.match(el("local").textContent,/内核运行中/);
+  assert.match(flat(el("statStrip")),/2\.0 KiB\/s/);
+  assert.match(flat(el("statStrip")),/1\.0 KiB\/s/);
 });
 
 test("overview keeps the pool summary when observation readouts are unknown", async () => {
   const st = {...routerState(), Observe: {State:"unavailable"}};
   const {el} = await session([st]);
-  assert.equal(el("active").textContent,"home · inline · 1 个节点；feed · http · 订阅");
-  assert.match(el("live").textContent,/内核运行中/);
+  assert.equal(el("active").textContent,"直连");
+  assert.equal(el("active").textContent.includes("http"),false);
+  assert.equal(el("live").textContent,"直连");
+  assert.match(el("local").textContent,/内核运行中/);
   assert.ok(!el("live").textContent.includes("↓"));
 });
 
 
-test("pool source line shows node count for http sources when the count is known", async () => {
+test("subscription line shows node count for http sources when the count is known", async () => {
   const st = routerState();
   st.Router.Sources = [{ID:"feed",Type:"http",Nodes:4}];
+  st.Router.Pools = [{ID:"manual",Type:"select",Sources:["feed"]}];
   const {el} = await session([st]);
-  await el("pool").onclick();
-  assert.match(flat(el("moreBody")),/feed订阅 · 4 个节点/);
+  await el("subs").onclick();
+  assert.match(flat(el("moreBody")),/feed/);
+  assert.match(flat(el("moreBody")),/4 个节点/);
 });
 
 
@@ -1493,7 +1519,7 @@ test("working keeps the current panel visible instead of collapsing the page", a
   assert.equal(el("heading").textContent,"网络总览");
   assert.equal(el("badge").textContent,"处理中");
   assert.match(el("note").textContent,/正在处理/);
-  await new Promise(resolve => setTimeout(resolve, 80));
+  await new Promise(resolve => setTimeout(resolve, 4500));
   assert.equal(el("overview").hidden,false);
   assert.equal(el("heading").textContent,"网络总览");
   assert.equal(el("badge").textContent,"本机代理运行中");
@@ -1557,7 +1583,9 @@ test("observe facts use full-width card rows and empty action bars collapse", ()
   assert.match(css, /#observeEvents\{[^}]*flex-wrap:wrap/);
   assert.match(css, /\.buttons:empty\{display:none\}/);
   assert.match(css, /html\{[^}]*scrollbar-gutter:stable/);
-  assert.match(css, /#note\{[^}]*position:fixed/);
+  assert.doesNotMatch(css, /#note\{[^}]*position:fixed/);
+  assert.match(css, /\.parityFlow\{[^}]*grid-template-columns:1fr auto/);
+  assert.match(css, /\.parityCandidate\.on\{/);
 });
 
 test("canceling a first router preview returns to the router form", async () => {
@@ -1591,21 +1619,35 @@ test("section changes scroll to top while same-section updates keep the position
   assert.deepEqual(el.scrolled, [[0,0]]);
 });
 
-test("Figma parity: 订阅池 presents candidate sources and a node table", async () => {
+test("Figma parity: 使用节点 lists only current-subscription nodes and keeps unmeasured delay honest", async () => {
   const observed = observeState();
-  const {el,calls} = await session([{...routerState(), Observe:observed.Observe}]);
+  observed.Observe.Exit = {State:"observed",Group:"manual",Now:"feed:01",Kind:"Selector"};
+  observed.Observe.Groups.Items = [
+    {ID:"ENTRY",Kind:"Selector",Members:2,Now:"manual",NowState:"observed"},
+    {ID:"auto",Kind:"URLTest",Members:2,Now:"feed:01",NowState:"observed"},
+    {ID:"manual",Kind:"Selector",Members:2,Now:"feed:01",NowState:"observed"}
+  ];
+  observed.Observe.Providers.Items = [
+    {ID:"home",Vehicle:"inline",Status:"ready",Nodes:1,Health:[{ID:"home:0",DelayMS:18,CheckedMS:1}]},
+    {ID:"feed",Vehicle:"http",Status:"ready",Nodes:2,Health:[{ID:"feed:01",DelayMS:35,CheckedMS:1},{ID:"feed:02",CheckedMS:2}]}
+  ];
+  const {el,calls} = await session([{...routerState({Router:{Pools:[{ID:"manual",Type:"select",Sources:["feed"]},{ID:"auto",Type:"url-test",Sources:["feed"],Interval:300,Tolerance:0,Timeout:5000}]}}), Observe:observed.Observe}]);
   await el("pool").onclick();
   const text = flat(el("moreBody"));
-  assert.match(text,/候选范围/);
-  assert.match(text,/可用范围/);
-  assert.match(text,/自动优选/);
-  assert.match(text,/连通性/);
-  assert.match(text,/延迟/);
-  assert.match(text,/选择结果/);
+  assert.match(text,/当前订阅/);
+  assert.match(text,/feed:01|节点 02/);
+  assert.match(text,/35 ms/);
+  assert.match(text,/未测/);
+  assert.doesNotMatch(text,/未测.*0 ms|0 ms/);
+  assert.equal(text.includes("home:0"),false);
   assert.equal(/ · select · /.test(text),false,"内部字段措辞不应出现在用户页面");
-  await el("poolDetect").onclick();
-  assert.equal(calls.at(-1).Action,"observe_delay");
-  assert.equal(calls.at(-1).ObserveNode,"feed:01");
+  await el("node-pick-1").onclick();
+  assert.equal(calls.at(-1).Action,"observe_select");
+  assert.equal(calls.at(-1).ObserveGroup,"manual");
+  assert.equal(calls.at(-1).ObserveNode,"feed:02");
+  await el("poolAuto").onclick();
+  assert.equal(calls.at(-1).Action,"observe_auto");
+  assert.equal(calls.at(-1).ObserveGroup,"ENTRY","自动优选必须打到带自动成员的选择组，manual 会被后端拒绝");
 });
 
 test("Figma parity: 订阅管理 shows real sync reading and a per-source update action", async () => {
@@ -1618,7 +1660,8 @@ test("Figma parity: 订阅管理 shows real sync reading and a per-source update
   const text = flat(el("moreBody"));
   assert.match(text,/3 分钟前/,"最近同步应显示观测到的 provider 更新时间");
   assert.doesNotMatch(text,/最近同步未采集/);
-  assert.match(text,/1 \/ 12/,"可用·全部应使用观测到的健康与节点读数");
+  assert.match(text,/12 个节点/,"节点数应使用观测到的读数");
+  assert.match(text,/用量未采集/);
   assert.match(flat(el("usageFacts")),/3 分钟前/,"总览用量卡的最近同步也应使用真实读数");
   const update = el("subs-refresh-1");
   assert.equal(typeof update.onclick,"function","HTTP 来源应有检查更新按钮");
@@ -1634,10 +1677,14 @@ test("Figma parity: 订阅管理 presents a source overview before the editor", 
   assert.equal(el("morePage").hidden,false);
   assert.equal(el("subs").getAttribute("aria-current"),"page");
   const text = flat(el("moreBody"));
-  for (const label of ["全部来源","订阅链接","本地节点","可用节点","最近同步","加入的节点池","操作","添加订阅链接","怎么操作？"]) {
+  for (const label of ["当前使用","订阅链接","本地节点","已保存","用量未采集"]) {
     assert.match(text,new RegExp(label.replace(/[.?]/g,"\\$&")));
   }
-  assert.equal(/来源 ID|间隔秒|池 ID/.test(text),false);
+  assert.equal(el("subsAddLink").textContent,"添加订阅链接");
+  assert.throws(()=>el("subName"),/has no/,"添加表单应在点添加订阅链接后才出现");
+  assert.equal(/来源 ID|间隔秒|池 ID|全部来源|加入的节点池/.test(text),false);
+  assert.equal(text.includes("token-value"),false);
+  assert.equal(text.includes("secret.example"),false);
   await el("subsAdd").onclick();
   assert.equal(el("routerSourceManager").hidden,false);
   assert.equal(el("edit").hidden,false);
@@ -1647,7 +1694,7 @@ test("Figma parity: 分流规则 presents a rule-set table with update and edit 
   const {el,calls} = await session([routerState()]);
   await el("rules").onclick();
   const text = flat(el("moreBody"));
-  for (const label of ["规则组","源标识","格式","匹配后","操作","本地规则","查看顺序"]) {
+  for (const label of ["规则组","源标识","格式","匹配后","操作","条规则","查看顺序"]) {
     assert.match(text,new RegExp(label));
   }
   assert.equal(calls.some(call => call.Action==="observe_refresh"),false);
@@ -1728,7 +1775,7 @@ test("subscription management: delete asks for explicit confirmation before remo
   await del.onclick();
   assert.equal(calls.length,before,"点删除应先弹出确认而不是立即改动路由器");
   assert.match(flat(el("moreBody")),/确认删除/,"删除前应有明确确认卡片");
-  assert.match(flat(el("moreBody")),/feed/,"确认卡片应点名被删订阅");
+  assert.match(flat(el("moreBody")),/删除 feed/,"确认卡片应点名被删订阅");
   await el("subs-del-cancel").onclick();
   assert.equal(calls.length,before,"取消不应发送动作");
   await el("subs-del-1").onclick();
@@ -1745,6 +1792,7 @@ test("subscription management: delete asks for explicit confirmation before remo
 test("subscription management: plain add form calls router_source_add without buried editor", async () => {
   const {el,calls} = await session([routerState()]);
   await el("subs").onclick();
+  await el("subsAddLink").onclick();
   el("subName").value = "my_sub";
   el("subUrl").value = "https://sub.example/abc?token=demo";
   el("subInterval").value = "60";
@@ -1761,11 +1809,38 @@ test("subscription management: plain add form calls router_source_add without bu
   assert.equal(add.AllowHTTP,false);
 });
 
+test("subscription management: switching the current subscription asks before router_pool_set", async () => {
+  const observed = observeState();
+  const {el,calls} = await session([{...routerState({Router:{Pools:[{ID:"manual",Type:"select",Sources:["home"]},{ID:"auto",Type:"url-test",Sources:["home"],Interval:300,Tolerance:50,Timeout:5000}]}}), Observe:observed.Observe}]);
+  await el("subs").onclick();
+  const before = calls.length;
+  assert.match(flat(el("moreBody")),/当前使用/);
+  assert.match(flat(el("moreBody")),/home/);
+  await el("subs-use-1").onclick();
+  assert.equal(calls.length,before,"点使用这条应先确认，不立即改路由器");
+  const text = flat(el("moreBody"));
+  assert.match(text,/从 home 切换到 feed/);
+  assert.match(text,/不会把两条订阅的节点混在一起/);
+  assert.doesNotMatch(text,/这次不会改：auto/,"只使用原订阅的自动池应一起切换，不能留在旧订阅");
+  await el("subs-switch-cancel").onclick();
+  assert.equal(calls.length,before,"取消切换不应发送动作");
+  await el("subs-use-1").onclick();
+  await el("subs-switch-ok").onclick();
+  for (let i=0;i<8 && !calls.some(call => call.Action==="router_use_source");i++) {
+    await new Promise(r => setTimeout(r,3));
+  }
+  const change = calls.find(call => call.Action==="router_use_source");
+  assert.ok(change,"确认切换应发送 router_use_source");
+  assert.equal(change.SourceID,"feed");
+  assert.deepEqual(change.SourcePools,["home"]);
+  assert.equal(change.SourceURL,undefined);
+});
+
 test("subscription management: pending preview shows confirm and discard actions", async () => {
   const {el,calls} = await session([routerState({Router:{Confirm:"confirm-token-1"}})]);
   await el("subs").onclick();
   const text = flat(el("moreBody"));
-  assert.match(text,/确认切换/,"待确认变更应给出明确确认动作");
+  assert.match(text,/确认并应用/,"待确认变更应给出明确确认动作");
   assert.match(text,/放弃预览/,"待确认变更应可放弃");
   await el("subs-confirm").onclick();
   assert.equal(calls.at(-1).Action,"router_apply");
@@ -1775,21 +1850,435 @@ test("subscription management: pending preview shows confirm and discard actions
   assert.equal(calls.at(-1).Confirm,"confirm-token-1");
 });
 
+test("node and overview copy say 直连 instead of raw DIRECT", async () => {
+  const observed = observeState();
+  observed.Observe.Exit = {State:"observed",Group:"GLOBAL",Now:"DIRECT",Kind:"direct"};
+  const {el} = await session([{...routerState(), Observe:observed.Observe}]);
+  assert.doesNotMatch(el("exitName").textContent,/DIRECT/);
+  await el("pool").onclick();
+  const text = flat(el("moreBody"));
+  assert.match(text,/当前出口 直连/);
+  assert.doesNotMatch(text,/当前出口 DIRECT/);
+});
+
+test("expired preview stays in the page instead of covering the footer", async () => {
+  const {el} = await session([routerState({Code:"expired"})]);
+  assert.equal(el("heading").textContent,"网络总览");
+  assert.match(el("note").textContent,/预览已过期/);
+  assert.equal(el("note").hidden,true,"过期提示不应继续挡住页面底部");
+  assert.match(flat(el("overview")),/预览已过期/);
+  await el("subs").onclick();
+  assert.equal(el("note").hidden,true);
+  assert.match(flat(el("moreBody")),/预览已过期/);
+});
+
 test("visual overview: shows a readable flow and plain stat cards", async () => {
   const {el} = await session([routerState({Observe:observeState().Observe})]);
   assert.equal(el("flowStrip").hidden,false,"总览应有可读的链路可视化");
   const flow = flat(el("flowStrip"));
-  for (const label of ["订阅链接","节点池","当前出口","Wi-Fi 终端"]) {
+  for (const label of ["订阅链接","当前订阅","当前出口","Wi-Fi 终端"]) {
     assert.match(flow,new RegExp(label));
   }
   assert.match(flow,/→/,"链路可视化应画出方向箭头");
   assert.match(flow,/直连（未走订阅）|正在走订阅节点/,"出口应说人话，不只显示 DIRECT");
   assert.match(flow,/内核运行中 · 未选订阅节点|正在走订阅节点|代理已停止/,"直连且内核运行时不能只写「正在使用」");
   assert.match(flow,/家庭设备目前直连上网|家庭设备按出口上网|Wi-Fi 当前直连/,"终端说明应区分直连与订阅出口");
-  assert.match(flow,/订阅链接外/,"应指出哪些订阅尚未加入节点池");
+  assert.match(flow,/已保存未使用/,"应指出哪些订阅已保存但未在使用");
   assert.equal(el("statStrip").hidden,false,"总览应有可读的状态卡片");
   const stats = flat(el("statStrip"));
   assert.match(stats,/实时下行/);
   assert.match(stats,/实时上行/);
   assert.match(stats,/活跃连接/);
+});
+
+test("overview selected node is the observed exit, not the saved source list", async () => {
+  const stopped = routerState({Running:false, Ready:false, Observe:undefined});
+  const {el} = await session([stopped]);
+  assert.equal(el("active").textContent.includes("http"), false, "停止时选用节点不应变成来源列表");
+  assert.match(el("active").textContent, /未选择|直连|内核未运行/);
+});
+
+test("rules page imports a rule link against the saved profile", async () => {
+  const {el,calls} = await session([routerState()]);
+  await el("rules").onclick();
+  await el("rulesAdd").onclick();
+  assert.equal(el("heading").textContent, "分流规则", "从链接添加不应掉进空白路由编辑器");
+  el("ruleName").value = "ads";
+  el("ruleUrl").value = "https://rules.example/ads.txt?token=SECRET-RULE";
+  el("ruleTarget").value = "REJECT";
+  await el("ruleImport").onclick();
+  for (let i=0;i<8 && !calls.some(call => call.Action==="router_rule_add"); i++) await new Promise(r => setTimeout(r,3));
+  const call = calls.find(item => item.Action==="router_rule_add");
+  assert.ok(call, "应从已保存配置追加规则集");
+  assert.equal(call.SourceID, "ads");
+  assert.equal(call.SourceURL, "https://rules.example/ads.txt?token=SECRET-RULE");
+  assert.deepEqual(call.SourcePools, ["domain", "text", "REJECT"]);
+  assert.equal(flat(el("moreBody")).includes("SECRET-RULE"), false);
+});
+
+test("node page enables fastest selection inside the current subscription", async () => {
+  const observed = observeState();
+  observed.Observe.Exit = {State:"observed", Group:"pool", Now:"DIRECT", Kind:"Selector"};
+  observed.Observe.Groups.Items = [
+    {ID:"GLOBAL", Kind:"Selector", Members:1, Now:"DIRECT", NowState:"observed"},
+    {ID:"pool", Kind:"Selector", Members:2, Now:"DIRECT", NowState:"observed"}
+  ];
+  observed.Observe.Providers.Items = [
+    {ID:"feed", Vehicle:"http", Status:"ready", Nodes:2, Health:[{ID:"feed:0", DelayMS:40, CheckedMS:1},{ID:"feed:1", DelayMS:90, CheckedMS:1}]}
+  ];
+  const manual = {...routerState({Router:{Sources:[{ID:"feed", Type:"http", Nodes:2}], Pools:[{ID:"pool", Type:"select", Sources:["feed"]}], Groups:[], Fallback:"pool"}}), Observe:observed.Observe};
+  const {el,calls} = await session([manual]);
+  await el("pool").onclick();
+  assert.equal(flat(el("moreBody")).includes("自动优选"), true);
+  await el("poolAuto").onclick();
+  for (let i=0;i<8 && !calls.some(call => call.Action==="router_auto_enable"); i++) await new Promise(r => setTimeout(r,3));
+  const enable = calls.find(call => call.Action==="router_auto_enable");
+  assert.ok(enable, "只有手动池时应先预览开启当前订阅的自动优选");
+  assert.equal(enable.SourceID, "feed");
+});
+
+test("overview auto select targets the subscription selector, not GLOBAL", async () => {
+  const observed = observeState();
+  observed.Observe.Groups.Items = [
+    {ID:"GLOBAL", Kind:"Selector", Members:1, Now:"DIRECT", NowState:"observed"},
+    {ID:"entry", Kind:"Selector", Members:2, Now:"auto", NowState:"observed"},
+    {ID:"auto", Kind:"URLTest", Members:2, Now:"feed:01", NowState:"observed"},
+    {ID:"pool", Kind:"Selector", Members:2, Now:"feed:01", NowState:"observed"}
+  ];
+  observed.Observe.Exit = {State:"observed", Group:"entry", Now:"feed:01", Kind:"selector"};
+  const {el,calls} = await session([{...routerState({Router:{Pools:[{ID:"pool", Type:"select", Sources:["feed"]},{ID:"auto", Type:"url-test", Sources:["feed"], Interval:300, Tolerance:0, Timeout:5000}], Groups:["entry"], Fallback:"entry"}}), Observe:observed.Observe}]);
+  await el("obs-auto").onclick();
+  assert.equal(calls.at(-1).Action, "observe_auto");
+  assert.equal(calls.at(-1).ObserveGroup, "entry");
+});
+
+test("manual pick returns the entry selector to the manual pool", async () => {
+  const observed = observeState();
+  observed.Observe.Exit = {State:"observed", Group:"auto", Now:"feed:01", Kind:"node"};
+  observed.Observe.Groups.Items = [
+    {ID:"GLOBAL", Kind:"Selector", Members:1, Now:"DIRECT", NowState:"observed"},
+    {ID:"entry", Kind:"Selector", Members:2, Now:"auto", NowState:"observed"},
+    {ID:"auto", Kind:"URLTest", Members:2, Now:"feed:01", NowState:"observed"},
+    {ID:"pool", Kind:"Selector", Members:2, Now:"feed:01", NowState:"observed"}
+  ];
+  observed.Observe.Providers.Items = [
+    {ID:"feed", Vehicle:"http", Status:"ready", Nodes:2, Health:[{ID:"feed:01", DelayMS:40, CheckedMS:1},{ID:"feed:02", DelayMS:90, CheckedMS:1}]}
+  ];
+  const {el,calls} = await session([{...routerState({Router:{Sources:[{ID:"feed", Type:"http", Nodes:2}], Pools:[{ID:"pool", Type:"select", Sources:["feed"]},{ID:"auto", Type:"url-test", Sources:["feed"], Interval:300, Tolerance:0, Timeout:5000}], Groups:["entry"], Fallback:"entry"}}), Observe:observed.Observe}]);
+  await el("pool").onclick();
+  await el("node-pick-1").onclick();
+  const picks = calls.filter(call => call.Action==="observe_select");
+  assert.equal(picks.length, 2, "自动优选进行中手选节点应先把策略组切回手动池");
+  assert.equal(picks[0].ObserveGroup, "entry");
+  assert.equal(picks[0].ObserveNode, "pool");
+  assert.equal(picks[1].ObserveGroup, "pool");
+  assert.equal(picks[1].ObserveNode, "feed:02");
+});
+
+test("switching subscription rewrites every pool that only used the previous subscription", async () => {
+  const observed = observeState();
+  observed.Observe.Exit = {State:"observed", Group:"pool", Now:"home:0", Kind:"Selector"};
+  const {el,calls} = await session([{...routerState({Router:{Pools:[{ID:"pool", Type:"select", Sources:["home"]},{ID:"auto", Type:"url-test", Sources:["home"], Interval:300, Tolerance:0, Timeout:5000},{ID:"side", Type:"select", Sources:["feed"]}]}}), Observe:observed.Observe}]);
+  await el("subs").onclick();
+  await el("subs-use-1").onclick();
+  const text = flat(el("moreBody"));
+  assert.match(text, /side/, "仍引用其他来源的节点池应被点名");
+  assert.match(text, /当前使用的是哪条订阅/);
+  await el("subs-switch-ok").onclick();
+  for (let i=0;i<8 && !calls.some(call => call.Action==="router_use_source"); i++) await new Promise(r => setTimeout(r,3));
+  const change = calls.find(call => call.Action==="router_use_source");
+  assert.ok(change, "确认切换应改掉只使用原订阅的节点池");
+  assert.equal(change.SourceID, "feed");
+  assert.deepEqual(change.SourcePools, ["home"]);
+});
+
+test("node page selects a subscription group without showing node names", async () => {
+  const observed = observeState();
+  observed.Observe.Providers.Items = [
+    {ID:"feed",Vehicle:"http",Status:"ready",Nodes:3,Health:[{ID:"feed:0",DelayMS:40,CheckedMS:1},{ID:"feed:1",DelayMS:90,CheckedMS:1},{ID:"feed:2",DelayMS:20,CheckedMS:1}]}
+  ];
+  observed.Observe.Exit = {State:"observed", Group:"entry", Now:"feed:0", Kind:"Selector"};
+  const state = routerState({
+    Router:{
+      Sources:[{ID:"feed",Type:"http",Nodes:3}],
+      Pools:[{ID:"pool",Type:"select",Sources:["feed"]}],
+      NodeGroups:[{Source:"feed",Index:4,Label:"港区 节点",Members:[0,2]}],
+      Fallback:"pool"
+    },
+    Observe:observed.Observe
+  });
+  const {el,calls} = await session([state]);
+  await el("pool").onclick();
+  const text = flat(el("moreBody"));
+  assert.match(text,/港区 节点/);
+  assert.match(text,/2 个节点/);
+  assert.equal(text.includes("Node-A"), false);
+  await el("node-group-4").onclick();
+  for (let i=0;i<8 && !calls.some(call => call.Action==="router_use_group"); i++) await new Promise(r => setTimeout(r,3));
+  const call = calls.find(item => item.Action==="router_use_group");
+  assert.ok(call, "选用节点组应先预览");
+  assert.equal(call.SourceID, "feed");
+  assert.deepEqual(call.SourcePools, ["4"]);
+});
+
+test("rules page previews the route-kit chain", async () => {
+  const {el,calls} = await session([routerState({Router:{RuleSets:[{ID:"ads",Behavior:"domain",Format:"mrs",Target:"REJECT"}]}})]);
+  await el("rules").onclick();
+  const text = flat(el("moreBody"));
+  assert.match(text,/域名 · MRS/);
+  assert.match(text,/拒绝/);
+  assert.match(text,/route-kit/);
+  assert.match(text,/v2026\.12\.13\.1/);
+  await el("rulesChain").onclick();
+  for (let i=0;i<8 && !calls.some(call => call.Action==="router_rule_chain"); i++) await new Promise(r => setTimeout(r,3));
+  assert.ok(calls.some(call => call.Action==="router_rule_chain"), "规则链应走页面预览");
+});
+
+test("overview leads with the selected node and does not repeat the raw exit id", async () => {
+  const observed = observeState();
+  observed.Observe.Exit = {State:"observed", Group:"pool", Now:"feed:0", Kind:"node"};
+  const {el} = await session([{...routerState({Router:{Pools:[{ID:"pool", Type:"select", Sources:["feed"]}]}}), Observe:observed.Observe}]);
+  assert.equal(el("liveTitle").textContent, "当前出口");
+  assert.equal(el("live").textContent, "节点 01");
+  assert.match(el("exitName").textContent, /订阅 feed/);
+  assert.equal(el("active").textContent, "节点 01");
+  assert.equal(el("active").textContent.includes("feed:0"), false);
+  assert.match(el("local").textContent, /内核运行中/);
+  assert.equal(el("trafficCard").hidden, false);
+  assert.match(flat(el("flowStrip")), /节点 01/);
+  assert.doesNotMatch(flat(el("flowStrip")), /节点 1(?!\d)/);
+});
+
+test("node page treats a zero delay as unmeasured", async () => {
+  const observed = observeState();
+  observed.Observe.Providers.Items = [
+    {ID:"feed",Vehicle:"http",Status:"ready",Nodes:2,Health:[{ID:"feed:0",DelayMS:0,CheckedMS:1},{ID:"feed:1",DelayMS:35,CheckedMS:1}]}
+  ];
+  observed.Observe.Exit = {State:"observed", Group:"manual", Now:"feed:1", Kind:"Selector"};
+  const {el} = await session([{...routerState({Router:{Sources:[{ID:"feed",Type:"http",Nodes:2}], Pools:[{ID:"manual",Type:"select",Sources:["feed"]}], Fallback:"manual"}}), Observe:observed.Observe}]);
+  await el("pool").onclick();
+  const text = flat(el("moreBody"));
+  assert.match(text,/35 ms/);
+  assert.match(text,/未测/);
+  assert.doesNotMatch(text,/0 ms/);
+  assert.match(text,/节点 01feed · 延迟未测未测未测/);
+  assert.doesNotMatch(text,/节点 01feed · 延迟未测未测未测[\s\S]{0,8}可用/);
+});
+
+test("overview usable nodes follow the active group and skip a zero delay", async () => {
+  const observed = observeState();
+  observed.Observe.Exit = {State:"observed", Group:"entry", Now:"feed:1", Kind:"node"};
+  observed.Observe.Providers.Items = [
+    {ID:"feed",Vehicle:"http",Status:"ready",Nodes:4,Health:[
+      {ID:"feed:0",DelayMS:40,CheckedMS:1},
+      {ID:"feed:1",DelayMS:90,CheckedMS:1},
+      {ID:"feed:2",DelayMS:0,CheckedMS:1},
+      {ID:"feed:3",DelayMS:20,CheckedMS:1}
+    ]}
+  ];
+  const {el} = await session([{...routerState({Router:{
+    Sources:[{ID:"feed",Type:"http",Nodes:4}],
+    Pools:[{ID:"pool",Type:"select",Sources:["feed"]}],
+    ActiveNodeGroup:{Source:"feed",Index:1,Label:"港区",Members:[1,2]},
+    Fallback:"pool"
+  }}), Observe:observed.Observe}]);
+  assert.match(el("local").textContent, /可用节点 1/);
+  assert.doesNotMatch(el("local").textContent, /可用节点 [234]/);
+  assert.doesNotMatch(el("local").textContent, /(^|[^\d])0 ms/);
+  assert.match(flat(el("statStrip")), /90 ms/);
+  assert.doesNotMatch(flat(el("statStrip")), /1316 ms|(^|[^\d])0 ms/);
+});
+
+test("bandwidth names the exit without the raw node id", async () => {
+  const {el} = await session([observeState()]);
+  await el("bandwidth").onclick();
+  const text = flat(el("moreBody"));
+  assert.match(text, /节点 02/);
+  assert.equal(text.includes("home:01"), false);
+});
+
+test("rules page hides the chain action after the eight groups are loaded", async () => {
+  const ids = ["rk-private","rk-webrtc-guard","rk-ai-block","rk-ai","rk-ai-ip","rk-proxy","rk-direct","rk-cn-ip"];
+  const {el} = await session([routerState({Router:{RuleSets:ids.map(ID => ({ID, Behavior:"domain", Format:"mrs", Target:"DIRECT"}))}})]);
+  await el("rules").onclick();
+  assert.match(flat(el("moreBody")), /8 组已加载/);
+  assert.throws(() => el("rulesChain"), /has no/);
+});
+
+test("overview bars follow string traffic rates and the exit delay", async () => {
+  const observed = observeState();
+  observed.Observe.Exit = {State:"observed", Group:"ENTRY", Now:"feed:01", Kind:"selector"};
+  observed.Observe.Providers.Items[0].Health = [
+    {ID:"feed:01", DelayMS:35, CheckedMS:1},
+    {ID:"feed:02", DelayMS:90, CheckedMS:1}
+  ];
+  const {el} = await session([routerState({Observe: observed.Observe})]);
+  const cards = [];
+  const walk = node => {
+    if (node.getAttribute && node.getAttribute("class") === "parityEvidenceItem") {
+      const bar = (node.children || []).find(child => child.tagName === "PROGRESS");
+      cards.push({
+        label: node.children[0].textContent,
+        value: node.children[1].textContent,
+        bar: bar ? bar.getAttribute("value") : ""
+      });
+    }
+    for (const child of node.children || []) walk(child);
+  };
+  walk(el("statStrip"));
+  assert.deepEqual(cards.map(card => card.label), ["实时下行","实时上行","活跃连接","节点延迟"]);
+  assert.match(cards[0].value, /KiB\/s/);
+  assert.equal(cards[0].bar, "100");
+  assert.equal(cards[1].bar, "50");
+  assert.equal(cards[2].bar, "");
+  assert.equal(cards[3].value, "35 ms");
+  assert.equal(cards[3].bar, "2");
+});
+
+test("overview styles stay in the stylesheet so device CSP can apply them", async () => {
+  const css = readFileSync(join(__dirname, "center.css"), "utf8");
+  assert.equal(paritySource.includes('setAttribute("style"'), false);
+  assert.match(css, /\.parityBar/);
+  assert.match(css, /\.parityCandidate>strong/);
+  assert.match(pageHtml, /href="\/res\/routepanel\.css"/);
+  assert.equal(pageHtml.includes("/Module_routepanel.css"), false);
+  const {el} = await session([routerState()]);
+  const styled = [];
+  const bars = [];
+  const walk = node => {
+    if (node.getAttribute && node.getAttribute("style")) styled.push(node.tagName);
+    if (node.tagName === "PROGRESS" && node.getAttribute("class") === "parityBar") bars.push(node.getAttribute("value"));
+    for (const child of node.children || []) walk(child);
+  };
+  walk(el("flowStrip"));
+  walk(el("statStrip"));
+  assert.deepEqual(styled, []);
+  assert.equal(bars.length, 3);
+  assert.ok(bars.every(value => /^\d+$/.test(value) && Number(value) >= 0 && Number(value) <= 100));
+});
+
+test("router start note says applied instead of unwired", async () => {
+  const stopped = routerState({Running:false, Ready:false, Router:{Applied:false}});
+  const started = routerState({Code:"started", Running:true, Ready:true, Router:{Applied:true}});
+  const {el, calls} = await session([stopped, started]);
+  await el("toggle").onclick();
+  assert.equal(calls.at(-1).Action, "router_start");
+  assert.match(el("note").textContent, /已记录套用/);
+  assert.equal(el("note").textContent.includes("尚未接线"), false);
+});
+
+function trafficView(download, upload, extra = {}) {
+  const observed = observeState();
+  observed.Observe.Traffic = {State:"observed", DownloadBPS:String(download), UploadBPS:String(upload)};
+  return routerState({Observe: observed.Observe, ...extra});
+}
+
+function chartLines(node) {
+  const lines = [];
+  const walk = item => {
+    if (item.tagName === "POLYLINE") lines.push(item.getAttribute("points") || "");
+    for (const child of item.children || []) walk(child);
+  };
+  walk(node);
+  return lines;
+}
+
+test("overview keeps the 60 second card and says samples are short after one reading", async () => {
+  const {el} = await session([trafficView(2048, 1024)]);
+  assert.equal(el("trafficCard").hidden, false);
+  assert.match(flat(el("trafficCard")), /样本不足/);
+  assert.equal(chartLines(el("trafficCard")).length, 0);
+  assert.equal(flat(el("trafficCard")).includes("128.6"), false);
+  assert.match(flat(el("usageFacts")), /本期用量未采集/);
+  assert.match(flat(el("usageFacts")), /订阅到期未采集/);
+});
+
+test("overview draws only the rates this page actually received", async () => {
+  const {el} = await session([trafficView(2048, 0), trafficView(4096, 1024)]);
+  await el("read").onclick();
+  const lines = chartLines(el("trafficCard"));
+  assert.equal(el("trafficCard").hidden, false);
+  assert.equal(flat(el("trafficCard")).includes("样本不足"), false);
+  assert.equal(lines.length >= 2, true);
+  assert.equal(lines.some(points => points.split(" ").some(point => point.endsWith(",124"))), true, "读到的 0 应落在基线，而不是被丢掉");
+  assert.match(flat(el("trafficFacts")), /4(\.0)? KiB\/s/);
+  assert.equal(flat(el("trafficCard")).includes("128.6"), false);
+});
+
+test("overview chart marks are real SVG so the rates can paint", async () => {
+  const {el} = await session([trafficView(2048, 0), trafficView(4096, 1024)]);
+  await el("read").onclick();
+  const chart = el("trafficChart");
+  const svg = chart.children.find(node => node.tagName === "SVG");
+  assert.equal(svg?.namespaceURI, "http://www.w3.org/2000/svg");
+  const marks = [];
+  const walk = node => {
+    if (node.tagName === "POLYLINE" || node.tagName === "CIRCLE") marks.push(node);
+    for (const child of node.children || []) walk(child);
+  };
+  walk(chart);
+  assert.equal(marks.length >= 2, true);
+  assert.equal(marks.every(node => node.namespaceURI === "http://www.w3.org/2000/svg"), true);
+});
+
+test("overview sampling does not present itself as a manual recheck", async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const {el} = await session([
+    trafficView(2048, 1024),
+    async () => { await gate; return trafficView(4096, 1024); }
+  ]);
+  await new Promise(resolve => setTimeout(resolve, 2300));
+  assert.equal(el("note").textContent.includes("正在核对"), false);
+  assert.equal(el("overview").inert, false);
+  release();
+  await new Promise(resolve => setTimeout(resolve, 30));
+});
+
+test("idle chart keeps the zero download line visible above the upload line", async () => {
+  const {el} = await session([trafficView(0, 0), trafficView(0, 0)]);
+  await el("read").onclick();
+  const chart = el("trafficChart");
+  const marks = [];
+  const grids = [];
+  const walk = node => {
+    if (node.tagName === "POLYLINE") marks.push(node.getAttribute("class") || "");
+    if (node.tagName === "LINE" && node.getAttribute("class") === "trafficGrid") grids.push(node.getAttribute("y1"));
+    for (const child of node.children || []) walk(child);
+  };
+  walk(chart);
+  assert.deepEqual(marks, ["up", "down"]);
+  assert.equal(grids.includes("124"), false, "零速率线不能和底轴画在同一高度");
+  assert.equal(chartLines(chart).every(points => points.split(" ").every(point => point.endsWith(",124"))), true);
+  const css = readFileSync(join(__dirname, "center.css"), "utf8");
+  assert.match(css, /\.trafficChart polyline\.up\{[^}]*stroke-dasharray:/);
+});
+
+test("a missing traffic reading breaks the line instead of becoming zero", async () => {
+  const missing = trafficView(0, 0);
+  missing.Observe.Traffic = {State:"unknown"};
+  const {el} = await session([trafficView(2048, 1024), missing, trafficView(4096, 1024)]);
+  await el("read").onclick();
+  await el("read").onclick();
+  const lines = chartLines(el("trafficCard"));
+  assert.equal(lines.length >= 2, true);
+  assert.equal(lines.every(points => points.split(" ").length === 1), true, "缺读数前后的点不能连成一条线");
+  assert.match(flat(el("trafficFacts")), /4(\.0)? KiB\/s/);
+});
+
+test("a later canceled status keeps the overview open", async () => {
+  const running = routerState({Code:"started", Running:true, Ready:true});
+  const canceled = routerState({Code:"canceled", Running:true, Ready:true});
+  const {el, calls} = await session([running, canceled]);
+  assert.equal(el("heading").textContent, "网络总览");
+  const pending = el("home").onclick();
+  for (let i = 0; i < 40 && (calls.length < 2 || el("note").textContent === "正在核对路由器状态…"); i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  if (pending && typeof pending.then === "function") await pending;
+  assert.equal(calls.at(-1).Action, "status");
+  assert.match(el("note").textContent, /已放弃本次预览/);
+  assert.equal(el("heading").textContent, "网络总览");
+  assert.equal(el("overview").hidden, false);
+  assert.equal(el("router").hidden, true);
 });

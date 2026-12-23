@@ -35,10 +35,10 @@ type replyProbe func(*http.Request) (*http.Response, error)
 func (f replyProbe) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestPanelRequestBudgetCoversObserveWindow(t *testing.T) {
-	// One status read before the action (2s), the measure window (6s), and
-	// the status read attached to the reply (2s) must all fit in the broker
-	// deadline; otherwise a successful reading is discarded as "unknown".
-	const needed = 2*time.Second + 6*time.Second + 2*time.Second
+	// One status read before the action (2s), the longer of measure (6s) and
+	// refresh (22s), and the status read attached to the reply (2s) must fit
+	// in the broker deadline; otherwise a successful reading is discarded.
+	const needed = 2*time.Second + 26*time.Second + 2*time.Second
 	if panelRequestBudget < needed {
 		t.Fatalf("panel request budget %s is shorter than %s", panelRequestBudget, needed)
 	}

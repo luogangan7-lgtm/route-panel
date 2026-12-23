@@ -108,6 +108,49 @@ func (f Files) StageRouter(previous string, next RouterRecord) error {
 	return nil
 }
 
+// KeepRouter drops staged router generations newer than change. A failed
+// source stage uses it so the saved head stays on the generation the manager
+// still reports.
+func (f Files) KeepRouter(change string) error {
+	if change == "" {
+		return denied
+	}
+	items, err := f.readRouter()
+	if err != nil {
+		return denied
+	}
+	index := -1
+	for i, s := range items {
+		if s.Change == change {
+			if index >= 0 {
+				return denied
+			}
+			index = i
+		}
+	}
+	if index < 0 {
+		return denied
+	}
+	if index == 0 && len(items) <= 2 {
+		return nil
+	}
+	kept := items[index:min(index+2, len(items))]
+	body, err := sealRouter(kept)
+	if err != nil || f.publishRouter(filepath.Join(f.Home, "router"), body) != nil {
+		return denied
+	}
+	got, err := f.readRouter()
+	if err != nil || len(got) != len(kept) {
+		return denied
+	}
+	for i := range kept {
+		if got[i].Change != kept[i].Change || got[i].Applied != kept[i].Applied || got[i].Boot != kept[i].Boot || string(got[i].Profile) != string(kept[i].Profile) {
+			return denied
+		}
+	}
+	return nil
+}
+
 // SetRouterApplied updates only the applied bit of an existing generation.
 // A failed write leaves the previous file in place.
 func (f Files) SetRouterApplied(change string, applied bool) error {

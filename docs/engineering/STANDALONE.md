@@ -184,7 +184,7 @@ UTF-8 JSON 单对象，含空白的整个文件最多 262144 字节。键区分�
 
 ## 版本 2：回环与路由器
 
-版本 2 编译器由软件中心配对版构建启用（Go 标签 `routepanel_router`），独立 ARM 包默认仍只编译版本 1，以保留冷启动 5 MiB 与 8 MiB 升级余量门槛；版本 2 测试同样用 `-tags=routepanel_router` 运行（见 `scripts/dev/verify`）。字段、校验和安全边界见 [软件中心版的路由器模式配置编译器](CENTER.md#路由器模式配置编译器)。
+版本 2 由软件中心构建以 `routepanel_router` 启用。独立 ARM 包只编译版本 1，以保留 5 MiB 与 8 MiB 门槛。版本 2 测试用 `-tags=routepanel_router`，见 `scripts/dev/verify`。字段与边界见 [CENTER.md](CENTER.md#路由器模式配置编译器)。
 
 ## 无外网复验
 

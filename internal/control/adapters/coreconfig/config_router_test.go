@@ -112,6 +112,21 @@ func TestLoopbackV2KeepsClosedDefaults(t *testing.T) {
 	rejected(t, []byte(strings.Replace(profile, `"mode":"loopback"`, `"mode":"loopback","dns":{"enable":false}`, 1)), token)
 }
 
+func TestRouterPoolFilterStaysOnURLTest(t *testing.T) {
+	profile := strings.Replace(routerFixture, `"type":"url-test","sources":["feed"]`, `"type":"url-test","sources":["feed"],"filter":"^(?:Node-A)$"`, 1)
+	c := compileFixture(t, profile)
+	found := false
+	for _, raw := range c["proxy-groups"].([]any) {
+		group := raw.(map[string]any)
+		if group["name"] == "auto" {
+			found = group["filter"] == "^(?:Node-A)$"
+		}
+	}
+	if !found {
+		t.Fatal("url-test pool dropped its node filter")
+	}
+}
+
 func TestRouterRejectsUnsafeInputs(t *testing.T) {
 	for _, tc := range []struct{ name, old, replacement string }{
 		{"plaintext url", "https://127.0.0.1/synthetic-subscription?k=1", "http://subscribe.example/feed?token=private-sentinel"},
@@ -123,6 +138,7 @@ func TestRouterRejectsUnsafeInputs(t *testing.T) {
 		{"bad user agent", `"userAgent":"RoutePanel/2"`, `"userAgent":"bad\nagent"`},
 		{"forbidden header", `"userAgent":"RoutePanel/2"`, `"userAgent":"RoutePanel/2","headers":[{"name":"Host","value":"private-sentinel"}]`},
 		{"unknown source", `"type":"http"`, `"type":"http","filter":"private-sentinel"`},
+		{"bad pool filter", `"type":"url-test","sources":["feed"]`, `"type":"url-test","sources":["feed"],"filter":"("`},
 		{"include-all", `"type":"url-test"`, `"type":"url-test","include-all":true`},
 		{"foreign probe", `"type":"url-test","sources":["feed"]`, `"type":"url-test","sources":["feed"],"url":"https://evil.example/private-sentinel"`},
 		{"bad tolerance type", `"type":"url-test","sources":["feed"]`, `"type":"url-test","sources":["feed"],"tolerance":"0"`},
@@ -174,6 +190,29 @@ func TestRouterRejectsUnsafeInputs(t *testing.T) {
 	closed := strings.Replace(routerFixture, `"listen":"192.168.50.1:23453",`, "", 1)
 	if compileFixture(t, closed)["dns"].(map[string]any)["listen"] != "127.0.0.1:23453" {
 		t.Fatal("dns listen default changed")
+	}
+}
+
+func TestRouterDNSOmittedRespectRulesFollowsProxy(t *testing.T) {
+	raw := strings.Replace(routerFixture, `"respectRules":true,`, "", 1)
+	raw = strings.Replace(raw, `"proxyServerNameserver":["tls://1.1.1.1:853"],`, "", 1)
+	if strings.Contains(raw, "respectRules") || strings.Contains(raw, "proxyServerNameserver") {
+		t.Fatal("fixture still names the DNS follow fields")
+	}
+	dns := compileFixture(t, raw)["dns"].(map[string]any)
+	if dns["respect-rules"] != true {
+		t.Fatal("omitted respectRules still lets DNS leave directly")
+	}
+	if !reflect.DeepEqual(dns["proxy-server-nameserver"], []any{"udp://223.5.5.5:53"}) {
+		t.Fatal("omitted proxy server nameserver was not taken from the bootstrap resolver")
+	}
+	kept := strings.Replace(raw, `"enhancedMode":"redir-host"`, `"enhancedMode":"redir-host","respectRules":false`, 1)
+	off := compileFixture(t, kept)["dns"].(map[string]any)
+	if off["respect-rules"] != false {
+		t.Fatal("explicit respectRules false was overridden")
+	}
+	if _, ok := off["proxy-server-nameserver"]; ok {
+		t.Fatal("explicit direct DNS gained a proxy server nameserver")
 	}
 }
 
