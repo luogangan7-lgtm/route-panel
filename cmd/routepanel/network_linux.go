@@ -44,13 +44,17 @@ var beforeDropHelper func(*os.Root) error
 // so an upgraded install can resume after reboot.
 var legacyBootHelperBody = []byte("#!/bin/sh\n# Fail closed. Does not change firewall rules or start the core.\nexit 1\n")
 
+// previousBootHelperBody is the helper installed before hangup was ignored.
+// Firmware services-start is a session leader; its exit hangs up children.
+var previousBootHelperBody = []byte("#!/bin/sh\n# Resume a saved router service after reboot.\n[ -f /koolshare/scripts/routepanel_boot.sh ] && [ ! -L /koolshare/scripts/routepanel_boot.sh ] && /bin/sh /koolshare/scripts/routepanel_boot.sh\nexit 0\n")
+
 // bootHelperBody starts the packaged restore script. The helper itself does
 // not call iptables, nvram, or the core. The restore script verifies the
 // manager digest, then resumes only a saved generation that was left applied.
-var bootHelperBody = []byte("#!/bin/sh\n# Resume a saved router service after reboot.\n[ -f /koolshare/scripts/routepanel_boot.sh ] && [ ! -L /koolshare/scripts/routepanel_boot.sh ] && /bin/sh /koolshare/scripts/routepanel_boot.sh\nexit 0\n")
+var bootHelperBody = []byte("#!/bin/sh\n# Resume a saved router service after reboot.\ntrap '' HUP\n[ -f /koolshare/scripts/routepanel_boot.sh ] && [ ! -L /koolshare/scripts/routepanel_boot.sh ] && /bin/sh /koolshare/scripts/routepanel_boot.sh\nexit 0\n")
 
 func ownedHelper(body []byte) bool {
-	return bytes.Equal(body, bootHelperBody) || bytes.Equal(body, legacyBootHelperBody)
+	return bytes.Equal(body, bootHelperBody) || bytes.Equal(body, previousBootHelperBody) || bytes.Equal(body, legacyBootHelperBody)
 }
 
 // centerNet is the production networkLifecycle. Tests pass a fake Runner,

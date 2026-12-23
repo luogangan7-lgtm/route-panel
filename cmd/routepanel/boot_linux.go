@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"syscall"
 	"time"
@@ -32,7 +33,24 @@ func (s *service) armResume() {
 	}
 }
 
+// bootInspectWait bounds how long boot restore waits for saved state to become
+// readable. A failed read is not treated as "nothing to resume".
+var bootInspectWait = 2 * time.Minute
+var bootInspectPoll = time.Second
+
 func bootRestore(f center.Files) bool {
+	signal.Ignore(syscall.SIGHUP)
+	deadline := time.Now().Add(bootInspectWait)
+	for {
+		p := newPanel(context.Background(), f, nil)
+		if _, err := p.inspect(); err == nil {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(bootInspectPoll)
+	}
 	p := newPanel(context.Background(), f, nil)
 	if !p.needsResume() {
 		return true
@@ -41,8 +59,8 @@ func bootRestore(f center.Files) bool {
 	if !panelAlive(f) && !startPanel(f) {
 		return false
 	}
-	deadline := time.Now().Add(13 * time.Minute)
-	for time.Now().Before(deadline) {
+	readyBy := time.Now().Add(13 * time.Minute)
+	for time.Now().Before(readyBy) {
 		var view struct {
 			Code    string
 			Running bool

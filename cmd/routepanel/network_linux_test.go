@@ -156,7 +156,7 @@ func TestRouterNetworkBoot(t *testing.T) {
 	if strings.Contains(string(body), "iptables") || strings.Contains(string(body), "nvram") {
 		t.Fatal("helper must not change firewall or nvram itself")
 	}
-	if bytes.Contains(body, []byte("exit 1")) || !bytes.Contains(body, []byte("/koolshare/scripts/routepanel_boot.sh")) {
+	if bytes.Contains(body, []byte("exit 1")) || !bytes.Contains(body, []byte("/koolshare/scripts/routepanel_boot.sh")) || !bytes.Contains(body, []byte("trap '' HUP")) {
 		t.Fatal("helper must start the packaged boot restore")
 	}
 	if err := net.SetBoot(context.Background(), true); err != nil {
@@ -171,6 +171,15 @@ func TestRouterNetworkBoot(t *testing.T) {
 	}
 	if body, err = os.ReadFile(helper); err != nil || !bytes.Equal(body, bootHelperBody) {
 		t.Fatal("legacy helper remained", err)
+	}
+	if err := os.WriteFile(helper, previousBootHelperBody, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := net.SetBoot(context.Background(), true); err != nil {
+		t.Fatal("replace previous helper", err)
+	}
+	if body, err = os.ReadFile(helper); err != nil || !bytes.Equal(body, bootHelperBody) {
+		t.Fatal("previous helper remained", err)
 	}
 	if again, _ := os.ReadFile(path); bytes.Count(again, []byte("# RP-ROUTEPANEL-BEGIN\n")) != 1 {
 		t.Fatal("duplicate hook")

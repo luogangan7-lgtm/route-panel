@@ -75,6 +75,8 @@ def verify_center(blob):
             assert not re.search(rb"@[A-Z]+@", code)
             assert digest(manager).encode() in code and digest(packed).encode() in code
             assert not any(s in code for s in (b"iptables", b"nvram set", b"services-start", b"reboot"))
+    boot = contents["scripts/routepanel_boot.sh"]
+    assert b"boot-enter" in boot and b"prepare-failed" in boot and b"restore-failed" in boot and b"trap '' HUP" in boot
     method = contents["scripts/routepanel_center.sh"]
     assert b"dbus" not in method and b"nvram" not in method and b"rp2.locked" in method
     print("Paired edition, ARM release, fixed methods and page hashes OK", digest(blob), len(blob))
