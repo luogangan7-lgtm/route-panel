@@ -351,6 +351,11 @@ func removeCenterWithReclaim(f center.Files, net networkLifecycle, stopped func(
 }
 
 func listenPanel(ctx context.Context, f center.Files) error {
+	// Reboot clears /tmp. The panel listener needs the private broker directory
+	// before it can accept the boot restore.
+	if err := f.Prepare(); err != nil {
+		return err
+	}
 	net, err := openCenterNetwork(f.Home)
 	if err != nil {
 		return err
