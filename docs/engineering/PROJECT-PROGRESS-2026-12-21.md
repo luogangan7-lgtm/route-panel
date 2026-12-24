@@ -196,3 +196,6 @@
 **文档对齐**：`CHANGELOG.md` 补 7 项修复与真机验证段；`docs/architecture/BASELINE.md` §交付门槛 A05 现状由 2026-12-21 更新到 2026-12-23；`PROJECT-GAP-INVENTORY-2026-12-22.md` §23 登记已关闭与仍开放缺口。
 
 **仍开放（不宣称完成）**：① 家庭 br0 终端的 DNS/WebRTC 防泄漏与出口国家复测（隐私页仍标待终端复测，本机 Mac 位于 192.168.51.73 走 utun1，不是 br0 终端）；② 预览页开机/网络标签读预览态 `Applied` 而非已保存 `Boot` 的口径不一致；③ 本期用量与订阅到期未采集；④ IPv6、高峰 CPU/RSS/JFFS 量测与主动带宽测速；⑤ `grok-route-panel` 画布 next=4 的后续编排项。
+
+### P1 预览页口径修复（commit `aec725c`，2026-12-23 22:5x PST）
+用户原话「做吧，进行推进。」按 §23 P1 直接修：`cmd/routepanel/panel_linux.go` `panelView` 增加 `SavedBoot/SavedApplied/SavedWired`；`cmd/routepanel/router_linux.go` `decorate()` 无论预览态还是已保存态都从已保存记录读取并填视图（`Wired` 只调用一次，避免真机重复 IPC）；`scripts/merlin/center.js` `fe(e,s)`/`ve(e,s)` 与总览/路由预览摘要统一优先读取已保存状态，预览文档本身仍不冒充已套用。红测先红（Go 缺字段→运行期 `boot=false applied=false wired=false`；JS 断言 `开机：重启后恢复` 失败）后绿：Go `TestRouterPreviewKeepsSavedBootAndApplied` 与全部 `TestPanel|TestRouter`、`node --test scripts/merlin/center.test.cjs` 168/168，完整 `scripts/dev/verify` EXIT=0，配对包 `cfe9d56d83218bf9b73bc7641e6b46e10fdfe5dc5adf167b0fd924628f52e59c` / 2717265 B。真机核对：当前仍为 `faf3ba8`/`bce892f6…` 运行中、`已记录套用`、`重启后恢复`、三条订阅、当前订阅 `sub`、出口节点 03、节点延迟 913 ms；页面处于「待核对」，且 `grok-route-panel` 仍持 coord `d24b1ff3` 锁，故未重装真机以免破坏其现场，真机复验列为下一步。

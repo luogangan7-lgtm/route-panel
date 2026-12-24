@@ -512,7 +512,7 @@ cn.workbuddy.rp-diag-min : ProgramArguments=[/usr/bin/true], RunAtLoad=true
 
 **仍开放（按优先级）**：
 1. **P0 家庭 br0 终端隐私复测**：隐私页 DNS/WebRTC 防泄漏与出口国家仍标「待终端复测」，不能把路由器侧读数或本机 Mac（192.168.51.73，走 utun1）当作家庭 br0 终端证据。
-2. **P1 预览页口径不一致**：预览页把开机与网络写成「停止后不恢复 / 未接管」，因为标签读的是预览态 `Applied` 而非已保存的 `Boot`；套用后总览却写「重启后恢复」。需统一到已保存 Boot 与当前 Wired 的真实语义。
+2. **P1 预览页口径不一致（代码已修，待真机复验）**：预览页把开机与网络写成「停止后不恢复 / 未接管」，因为标签读的是预览态 `Applied` 而非已保存的 `Boot`；套用后总览却写「重启后恢复」。提交 `aec725c` 已在 `panelView` 增加 `SavedBoot/SavedApplied/SavedWired` 并让前端 `fe/ve` 统一读取已保存状态；Go 与前端红测转绿、gate EXIT=0/Node 168/168、配对包 `cfe9d56d…`。真机复验暂缓以避免打断并行车道 `grok-route-panel` 在 `faf3ba8` 上的真机作业。
 3. **P2 §2 `L2-2` 用量/到期**：`CenterProvider` 仍无该字段，页面显示「未采集」，不得补造零值。
 4. **P2 §4 `L4-3`/`L4-4` 与高峰量测**：DoH/DoT/DoQ/WebRTC、IPv6、多终端高峰 CPU/RSS/JFFS 与主动带宽测速仍 UNKNOWN。
 5. **§1/§2/§3 其余契约与授权边界项**：按原分层处置，不越界自行实现。
