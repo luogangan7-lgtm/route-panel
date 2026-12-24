@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const {readFileSync} = require("node:fs");
 const {gunzipSync} = require("node:zlib");
 const {join} = require("node:path");
-const {webcrypto} = require("node:crypto");
+const {webcrypto, createHash} = require("node:crypto");
 const {createContext, runInContext} = require("node:vm");
 
 const source = readFileSync(join(__dirname,"center.js"), "utf8");
@@ -185,6 +185,7 @@ function page(_saved, fetch, where) {
   el.scrolled = scrolled;
   el.replaced = replaced;
   el.pause = () => { document.hidden = true; for (const fn of pageListeners) fn(); };
+  el.nav = document.querySelector("nav");
   opened.push(el);
   return el;
 }
@@ -2445,6 +2446,7 @@ test("expired router admin login page asks for re-login instead of HTTPS or pend
   assert.match(expired("note").textContent, /重新登录/);
   assert.doesNotMatch(expired("note").textContent, /请使用受信任的 HTTPS|结果未确认/);
   assert.equal(expired("badge").textContent, "会话过期");
+  assert.equal(expired("read").hidden, false);
 });
 
 test("software center -403 means the admin session expired", async () => {
@@ -2608,3 +2610,190 @@ test("v2 subscriptions: shows display Label, supports inline rename, and surface
   assert.match(pv.el("routeDigest").textContent, /已自动识别订阅名称：日本专线/);
 });
 
+test("successful known status hides the recheck button", async () => {
+  const {el} = await session([routerState()]);
+  assert.equal(el("overview").hidden, false);
+  assert.equal(el("read").hidden, true, "a successful known read should not ask for recheck");
+});
+
+test("failed or unknown status shows the recheck button", async () => {
+  const {el} = await session([
+    routerState(),
+    () => { throw new Error("status unavailable"); },
+    {Code:"unknown",Known:false,Revision:0}
+  ]);
+  assert.equal(el("read").hidden, true);
+  await el("read").onclick();
+  assert.equal(el("read").hidden, false, "failed status read should show recheck");
+  assert.equal(el("badge").textContent, "待核对");
+  await el("read").onclick();
+  assert.equal(el("read").hidden, false, "unknown status should show recheck");
+});
+
+test("opening the subscription page schedules another status read without a click", async () => {
+  const {el, calls} = await session([routerState(), routerState()]);
+  const statuses = () => calls.filter(call => call.Action === "status").length;
+  assert.equal(statuses(), 1);
+  await el("subs").onclick();
+  assert.equal(el("morePage").hidden, false);
+  for (let i = 0; i < 160 && statuses() < 2; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(statuses() >= 2, true, "subscription page should sample status on its own");
+});
+
+test("opening the node page schedules another status read without a click", async () => {
+  const {el, calls} = await session([routerState(), routerState()]);
+  const statuses = () => calls.filter(call => call.Action === "status").length;
+  assert.equal(statuses(), 1);
+  await el("pool").onclick();
+  assert.equal(el("morePage").hidden, false);
+  for (let i = 0; i < 160 && statuses() < 2; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(statuses() >= 2, true, "node page should sample status on its own");
+});
+
+test("a status refresh does not lock the page or nav and stays clickable", async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let calls = 0;
+  const el = page(null, async (url) => {
+    if (url === path) return valid();
+    calls++;
+    if (calls === 2) await gate;
+    return encodeReply(routerState());
+  });
+  await el("read").onclick();
+  assert.equal(el("read").hidden, true);
+  const pending = el("read").onclick();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(calls, 2);
+  try {
+    assert.equal(el("overview").inert, false, "page must stay usable during a status refresh");
+    assert.equal(el.nav.inert, false, "nav must stay usable during a status refresh");
+    assert.equal(el("read").disabled, false, "recheck must not be disabled during a status refresh");
+    await el("pool").onclick();
+    assert.equal(el("morePage").hidden, false, "nav click must still work during a status refresh");
+    assert.equal(el("heading").textContent, "使用节点");
+  } finally {
+    release();
+  }
+  await pending;
+  assert.equal(el.nav.inert, false, "nav must not be left inert after a status refresh");
+  assert.equal(el("overview").inert, false, "page must not be left inert after a status refresh");
+  assert.equal(el("morePage").inert, false, "current page must not be left inert after a status refresh");
+  assert.equal(el("read").hidden, true);
+});
+
+test("status pages keep subscription URLs and tokens out of visible text", async () => {
+  const {el} = await session([routerState(), routerState()]);
+  const leaked = () => [visible(el), flat(el("moreBody"))].join("\n");
+  assert.equal(leaked().includes("token-value"), false);
+  assert.equal(leaked().includes("secret.example"), false);
+  await el("subs").onclick();
+  assert.equal(leaked().includes("token-value"), false);
+  assert.equal(leaked().includes("secret.example"), false);
+  await el("pool").onclick();
+  assert.equal(leaked().includes("token-value"), false);
+  assert.equal(leaked().includes("secret.example"), false);
+});
+
+test("packaged admin page stays within the 65536 byte ASP budget", () => {
+  const digest = createHash("sha256").update(source, "utf8").digest("base64");
+  const built = pageHtml.replace("@SCRIPTHASH@", digest).replace("@SCRIPT@", source);
+  assert.equal(/@[A-Z]+@/.test(built) || built.includes("<%"), false);
+  const bytes = Buffer.byteLength(built, "utf8");
+  assert.ok(bytes <= 65536, "packaged admin page is " + bytes + " bytes (limit 65536)");
+});
+
+test("a failed background status sample shows a warning and the recheck button", async () => {
+  const {el, calls} = await session([
+    routerState(),
+    () => { throw new Error("sample offline"); }
+  ]);
+  assert.equal(el("read").hidden, true);
+  await el("subs").onclick();
+  const statuses = () => calls.filter(call => call.Action === "status").length;
+  for (let i = 0; i < 160 && statuses() < 2; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(statuses() >= 2, true, "background sample should have run");
+  for (let i = 0; i < 100 && el("read").hidden; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(el("read").hidden, false, "failed background sample must show recheck");
+  assert.equal(el("note").hidden, false, "failed background sample must show a warning");
+  assert.ok(el("note").textContent.length > 0);
+  assert.match(el("note").textContent, /结果未确认|重新核对/);
+  assert.equal(el("badge").textContent, "待核对");
+});
+
+test("background status sampling keeps subscription add and rename drafts", async () => {
+  const {el, calls} = await session([routerState(), routerState()]);
+  await el("subs").onclick();
+  await el("subsAddLink").onclick();
+  await el("subs-rename-0").onclick();
+  el("subName").value = "草稿名称";
+  el("subUrl").value = "https://draft.example/sub";
+  el("subInterval").value = "120";
+  el("subAllowHTTP").checked = true;
+  el("subs-rename-input").value = "改到一半的名称";
+  const statuses = () => calls.filter(call => call.Action === "status").length;
+  for (let i = 0; i < 160 && statuses() < 2; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(statuses() >= 2, true, "background sample should have run");
+  assert.equal(el("subName").value, "草稿名称");
+  assert.equal(el("subUrl").value, "https://draft.example/sub");
+  assert.equal(el("subInterval").value, "120");
+  assert.equal(el("subAllowHTTP").checked, true);
+  assert.equal(el("subs-rename-input").value, "改到一半的名称");
+});
+
+test("failed background sample keeps the add draft and a manual recheck keeps it too", async () => {
+  const {el, calls} = await session([
+    routerState(),
+    () => { throw new Error("sample offline"); },
+    routerState()
+  ]);
+  await el("subs").onclick();
+  await el("subsAddLink").onclick();
+  el("subName").value = "草稿名称";
+  el("subUrl").value = "https://draft.example/sub";
+  el("subInterval").value = "120";
+  el("subAllowHTTP").checked = true;
+  const statuses = () => calls.filter(call => call.Action === "status").length;
+  for (let i = 0; i < 160 && statuses() < 2; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  for (let i = 0; i < 100 && el("read").hidden; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(el("read").hidden, false, "failed background sample must show recheck");
+  assert.equal(el("subName").value, "草稿名称");
+  assert.equal(el("subUrl").value, "https://draft.example/sub");
+  await el("read").onclick();
+  assert.equal(statuses() >= 3, true, "manual status recheck should have run");
+  assert.equal(el("subName").value, "草稿名称", "manual recheck must keep add draft name");
+  assert.equal(el("subUrl").value, "https://draft.example/sub", "manual recheck must keep add draft link");
+  assert.equal(el("subInterval").value, "120");
+  assert.equal(el("subAllowHTTP").checked, true);
+});
+
+test("manual status recheck keeps unsaved add and rename drafts", async () => {
+  const {el, calls} = await session([routerState(), routerState()]);
+  await el("subs").onclick();
+  await el("subsAddLink").onclick();
+  await el("subs-rename-0").onclick();
+  el("subName").value = "草稿名称";
+  el("subUrl").value = "https://draft.example/sub";
+  el("subs-rename-input").value = "改到一半的名称";
+  const before = calls.filter(call => call.Action === "status").length;
+  await el("read").onclick();
+  assert.equal(calls.filter(call => call.Action === "status").length, before + 1);
+  assert.equal(el("subName").value, "草稿名称");
+  assert.equal(el("subUrl").value, "https://draft.example/sub");
+  assert.equal(el("subs-rename-input").value, "改到一半的名称");
+});
