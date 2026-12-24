@@ -99,6 +99,10 @@ func sanitizeLabel(raw string) string {
 	return raw
 }
 
+// SanitizeLabel validates a user supplied display label using the same rules
+// as labels derived from subscription metadata.
+func SanitizeLabel(raw string) string { return sanitizeLabel(raw) }
+
 func utf8RuneCount(s string) int {
 	n := 0
 	for range s {

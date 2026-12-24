@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -171,7 +172,7 @@ func compileSourcesV2(value any, mixed, controller, redir, tproxy int, router, a
 		switch source.text("type") {
 		case "inline":
 			nodes, _ := source["nodes"].([]any)
-			if !source.only("id", "type", "nodes") || len(nodes) == 0 || len(nodes) > 256 {
+			if !source.only("id", "type", "nodes", "label", "userNamed") || !validSourceDisplay(source) || len(nodes) == 0 || len(nodes) > 256 {
 				return nil, fmt.Errorf("invalid source at index %d", i)
 			}
 			payload := make([]object, 0, len(nodes))
@@ -198,7 +199,7 @@ func compileSourcesV2(value any, mixed, controller, redir, tproxy int, router, a
 		case "http":
 			interval, ok := ranged(source["interval"], minInterval, maxInterval)
 			headers, headersOK := providerHeaders(source)
-			if !source.only("id", "type", "url", "interval", "userAgent", "headers") || !ok || !headersOK || !subscriptionURL(source.text("url"), allowHTTP) {
+			if !source.only("id", "type", "url", "interval", "userAgent", "headers", "label", "userNamed") || !validSourceDisplay(source) || !ok || !headersOK || !subscriptionURL(source.text("url"), allowHTTP) {
 				return nil, fmt.Errorf("invalid source at index %d", i)
 			}
 			provider := object{
@@ -214,6 +215,40 @@ func compileSourcesV2(value any, mixed, controller, redir, tproxy int, router, a
 		}
 	}
 	return providers, nil
+}
+
+func validSourceDisplay(source object) bool {
+	if raw, exists := source["userNamed"]; exists {
+		if _, ok := raw.(bool); !ok {
+			return false
+		}
+	}
+	raw, exists := source["label"]
+	if !exists {
+		return true
+	}
+	label, ok := raw.(string)
+	if !ok || strings.TrimSpace(label) != label || label == "" || strings.Contains(label, "://") || utf8.RuneCountInString(label) > 48 {
+		return false
+	}
+	run := 0
+	for _, r := range label {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			run++
+			if run >= 16 {
+				return false
+			}
+		} else {
+			run = 0
+		}
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(" _-.()[]·", r) || unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r)) {
+			return false
+		}
+	}
+	return true
 }
 
 func providerHeaders(source object) (object, bool) {

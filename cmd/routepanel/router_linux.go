@@ -145,8 +145,10 @@ type routerDraft struct {
 }
 
 type routerSourceView struct {
-	ID, Type string
-	Nodes    int `json:",omitempty"`
+	ID, Type  string
+	Label     string `json:",omitempty"`
+	UserNamed bool   `json:",omitempty"`
+	Nodes     int    `json:",omitempty"`
 }
 
 var sourceIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
@@ -428,7 +430,7 @@ func (p *panel) attachRouter(change string) string {
 func routerRevision(action string, routerDraft bool) bool {
 	switch action {
 	case "router_preview", "router_apply", "router_cancel", "router_rollback", "router_start", "router_stop",
-		"router_source_add", "router_source_remove", "router_pool_set", "router_rule_add", "router_rule_chain", "router_auto_enable", "router_use_source", "router_use_group", "router_memory_fix", "router_conflict_fix":
+		"router_source_add", "router_source_remove", "router_source_rename", "router_pool_set", "router_rule_add", "router_rule_chain", "router_auto_enable", "router_use_source", "router_use_group", "router_memory_fix", "router_conflict_fix":
 		return true
 	case "apply", "rollback", "cancel", "start", "stop":
 		return routerDraft
@@ -575,7 +577,9 @@ func (p *panel) decorate(v *panelView, change string) {
 			pub.Boot = p.router.boot
 			v.Router = &pub
 			if v.Preview == nil {
-				v.Preview = &pendingView{Confirm: pub.Confirm, Expires: pub.Expires, Checked: pub.Checked, Rollback: pub.Rollback}
+				v.Preview = &pendingView{Confirm: pub.Confirm, Expires: pub.Expires, Checked: pub.Checked, Rollback: pub.Rollback, SuggestedName: pub.SuggestedName}
+			} else {
+				v.Preview.SuggestedName = pub.SuggestedName
 			}
 			return
 		}
@@ -604,6 +608,8 @@ func (p *panel) routerCommand(c panelCommand, prev standalone.Reply) string {
 		return p.routerSourceAdd(c, prev)
 	case "router_source_remove":
 		return p.routerSourceRemove(c, prev)
+	case "router_source_rename":
+		return p.routerSourceRename(c, prev)
 	case "router_pool_set":
 		return p.routerPoolSet(c, prev)
 	case "router_rule_add":
@@ -686,6 +692,12 @@ func (p *panel) routerSourceAdd(c panelCommand, prev standalone.Reply) string {
 		return "router_rejected"
 	}
 	suggestedName := ""
+	if c.SourceName != "" {
+		suggestedName = provider.SanitizeLabel(c.SourceName)
+		if suggestedName == "" {
+			return "router_source"
+		}
+	}
 	if c.SourceID == "" && c.SourceURL != "" {
 		receipt, err := p.load(panelCommand{Action: "router_source_add", Link: c.SourceURL, AllowHTTP: c.AllowHTTP, Revision: prev.Revision})
 		if err != nil {
@@ -695,7 +707,10 @@ func (p *panel) routerSourceAdd(c panelCommand, prev standalone.Reply) string {
 		if id == "" {
 			return "router_source"
 		}
-		c.SourceID, suggestedName = id, label
+		c.SourceID = id
+		if c.SourceName == "" {
+			suggestedName = label
+		}
 	}
 	if len(sources) >= 64 || c.SourceID == "" || !sourceIDPattern.MatchString(c.SourceID) || c.SourceURL == "" || c.SourceInterval < 300 || c.SourceInterval > 86400 {
 		return "router_source"
@@ -708,12 +723,13 @@ func (p *panel) routerSourceAdd(c panelCommand, prev standalone.Reply) string {
 			return "router_source"
 		}
 	}
-	src, err := json.Marshal(struct {
-		ID       string `json:"id"`
-		Type     string `json:"type"`
-		URL      string `json:"url"`
-		Interval int    `json:"interval"`
-	}{c.SourceID, "http", c.SourceURL, c.SourceInterval})
+	source := map[string]any{"id": c.SourceID, "type": "http", "url": c.SourceURL, "interval": c.SourceInterval}
+	if c.SourceName != "" {
+		source["label"], source["userNamed"] = suggestedName, true
+	} else if suggestedName != "" {
+		source["label"], source["userNamed"] = suggestedName, false
+	}
+	src, err := json.Marshal(source)
 	if err != nil {
 		return "unknown"
 	}
@@ -799,6 +815,42 @@ func (p *panel) routerSourceRemove(c panelCommand, prev standalone.Reply) string
 	}
 	prof.Pools = pools
 	return p.routerSourcePreview(prof, rec.Boot, false, prev)
+}
+
+func (p *panel) routerSourceRename(c panelCommand, prev standalone.Reply) string {
+	label := provider.SanitizeLabel(c.SourceName)
+	if c.SourceID == "" || label == "" {
+		return "router_source"
+	}
+	prof, boot, code := p.loadRouterProfile(prev)
+	if code != "" {
+		return code
+	}
+	var sources []map[string]any
+	if json.Unmarshal(prof.Sources, &sources) != nil {
+		return "router_rejected"
+	}
+	found := false
+	for _, src := range sources {
+		if src["id"] == c.SourceID {
+			src["label"], src["userNamed"] = label, true
+			found = true
+			break
+		}
+	}
+	if !found {
+		return "router_source"
+	}
+	raw, err := json.Marshal(sources)
+	if err != nil {
+		return "router_rejected"
+	}
+	prof.Sources = raw
+	code = p.routerSourcePreview(prof, boot, prof.AllowInsecureHTTP, prev)
+	if code == "preview" && p.router != nil {
+		p.router.suggestedName = label
+	}
+	return code
 }
 
 // routerSourceClear removes the last subscription, stops the core, releases
@@ -1446,9 +1498,11 @@ func summarize(profile []byte) (routerPublic, string) {
 	var doc struct {
 		AllowInsecureHTTP bool `json:"allowInsecureHTTP"`
 		Sources           []struct {
-			ID    string            `json:"id"`
-			Type  string            `json:"type"`
-			Nodes []json.RawMessage `json:"nodes"`
+			ID        string            `json:"id"`
+			Type      string            `json:"type"`
+			Label     string            `json:"label"`
+			UserNamed bool              `json:"userNamed"`
+			Nodes     []json.RawMessage `json:"nodes"`
 		} `json:"sources"`
 		Groups []struct {
 			ID string `json:"id"`
@@ -1494,7 +1548,10 @@ func summarize(profile []byte) (routerPublic, string) {
 		if src.ID == "" || src.Type == "" {
 			return routerPublic{}, "router_rejected"
 		}
-		pub.Sources = append(pub.Sources, routerSourceView{ID: src.ID, Type: src.Type, Nodes: len(src.Nodes)})
+		if src.Label != "" && provider.SanitizeLabel(src.Label) != src.Label {
+			return routerPublic{}, "router_rejected"
+		}
+		pub.Sources = append(pub.Sources, routerSourceView{ID: src.ID, Type: src.Type, Label: src.Label, UserNamed: src.UserNamed, Nodes: len(src.Nodes)})
 	}
 	for _, pool := range pools {
 		pub.Pools = append(pub.Pools, routerPoolView{

@@ -324,3 +324,21 @@ func TestRouterLoopbackNodeUDPOptIn(t *testing.T) {
 	loop := `{"version":2,"mode":"loopback","mixedPort":17890,"controllerPort":19090,"sources":[{"id":"home","type":"inline","nodes":[{"name":"realcore","type":"socks5","server":"127.0.0.1","port":19191,"udp":true}]}],"pools":[{"id":"manual","type":"select","sources":["home"]}],"fallback":"manual"}`
 	rejected(t, []byte(loop), token)
 }
+
+func TestRouterSourceDisplayMetadata(t *testing.T) {
+	profile := strings.Replace(routerFixture, `"id":"home","type":"inline"`, `"id":"home","type":"inline","label":"Japan Pool","userNamed":true`, 1)
+	profile = strings.Replace(profile, `"id":"feed","type":"http"`, `"id":"feed","type":"http","label":"Feed East","userNamed":false`, 1)
+	bundle, err := Compile([]byte(profile), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(bundle.Config), "Japan Pool") || strings.Contains(string(bundle.Config), "Feed East") || strings.Contains(string(bundle.Config), "userNamed") {
+		t.Fatalf("display metadata leaked into YAML: %s", bundle.Config)
+	}
+	for _, label := range []string{"https://evil.example", "line\\nfeed", strings.Repeat("界", 49), "abcdefghijklmnop"} {
+		bad := strings.Replace(routerFixture, `"id":"feed","type":"http"`, `"id":"feed","type":"http","label":"`+label+`"`, 1)
+		if _, err := Compile([]byte(bad), token); err == nil {
+			t.Errorf("accepted unsafe label %q", label)
+		}
+	}
+}
