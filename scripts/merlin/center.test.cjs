@@ -215,13 +215,25 @@ afterEach(() => { while (opened.length) opened.pop().pause(); });
 
 test("http admin page opens the router https management address", async () => {
   const el = page(null, url => {
-    if (String(url).includes("appGet.cgi")) return new Response('{ "https_lanport":"8443", "http_enable":"2" }');
+    if (String(url).includes("http_enable")) return new Response('{ "http_enable":"2" }');
+    if (String(url).includes("https_lanport")) return new Response('{ "https_lanport":"8443" }');
     return valid();
   }, {secure:false, subtle:false, location:{origin:"http://192.168.50.1",protocol:"http:",hostname:"192.168.50.1",pathname:path}});
   await el("read").onclick();
   for (let i = 0; i < 20 && !el.replaced.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.deepEqual(el.replaced, ["https://192.168.50.1:8443/Module_routepanel.asp"]);
   assert.doesNotMatch(el("note").textContent, /请使用受信任的 HTTPS/);
+});
+
+test("http admin page stays put when https management is off", async () => {
+  const el = page(null, url => {
+    if (String(url).includes("http_enable")) return new Response('{ "http_enable":"0" }');
+    if (String(url).includes("https_lanport")) return new Response('{ "https_lanport":"8443" }');
+    return valid();
+  }, {secure:false, subtle:false, location:{origin:"http://192.168.50.1",protocol:"http:",hostname:"192.168.50.1",pathname:path}});
+  await el("read").onclick();
+  assert.deepEqual(el.replaced, []);
+  assert.match(el("note").textContent, /请使用受信任的 HTTPS/);
 });
 
 test("plain HTTP requires explicit consent before every read", async () => {
