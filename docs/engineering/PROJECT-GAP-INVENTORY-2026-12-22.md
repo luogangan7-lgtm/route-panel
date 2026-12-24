@@ -499,3 +499,20 @@ cn.workbuddy.rp-diag-min : ProgramArguments=[/usr/bin/true], RunAtLoad=true
 ### 22.4 回归与边界
 - E1/E3：`rp-device-login.test.sh` `DEVICE_LOGIN_REGRESSION_FAIL=0`（22/22）；`rp-resume-readiness.test.py` `INPUTS_READY all_18_step_dependencies_verified`；仓内代码与待部署包 `6144d3dc…` 未变，§20.3 的 Docker gate（EXIT=0、Node 135/135）与 `go test ./...` / `go vet ./...` 仍绑同一 SHA 有效。其余工具回归中 4 项 anti-pollution 断言因生产 base/verdict 已由「离线 INCOMPLETE」变为「在线 DELIVERY_READY」而按设计反转；`rp-local-ui.test.sh` 因 `rp-ui-head-check` 任务空间被关闭而失败，与本次改动无关。
 - 已关闭：§4 `L4-1`（新包真机部署 + 14 项字面证据全链复核 + `VERDICT: DELIVERY_READY` + 运行态交付）。仍开放：§1 L1（授权边界）、§2 L2（后端能力契约）、§3 L3（前端只读/设计决策）、§4 `L4-2`–`L4-7`（真实订阅耗时、DoH/DoT/DoQ/WebRTC、IPv6、长稳/重启演练）。设备侧 `GAP_INVENTORY_READBACK` 实测 `uncollected:1`、`usageLabel:true`、`expiryLabel:false`，与本清单 §2/§3 的代码审计结论一致。
+
+## 23 · 2026-12-23 深夜 HEAD `faf3ba8` 复核与缺口状态更新（归属 grok-route-panel）
+
+代码基准 `faf3ba8fead7c87b8f1aa8f247103137ff228d17`，配对包 `bce892f6…` / 2716937 B、内层 packed `09cec0ca…`、ASP 58909 B；权威 gate `EXIT=0`、Node 167/167。coord 任务 `d24b1ff3`「RoutePanel 继续推进未完成项」由 `grok-route-panel` 持锁 `working`，画布 v39。本节只登记状态，不替代该任务的真机收口。
+
+**新关闭（真机证据见 PROJECT-PROGRESS 2026-12-23 深夜段）**：
+- 重启后已套用服务自行恢复（含 `services-start` 会话退出、重启后先建 broker 目录、手动启动恢复 `/jffs` 内核缓存）——覆盖 §4 `L4-7` 中整机重启演练的一部分；用户停止后仍保持停止。
+- 防火墙重载后自动装回接管规则（`firewall-start` + `routepanel.fw` + `Restore`），页面 `Wired` 仅在规则完整时为真、`Applied` 仅表示套用记录。
+- 订阅删除闭环与可读化（删除池唯一来源自动补齐、最后一条清空、确认删除、四步箭头链路）已在真机 E2E 通过。
+- 国家分组与节点页当前出口优先（空分组卡隐藏）已在真机核对。
+
+**仍开放（按优先级）**：
+1. **P0 家庭 br0 终端隐私复测**：隐私页 DNS/WebRTC 防泄漏与出口国家仍标「待终端复测」，不能把路由器侧读数或本机 Mac（192.168.51.73，走 utun1）当作家庭 br0 终端证据。
+2. **P1 预览页口径不一致**：预览页把开机与网络写成「停止后不恢复 / 未接管」，因为标签读的是预览态 `Applied` 而非已保存的 `Boot`；套用后总览却写「重启后恢复」。需统一到已保存 Boot 与当前 Wired 的真实语义。
+3. **P2 §2 `L2-2` 用量/到期**：`CenterProvider` 仍无该字段，页面显示「未采集」，不得补造零值。
+4. **P2 §4 `L4-3`/`L4-4` 与高峰量测**：DoH/DoT/DoQ/WebRTC、IPv6、多终端高峰 CPU/RSS/JFFS 与主动带宽测速仍 UNKNOWN。
+5. **§1/§2/§3 其余契约与授权边界项**：按原分层处置，不越界自行实现。

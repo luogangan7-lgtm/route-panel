@@ -247,6 +247,6 @@ sequenceDiagram
 | A04 订阅与规则写回 | 模拟源变更、版本冲突、无效更新、掉电、重启、远程超时逐项验证。验证多源同名、独立刷新、原链接更新与批量冲突。核对 8 组基线、15 条本地规则与首条命中只出现批准的差异，验证回退可用 | 禁用持久写入，不用用户实机做首次破坏性演练 |
 | A05 实机交付 | 另获实机授权。量测 CPU、RSS、JFFS 和高峰转发。检查 DDNSTO 可恢复、内外网、DNS、WebRTC、TCP/UDP 和 IPv6。核对上次已知可用版本的恢复演练 | 不发布，不报已兼容 |
 
-A05 现状（2026-12-21）：路由模式 LAN TCP/UDP 接管、bypass 负对照、停止清理与再次接管，以及运行观测读数已在 ASUS RT-AX82U V2 真机多轮闭环验证（见[真机实测记录](../engineering/REAL-DEVICE-AX82U-TAKEOVER.md)）。重启持久化/开机自启、IPv6、DNS/WebRTC 防泄漏、多终端并发、CPU/RSS/JFFS 高峰量测与主动带宽测速仍为 UNKNOWN，不据此宣称「已兼容华硕实机」。
+A05 现状（2026-12-23，HEAD `faf3ba8`，配对包 `bce892f6…` / 2716937 B，内层 packed `09cec0ca…`，ASP 58909 B）：路由模式 LAN TCP/UDP 接管、bypass 负对照、停止清理与再次接管、运行观测读数，以及订阅删除闭环与订阅/可视化可读化已在 ASUS RT-AX82U V2 真机多轮闭环验证（见[真机实测记录](../engineering/REAL-DEVICE-AX82U-TAKEOVER.md)与[进度记录](../engineering/PROJECT-PROGRESS-2026-12-21.md)）。重启后已套用服务自行恢复、手动启动从已保存内核缓存恢复、防火墙重载后自动装回接管规则，均已真机实测（NAT 6 / mangle 5 / DNS 23453，无需手动干预；用户停止后重启保持停止）。仍为 UNKNOWN，不据此宣称「已兼容华硕实机」：家庭 br0 终端的 DNS/WebRTC 防泄漏与出口国家复测（隐私页仍标待终端复测）、IPv6、用量/到期字段、多终端高峰 CPU/RSS/JFFS 量测与主动带宽测速；预览页开机/网络标签读取预览态 `Applied` 而非已保存 `Boot` 的口径不一致亦待修。
 
 约束如何检查见 [开发规范](../engineering/DEVELOPMENT.md)。选型和升级信号见 [ADR 0001](../adr/0001-control-plane.md)。交互设计与来源见 [设计说明](../design/PROTOTYPE.md)。架构和示例测试通过只说明设计可审阅，不能推出路由器运行通过。

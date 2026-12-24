@@ -184,3 +184,15 @@
 **修复**：后端删除后按剩余来源补齐池成员；最后一条走 `routerSourceClear`（停核心 + `ClearRouter`）返回 `cleared`。前端 `subs(c)` 两步导语 + 三步操作 + 确认删除卡片 + 订阅链接/本地节点区分；`flowCard` 四步箭头链路 + 「直连（未走订阅）」+ 「订阅链接外 X 条未加入节点池」+ 终端上网说明；`statCard` 进度条；`center.js` 订阅页重渲染不误清提示。红测 `got router_pool` → 绿测，完整 gate EXIT=0、Node 139/139、Docker Linux Go 全绿。
 
 **真机部署与 E2E（RT-AX82U V2，包 `7c63664c…` 2676659 B）**：先定位 `/koolshare` 残留为 build15 且 `/tmp/routepanel-center/manager` 已被换为 build16 哈希，恢复匹配 manager 后用 build15 自带卸载脚本清理残留，再装 build16 完成删除闭环 E2E（删 `sub` 自动补 `sub_dpdns`/`sub_clmi` → 确认切换 → 删其中一条预览 → 删最后一条返回 `cleared` 空态）；随后补可视化文案歧义并重建 build17，干净卸载/重装后实测 parity JS SHA `d6429e6e…` 一致、四步箭头与「内核运行中 · 未选订阅节点」「家庭设备目前直连上网」可读、删除确认与取消、同页状态刷新 `scrollY` 保持 400 无自动置顶。已恢复用户原有 3 条订阅、运行中且「已记录套用」状态，Wi-Fi 代理保持可用。
+
+## 2026-12-23 深夜 · 全项目梳理与文档契约对齐（HEAD `faf3ba8`）
+
+**归属（coord / 画布）**：`d24b1ff3`「RoutePanel 继续推进未完成项」由 `grok-route-panel` 持锁 `working`（v39，2026-12-24 06:38 UTC）；其已装 `bce892f6…`/packed `09cec0ca…`，核对国家分组并把当前订阅切回 `sub`。本轮主车道不抢占该任务的真机与代码改动，只做独立的文档契约对齐与现状登记。
+
+**代码与 gate（E1/E3）**：`c56ab60..faf3ba8` 共 7 个提交、42 文件 +3166/-257，覆盖重启后自动恢复已套用服务（`8a8a58d`）、CI realcore DNS 转发（`6d5b834`）、services-start 退出不中止恢复（`9afee48`）、重启后先建 broker 目录（`056a69c`）、手动启动恢复 `/jffs` 内核缓存（`5f67404`）、节点页当前出口优先与空分组卡隐藏（`0b0a5fa`）、防火墙重载后 `Restore` 装回自有链并区分 `Applied`/`Wired`（`faf3ba8`）。本地权威 `scripts/dev/verify` EXIT=0、Node **167/167**、配对包 `bce892f6bb1f7558b40f241757727a90892218ca94002946e326561ca2b914b6` / 2716937 B。
+
+**真机证据（E2/E4，RT-AX82U V2）**：`/sbin/service restart_firewall` 返回 0，采样 NAT 6→0→6、mangle 5→0→5、DNS 23453，manager 25812 与内核 26159 未变；删除 `/tmp` 缓存后启动及整机重启（打开页面前 `boot-enter`/`boot-spawned`/`prepare-ok`/`restore-ok`）均自行恢复运行中，缓存 21064406 B / SHA-256 `d25c9304…`；`sub_dpdns` 国家分组日本 10 / 美国 10，香港与狮城唯一成员 DIRECT 不显示，选日本节点 19（428 ms）后确认切回 `sub`。收尾：Applied true、NAT 6 / mangle 5、SSH 0、IPv6 disabled、jffs 空闲 3520 KB、三条订阅与当前订阅 `sub` 保留。
+
+**文档对齐**：`CHANGELOG.md` 补 7 项修复与真机验证段；`docs/architecture/BASELINE.md` §交付门槛 A05 现状由 2026-12-21 更新到 2026-12-23；`PROJECT-GAP-INVENTORY-2026-12-22.md` §23 登记已关闭与仍开放缺口。
+
+**仍开放（不宣称完成）**：① 家庭 br0 终端的 DNS/WebRTC 防泄漏与出口国家复测（隐私页仍标待终端复测，本机 Mac 位于 192.168.51.73 走 utun1，不是 br0 终端）；② 预览页开机/网络标签读预览态 `Applied` 而非已保存 `Boot` 的口径不一致；③ 本期用量与订阅到期未采集；④ IPv6、高峰 CPU/RSS/JFFS 量测与主动带宽测速；⑤ `grok-route-panel` 画布 next=4 的后续编排项。
