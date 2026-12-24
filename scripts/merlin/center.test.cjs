@@ -741,7 +741,16 @@ test("preview sends a version-2 router document without fixed ports or include-a
   el("redirPort").value = "17990";
   el("tproxyPort").value = "17991";
   el("bootOn").checked = true;
+  el("ruleType").value = "DOMAIN-SUFFIX";
+  el("ruleTarget").value = "manual";
+  for (let index = 0; index < 18; index++) {
+    el("ruleValue").value = "sample-" + String(index).padStart(2,"0") + ".example";
+    el("ruleAdd").onclick();
+  }
+  const aspReadsBeforeUpload = el.urls.filter(url => url === path).length;
   await el("routePreview").onclick();
+  assert.ok(calls.filter(call => call.Action === "router_preview").length > 1,"router preview should cross a 720-byte chunk boundary");
+  assert.equal(el.urls.filter(url => url === path).length,aspReadsBeforeUpload + 1,"later 720-byte chunks reuse the first ASP check");
   const {request,doc} = previewDoc(calls);
   assert.equal(request.AllowHTTP,undefined);
   assert.equal(request.Link,undefined);
@@ -1494,17 +1503,112 @@ test("working keeps the current panel visible instead of collapsing the page", a
   assert.equal(el("heading").textContent,"网络总览");
   assert.equal(el("badge").textContent,"处理中");
   assert.match(el("note").textContent,/正在处理/);
+  const aspReadsBeforePoll = el.urls.filter(url => url === path).length;
   await new Promise(resolve => setTimeout(resolve, 4500));
   assert.equal(el("overview").hidden,false);
   assert.equal(el("heading").textContent,"网络总览");
   assert.equal(el("badge").textContent,"本机代理运行中");
   assert.match(el("note").textContent,/已启动/);
   assert.equal("Operation" in calls.at(-1),false,"status polls never send Operation");
+  assert.equal(el.urls.filter(url => url === path).length,aspReadsBeforePoll,"working status poll reuses the recent ASP check");
+});
+
+
+test("pending router preview stays on overview and can be opened without losing its decisions", async () => {
+  const confirm = "b".repeat(32);
+  const pending = routerState({
+    Code:"preview",
+    Preview:{Confirm:confirm,Expires:Date.now()+120000,Checked:true},
+    Router:{Confirm:confirm,Expires:Date.now()+120000,Checked:true}
+  });
+  const {el} = await session([routerState(), pending]);
+  await el("read").onclick();
+  assert.equal(el("overview").hidden,false);
+  assert.equal(el.nav.hidden,false);
+  assert.match(el("note").textContent,/路由预览待处理/);
+  assert.equal(el("routeReview").hidden,true);
+  assert.equal(el("route").textContent,"路由预览");
+  await el("route").onclick();
+  assert.equal(el("routeReview").hidden,false);
+  assert.equal(el("routeApply").hidden,false);
+  assert.equal(el("routeApply").textContent,"确认切换");
+  assert.equal(el("routeApply").disabled,false);
+  assert.equal(el("routeCancel").hidden,false);
+  assert.equal(typeof el("routeApply").onclick,"function");
+  assert.equal(typeof el("routeCancel").onclick,"function");
+});
+
+test("pending router preview status stays on subscriptions", async () => {
+  const pending = routerState({
+    Code:"preview",
+    Preview:{Confirm:"a".repeat(32),Expires:Date.now()+120000,Checked:true},
+    Router:{Confirm:"a".repeat(32),Expires:Date.now()+120000,Checked:true}
+  });
+  const {el} = await session([routerState(), pending]);
+  await el("subs").onclick();
+  await new Promise(resolve => setTimeout(resolve, 2200));
+  assert.equal(el("morePage").hidden,false);
+  assert.equal(el.nav.hidden,false);
+  assert.match(el("heading").textContent,/订阅/);
+  assert.match(el("note").textContent,/路由预览待处理/);
+  assert.equal(el("routeReview").hidden,true);
+});
+
+test("first known status may open a pending router preview", async () => {
+  const pending = routerState({
+    Code:"preview",
+    Preview:{Confirm:"d".repeat(32),Expires:Date.now()+120000,Checked:true},
+    Router:{Confirm:"d".repeat(32),Expires:Date.now()+120000,Checked:true}
+  });
+  const {el} = await session([pending]);
+  assert.equal(el("routeReview").hidden,false);
+  assert.equal(el.nav.hidden,false);
+  assert.equal(el("routeApply").textContent,"确认切换");
+  assert.equal(el("routeCancel").hidden,false);
+});
+
+test("protocol preview after overview opens subscription review without router preview notice", async () => {
+  const protocols = {...paired,Code:"preview",Preview:{Protocols:["vless","trojan"],Index:0,Excluded:0,Expires:Date.now()+120000,Confirm:"f".repeat(32),Checked:true}};
+  const {el} = await session([paired,protocols]);
+  await el("read").onclick();
+  assert.equal(el("review").hidden,false);
+  assert.equal(el("overview").hidden,true);
+  assert.doesNotMatch(el("note").textContent,/路由预览待处理/);
+  assert.equal(el("route").hidden,true,"protocol previews must not depend on the router preview control");
+});
+
+test("recovery and subscription protocol previews keep their required takeovers", async () => {
+  const recovered = routerState({Code:"recovery",Recovery:true});
+  const recovery = await session([recovered]);
+  assert.equal(recovery.el("recovery").hidden,false);
+  assert.equal(recovery.el("routeReview").hidden,true);
+
+  const protocols = {...paired,Code:"preview",Preview:{Protocols:["vless","trojan"],Index:0,Excluded:0,Expires:Date.now()+120000,Confirm:"e".repeat(32),Checked:true}};
+  const review = await session([protocols]);
+  assert.equal(review.el("review").hidden,false);
+  assert.equal(review.el("routeReview").hidden,true);
+});
+
+test("failed working poll restores known sidebar and replaces the processing banner", async () => {
+  const working = {...paired,Running:false,Code:"working"};
+  const {el} = await session([
+    observeState(),
+    request => request.Action==="start" ? working : (() => { throw new Error("status unavailable"); })()
+  ]);
+  await el("toggle").onclick();
+  await new Promise(resolve => setTimeout(resolve, 2200));
+  assert.equal(el.nav.hidden,false);
+  assert.equal(el("read").hidden,false);
+  assert.equal(el("read").textContent,"重新核对状态");
+  assert.match(el("note").textContent,/重新核对状态/);
+  assert.doesNotMatch(el("note").textContent,/正在处理/);
 });
 
 test("failed recheck keeps the current panel visible with a warning", async () => {
   const {el} = await session([observeState(), {Code:"unknown",Known:false,Revision:0}]);
+  el.nav.hidden = true;
   await el("read").onclick();
+  assert.equal(el.nav.hidden,false,"a failed read restores the sidebar from the last known status");
   assert.equal(el("overview").hidden,false,"recheck failure must not blank the page");
   assert.equal(el("heading").textContent,"网络总览");
   assert.equal(el("badge").textContent,"待核对");
@@ -2368,8 +2472,15 @@ test("route preview reports the saved boot/wired state, not the preview document
   assert.equal(el("routerApplied").textContent,"已记录套用");
   assert.equal(el("lan").textContent,"已记录套用");
   await el("read").onclick();
-  assert.match(el("routeDigest").textContent,/开机：重启后恢复/,"预览页应显示已保存的开机恢复状态");
-  assert.match(el("routeDigest").textContent,/网络：已记录套用/,"预览页应显示已保存的接线状态");
+  assert.equal(el("overview").hidden,false,"a status read must stay on the current overview");
+  assert.equal(el("routeReview").hidden,true);
+  assert.equal(el("route").hidden,false);
+  assert.equal(el("route").textContent,"路由预览");
+  assert.match(el("note").textContent,/路由预览待处理/);
+  await el("route").onclick();
+  assert.equal(el("routeReview").hidden,false);
+  assert.match(el("routeDigest").textContent,/开机：重启后恢复/,"preview shows saved boot state");
+  assert.match(el("routeDigest").textContent,/网络：已记录套用/,"preview shows saved wired state");
   assert.equal(el("routeDigest").textContent.includes("停止后不恢复"),false);
   assert.equal(el("routeDigest").textContent.includes("未接管"),false);
 });
