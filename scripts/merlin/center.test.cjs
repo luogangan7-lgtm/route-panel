@@ -2797,3 +2797,153 @@ test("manual status recheck keeps unsaved add and rename drafts", async () => {
   assert.equal(el("subUrl").value, "https://draft.example/sub");
   assert.equal(el("subs-rename-input").value, "改到一半的名称");
 });
+
+function nodeHealthFixture(health, nodes = health.length) {
+  const observed = observeState();
+  observed.Observe.Exit = {State:"observed", Group:"manual", Now:"feed:0", Kind:"node"};
+  observed.Observe.Providers.Items = [
+    {ID:"feed", Vehicle:"http", Status:"ready", Nodes:nodes, Health:health}
+  ];
+  return {...routerState({
+    Router:{
+      Sources:[{ID:"feed", Label:"极速机场", Type:"http", Nodes:nodes}],
+      Pools:[{ID:"manual", Type:"select", Sources:["feed"]}],
+      Fallback:"manual"
+    }
+  }), Observe:observed.Observe};
+}
+
+function nodePageRows(el) {
+  const rows = [];
+  const walk = node => {
+    const cls = node.getAttribute && node.getAttribute("class") || "";
+    if (cls.split(/\s+/).includes("row") && /延迟/.test(node.textContent)) rows.push(node.textContent);
+    for (const child of node.children || []) walk(child);
+  };
+  walk(el("moreBody"));
+  return rows;
+}
+
+test("RP-USE-C: node page shows sanitized health labels and protocols", async () => {
+  const health = [
+    {ID:"feed:0", Label:"东京 01", Protocol:"trojan", DelayMS:38, CheckedMS:1},
+    {ID:"feed:1", Label:"洛杉矶 02", Protocol:"vless", DelayMS:140, CheckedMS:1},
+    {ID:"feed:2", Label:"", Protocol:"hy2", DelayMS:0, CheckedMS:1}
+  ];
+  const {el} = await session([nodeHealthFixture(health)]);
+  await el("pool").onclick();
+  const rows = nodePageRows(el);
+  assert.equal(rows.length, 3);
+  assert.match(rows[0], /^东京 01/);
+  assert.match(rows[0], /trojan/i);
+  assert.match(rows[0], /38 ms/);
+  assert.equal(/^节点 01/.test(rows[0]), false);
+  assert.match(rows[1], /^洛杉矶 02/);
+  assert.match(rows[1], /vless/i);
+  assert.match(rows[1], /140 ms/);
+  assert.match(rows[2], /^节点 03/);
+  assert.match(rows[2], /hy2/i);
+  assert.match(rows[2], /未测/);
+  assert.doesNotMatch(rows[2], /0 ms/);
+});
+
+test("RP-USE-C: rejected health labels fall back to 节点 NN", async () => {
+  const rejected = ["rejected://value", "user@host", "my-token-word", "www.example.org", "长".repeat(49)];
+  const health = [
+    {ID:"feed:0", Label:"", Protocol:"trojan", DelayMS:20, CheckedMS:1},
+    ...rejected.map((label, i) => ({ID:"feed:"+(i+1), Label:label, Protocol:"vless", DelayMS:30, CheckedMS:1}))
+  ];
+  const {el} = await session([nodeHealthFixture(health, health.length)]);
+  await el("pool").onclick();
+  const rows = nodePageRows(el);
+  assert.equal(rows.length, health.length);
+  rows.forEach((row, i) => assert.equal(new RegExp("^节点 " + String(i + 1).padStart(2, "0")).test(row), true, "row " + (i + 1) + " should use the fallback label"));
+  const text = flat(el("moreBody"));
+  for (const label of rejected) assert.equal(text.includes(label), false);
+});
+
+test("RP-USE-C: overview current exit uses the sanitized health label", async () => {
+  const observed = observeState();
+  observed.Observe.Exit = {State:"observed", Group:"ENTRY", Now:"feed:0", Kind:"node"};
+  observed.Observe.Providers.Items = [
+    {ID:"feed", Vehicle:"http", Status:"ready", Nodes:1, Health:[
+      {ID:"feed:0", Label:"东京 01", Protocol:"trojan", DelayMS:35, CheckedMS:1}
+    ]}
+  ];
+  const state = {...routerState({
+    Router:{
+      Sources:[{ID:"feed", Label:"极速机场", Type:"http", Nodes:1}],
+      Pools:[{ID:"manual", Type:"select", Sources:["feed"]}],
+      Fallback:"manual"
+    }
+  }), Observe:observed.Observe};
+  const {el} = await session([state]);
+  assert.equal(el("live").textContent, "东京 01");
+  assert.equal(el("active").textContent, "东京 01");
+  assert.match(el("exitName").textContent, /极速机场/);
+  assert.match(el("exitName").textContent, /东京 01/);
+  assert.match(flat(el("flowStrip")), /东京 01/);
+  assert.match(flat(el("flowStrip")), /极速机场/);
+});
+
+test("RP-USE-C: node search matches the sanitized label, protocol and fallback label", async () => {
+  const health = [
+    {ID:"feed:0", Label:"东京 01", Protocol:"trojan", DelayMS:38, CheckedMS:1},
+    {ID:"feed:1", Label:"洛杉矶 02", Protocol:"vless", DelayMS:140, CheckedMS:1},
+    {ID:"feed:2", Label:"", Protocol:"hy2", DelayMS:0, CheckedMS:1}
+  ];
+  const {el} = await session([nodeHealthFixture(health)]);
+  await el("pool").onclick();
+  const search = (value) => {
+    const input = el("nodeSearch");
+    input.value = value;
+    input.oninput();
+  };
+  search("洛杉矶");
+  let rows = nodePageRows(el);
+  assert.equal(rows.length, 1);
+  assert.match(rows[0], /^洛杉矶 02/);
+  search("vless");
+  rows = nodePageRows(el);
+  assert.equal(rows.length, 1);
+  assert.match(rows[0], /^洛杉矶 02/);
+  search("节点 03");
+  rows = nodePageRows(el);
+  assert.equal(rows.length, 1);
+  assert.match(rows[0], /^节点 03/);
+});
+
+test("RP-USE-C: node-group card drops the raw-name disclaimer and keeps every group", async () => {
+  const health = [
+    {ID:"feed:0", Label:"东京 01", Protocol:"trojan", DelayMS:38, CheckedMS:1},
+    {ID:"feed:1", Label:"洛杉矶 02", Protocol:"vless", DelayMS:140, CheckedMS:1}
+  ];
+  const state = nodeHealthFixture(health);
+  state.Router.NodeGroups = [
+    {Index:0, Label:"日本竞速", Kind:"url-test", Source:"feed", Members:[0,1]},
+    {Index:1, Label:"港区 节点", Kind:"select", Source:"feed", Members:[0]}
+  ];
+  const {el} = await session([state]);
+  await el("pool").onclick();
+  const text = flat(el("moreBody"));
+  assert.equal(text.includes("节点原名不会显示"), false);
+  assert.match(text, /选一个节点组后，只在这一组里自动选择速度最快的节点。/);
+  assert.match(text, /日本竞速/);
+  assert.match(text, /港区 节点/);
+});
+
+test("RP-USE-C: privacy assertions keep subscription URLs, tokens and rejected labels out of visible text", async () => {
+  const health = [
+    {ID:"feed:0", Label:"东京 01", Protocol:"trojan", DelayMS:38, CheckedMS:1},
+    {ID:"feed:1", Label:"rejected://value", Protocol:"vless", DelayMS:140, CheckedMS:1}
+  ];
+  const {el} = await session([nodeHealthFixture(health)]);
+  const leaked = () => [visible(el), flat(el("moreBody"))].join("\n");
+  assert.equal(leaked().includes("token-value"), false);
+  assert.equal(leaked().includes("secret.example"), false);
+  assert.equal(leaked().includes("rejected://value"), false);
+  await el("pool").onclick();
+  assert.equal(leaked().includes("token-value"), false);
+  assert.equal(leaked().includes("secret.example"), false);
+  assert.equal(leaked().includes("rejected://value"), false);
+});
