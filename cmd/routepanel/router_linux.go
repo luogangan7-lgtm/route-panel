@@ -747,7 +747,7 @@ func (p *panel) routerSourceAdd(c panelCommand, prev standalone.Reply) string {
 		prof.Pools = pools
 	}
 	if len(c.SourcePools) == 0 {
-		if next, enabled := routerDefaultAuto(prof, c.SourceID); enabled {
+		if next, enabled := p.routerDefaultAutoCached(prof, c.SourceID, prev.Revision, prev.PID); enabled {
 			prof = next
 		}
 	}
@@ -1105,6 +1105,56 @@ func routerDefaultAuto(prof routerProfile, source string) (routerProfile, bool) 
 	return next, true
 }
 
+func (p *panel) routerDefaultAutoCached(prof routerProfile, source string, rev uint64, pid int) (routerProfile, bool) {
+	feed, ok := p.readProviderCache(source, rev, pid)
+	return routerDefaultAutoWithFeed(prof, source, feed, ok)
+}
+
+func routerDefaultAutoWithFeed(prof routerProfile, source string, feed cachedFeed, ok bool) (routerProfile, bool) {
+	next, enabled := routerDefaultAuto(prof, source)
+	if !enabled {
+		if !routerHasSourceURLTest(prof, source) {
+			return prof, false
+		}
+		next, enabled = prof, true
+	}
+	if !ok {
+		return next, true
+	}
+	idx, count := -1, 0
+	for i, group := range feed.groups {
+		if group.kind == "url-test" {
+			idx, count = i, count+1
+		}
+	}
+	if count != 1 {
+		return next, true
+	}
+	filter, ok := feed.filterFor(idx)
+	if !ok {
+		return next, true
+	}
+	filtered, code := setAutoFilter(next, source, filter)
+	if code != "" {
+		return next, true
+	}
+	return filtered, true
+}
+
+func routerHasSourceURLTest(prof routerProfile, source string) bool {
+	var pools []map[string]any
+	if json.Unmarshal(prof.Pools, &pools) != nil {
+		return false
+	}
+	for _, pool := range pools {
+		sources, _ := pool["sources"].([]any)
+		if pool["type"] == "url-test" && len(sources) == 1 && sources[0] == source {
+			return true
+		}
+	}
+	return false
+}
+
 func routerEnsureAuto(prof routerProfile, source string) (routerProfile, string) {
 	var pools []map[string]any
 	if json.Unmarshal(prof.Pools, &pools) != nil || len(pools) == 0 {
@@ -1201,7 +1251,7 @@ func (p *panel) routerUseSource(c panelCommand, prev standalone.Reply) string {
 		return "router_pool"
 	}
 	prof.Pools = raw
-	if next, enabled := routerDefaultAuto(prof, c.SourceID); enabled {
+	if next, enabled := p.routerDefaultAutoCached(prof, c.SourceID, prev.Revision, prev.PID); enabled {
 		prof = next
 	}
 	return p.routerSourcePreview(prof, boot, false, prev)

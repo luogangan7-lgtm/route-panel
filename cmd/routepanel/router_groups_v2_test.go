@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
 
-func TestParseCachedFeedProjectsSafeGroupKinds(t *testing.T) {
+func TestRouterParseCachedFeedProjectsSafeGroupKinds(t *testing.T) {
 	raw := []byte(`
 proxies:
   - {name: Node-A, type: ss, server: 192.0.2.1, port: 1, password: secret}
@@ -21,6 +23,8 @@ proxy-groups:
   - {name: Balanced, type: load-balance, proxies: [Node-A, Node-B]}
   - {name: Unknown, type: relay, proxies: [Node-A, Node-B]}
   - {name: All, type: select, proxies: [Node-A, Node-B, Node-C]}
+  - {name: FullBalance, type: load-balance, proxies: [Node-A, Node-B, Node-C]}
+  - {name: FullTest, type: url-test, proxies: [Node-A, Node-B, Node-C]}
   - {name: https://evil.example/\"\u0007, type: select, proxies: [Node-A]}
 rules: [{rule: DOMAIN, value: secret.example}]
 dns: {nameserver: [192.0.2.53]}
@@ -32,12 +36,12 @@ external-controller: 192.0.2.99:9090
 		t.Fatal("parseCachedFeed rejected safe YAML")
 	}
 	groups := feed.publicGroups("sub")
-	if len(groups) != 6 {
-		t.Fatalf("groups = %+v, want six safe projected groups", groups)
+	if len(groups) != 9 {
+		t.Fatalf("groups = %+v, want nine safe projected groups", groups)
 	}
-	want := map[string]string{"Fast": "url-test", "Backup": "fallback", "Manual": "select", "Balanced": "load-balance", "Unknown": "select"}
+	want := map[string]string{"Fast": "url-test", "Backup": "fallback", "Manual": "select", "Balanced": "load-balance", "Unknown": "select", "All": "select", "FullBalance": "load-balance", "FullTest": "url-test"}
 	for _, group := range groups {
-		if group.Label == "分组 7" {
+		if group.Label == "分组 9" {
 			if group.Kind != "select" {
 				t.Fatalf("sanitized group kind = %q, want select", group.Kind)
 			}
@@ -56,7 +60,76 @@ external-controller: 192.0.2.99:9090
 	}
 }
 
-func TestNodeOnlyFeedHasNoGroupsAndDefaultAutoHasNoDirect(t *testing.T) {
+func TestRouterDisplayNodeLabelRejectsUnsafeNames(t *testing.T) {
+	for _, raw := range []string{"scheme://sensitive", "bad\x07name"} {
+		feed, ok := parseCachedFeed([]byte("proxies:\n  - {name: '" + strings.ReplaceAll(raw, "'", "''") + "', type: ss}\n"))
+		label := displayNodeLabel(raw)
+		if label != "" {
+			t.Fatal("unsafe display label was not rejected")
+		}
+		if ok && len(feed.labels) > 0 && feed.labels[0] != "" {
+			t.Fatal("unsafe cached label was not empty")
+		}
+		if !ok {
+			feed = cachedFeed{labels: []string{label}}
+		}
+		encoded, _ := json.Marshal(domain.CenterHealth{ID: "sub:0", Label: feed.labels[0]})
+		if strings.Contains(string(encoded), raw) {
+			t.Fatal("unsafe health label leaked")
+		}
+	}
+}
+
+func TestRouterCachedHealthProjectsLabelsAndProtocols(t *testing.T) {
+	feed, ok := parseCachedFeed([]byte("proxies:\n  - {name: 'Tokyo 01', type: SS}\n  - {name: '서울-02', type: VLESS}\n"))
+	if !ok {
+		t.Fatal("cache parse failed")
+	}
+	item := domain.CenterProvider{ID: "sub", Health: []domain.CenterHealth{{ID: "sub:0"}, {ID: "sub:1"}}}
+	projectHealth(&item, "sub", feed)
+	if item.Health[0].Label != "Tokyo 01" || item.Health[0].Protocol != "ss" || item.Health[1].Label != "서울-02" || item.Health[1].Protocol != "vless" {
+		t.Fatal("health projection mismatch")
+	}
+	unsafe, ok := parseCachedFeed([]byte("proxies:\n  - {name: 'credential://hidden', type: ss}\n"))
+	if !ok {
+		t.Fatal("cache parse failed")
+	}
+	item = domain.CenterProvider{ID: "sub", Health: []domain.CenterHealth{{ID: "sub:0"}}}
+	projectHealth(&item, "sub", unsafe)
+	encoded, _ := json.Marshal(item)
+	if item.Health[0].Label != "" || strings.Contains(string(encoded), "credential://hidden") {
+		t.Fatal("unsafe health label leaked")
+	}
+}
+
+func TestRouterDefaultAutoUsesSoleCachedURLTest(t *testing.T) {
+	prof := routerProfile{Pools: json.RawMessage(`[{"id":"manual","type":"select","sources":["sub"]}]`), Groups: json.RawMessage(`[{"id":"entry","type":"select","proxies":["manual"]}]`), Fallback: "entry"}
+	feed, ok := parseCachedFeed([]byte("proxies:\n  - {name: Alpha, type: ss}\n  - {name: Beta, type: vmess}\nproxy-groups:\n  - {name: Safe, type: url-test, proxies: [Alpha]}\n"))
+	if !ok {
+		t.Fatal("cache parse failed")
+	}
+	next, enabled := routerDefaultAutoWithFeed(prof, "sub", feed, true)
+	if !enabled || len(feed.publicGroups("sub")) != 1 {
+		t.Fatal("single group missing")
+	}
+	if !strings.Contains(string(next.Pools), "Alpha") || strings.Contains(string(next.Pools), "Beta") || strings.Contains(string(next.Pools), "DIRECT") {
+		t.Fatal("cached auto filter not applied")
+	}
+	for _, groups := range []string{"", "proxy-groups:\n  - {name: One, type: url-test, proxies: [Alpha]}\n  - {name: Two, type: url-test, proxies: [Beta]}\n"} {
+		cache := []byte("proxies:\n  - {name: Alpha, type: ss}\n  - {name: Beta, type: vmess}\n" + groups)
+		other, good := parseCachedFeed(cache)
+		if !good {
+			t.Fatal("cache parse failed")
+		}
+		switched := routerProfile{Pools: json.RawMessage(`[{"id":"auto","type":"url-test","sources":["sub"]}]`), Groups: json.RawMessage(`[{"id":"entry","type":"select","proxies":["auto"]}]`), Fallback: "entry"}
+		unchanged, enabled := routerDefaultAutoWithFeed(switched, "sub", other, true)
+		if !enabled || strings.Contains(string(unchanged.Pools), "Alpha") || strings.Contains(string(unchanged.Pools), "DIRECT") {
+			t.Fatal("non-unique url-test changed default")
+		}
+	}
+}
+
+func TestRouterNodeOnlyFeedHasNoGroupsAndDefaultAutoHasNoDirect(t *testing.T) {
 	feed, ok := parseCachedFeed([]byte(`proxies:
   - {name: Node-A, type: ss, server: 192.0.2.1}
   - {name: Node-B, type: ss, server: 192.0.2.2}

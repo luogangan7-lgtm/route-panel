@@ -15,6 +15,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/standalone"
+	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
 
 const providerCacheLimit = 256 << 10
@@ -32,8 +33,10 @@ type routerRuleView struct {
 }
 
 type cachedFeed struct {
-	names  []string
-	groups []cachedGroup
+	names     []string
+	labels    []string
+	protocols []string
+	groups    []cachedGroup
 }
 
 type cachedGroup struct {
@@ -55,6 +58,9 @@ var routeKitChain = []struct {
 	{"rk-cn-ip", "mihomo-cn-ip.mrs", "ipcidr", "mrs", "DIRECT"},
 }
 
+var displayURLName = regexp.MustCompile(`(?i)^(?:[a-z0-9-]+\.)+[a-z]{2,}(?::[0-9]+)?(?:/.*)?$`)
+var displayUUIDName = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
 func (p *panel) attachNodeGroups(v *panelView, r standalone.Reply) {
 	if v.Router == nil {
 		return
@@ -68,9 +74,33 @@ func (p *panel) attachNodeGroups(v *panelView, r standalone.Reply) {
 			continue
 		}
 		v.Router.NodeGroups = append(v.Router.NodeGroups, feed.publicGroups(src.ID)...)
+		if v.Observe != nil && v.Observe.Providers != nil {
+			for pi := range v.Observe.Providers.Items {
+				item := &v.Observe.Providers.Items[pi]
+				if item.ID != src.ID {
+					continue
+				}
+				projectHealth(item, src.ID, feed)
+			}
+		}
 		if active, ok := p.activeNodeGroup(src.ID, feed, r.LastChange); ok {
 			v.Router.ActiveNodeGroup = &active
 		}
+	}
+}
+
+func projectHealth(item *domain.CenterProvider, source string, feed cachedFeed) {
+	for hi := range item.Health {
+		h := &item.Health[hi]
+		prefix := source + ":"
+		if !strings.HasPrefix(h.ID, prefix) {
+			continue
+		}
+		i, err := strconv.Atoi(strings.TrimPrefix(h.ID, prefix))
+		if err != nil || i < 0 || i >= len(feed.labels) {
+			continue
+		}
+		h.Label, h.Protocol = feed.labels[i], feed.protocols[i]
 	}
 }
 
@@ -128,6 +158,7 @@ func parseCachedFeed(raw []byte) (cachedFeed, bool) {
 	var doc struct {
 		Proxies []struct {
 			Name string `yaml:"name"`
+			Type string `yaml:"type"`
 		} `yaml:"proxies"`
 		Groups []struct {
 			Name    string   `yaml:"name"`
@@ -146,6 +177,8 @@ func parseCachedFeed(raw []byte) (cachedFeed, bool) {
 		}
 		seen[proxy.Name] = true
 		feed.names = append(feed.names, proxy.Name)
+		feed.labels = append(feed.labels, displayNodeLabel(proxy.Name))
+		feed.protocols = append(feed.protocols, displayNodeProtocol(proxy.Type))
 	}
 	if len(doc.Groups) > 64 {
 		return cachedFeed{}, false
@@ -166,12 +199,43 @@ func (f cachedFeed) publicGroups(source string) []routerNodeGroup {
 	var out []routerNodeGroup
 	for i := range f.groups {
 		members := f.memberIndexes(i)
-		if len(members) == 0 || (len(members) == len(f.names) && f.groups[i].kind != "url-test" && f.groups[i].kind != "fallback") {
+		if len(members) == 0 {
 			continue
 		}
 		out = append(out, routerNodeGroup{Source: source, Index: i, Label: groupLabel(f.groups[i].label, i), Kind: f.groups[i].kind, Members: members})
 	}
 	return out
+}
+
+func displayNodeLabel(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" || utf8.RuneCountInString(name) > 48 || strings.Contains(name, "://") || strings.ContainsFunc(name, unicode.IsControl) || strings.ContainsAny(name, "@") || displayURLName.MatchString(name) || displayUUIDName.MatchString(name) {
+		return ""
+	}
+	lower := strings.ToLower(name)
+	if strings.Contains(lower, "token") || strings.Contains(lower, "password") || strings.Contains(lower, "passwd") || strings.Contains(lower, "secret") || strings.Contains(lower, "uuid") {
+		return ""
+	}
+	for _, r := range name {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsSpace(r) || strings.ContainsRune("-_ .()[]·", r) {
+			continue
+		}
+		return ""
+	}
+	return name
+}
+
+func displayNodeProtocol(protocol string) string {
+	protocol = strings.ToLower(strings.TrimSpace(protocol))
+	if protocol == "" || len(protocol) > 32 {
+		return ""
+	}
+	for _, r := range protocol {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+			return ""
+		}
+	}
+	return protocol
 }
 
 func (f cachedFeed) memberIndexes(index int) []int {
@@ -220,7 +284,7 @@ func (f cachedFeed) memberIndexes(index int) []int {
 
 func (f cachedFeed) filterFor(index int) (string, bool) {
 	members := f.memberIndexes(index)
-	if len(members) == 0 || len(members) == len(f.names) {
+	if len(members) == 0 {
 		return "", false
 	}
 	parts := make([]string, 0, len(members))

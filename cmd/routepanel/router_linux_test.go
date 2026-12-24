@@ -1017,8 +1017,8 @@ func TestPanelRotatingARecord(t *testing.T) {
 	}
 	saved := append([]byte(nil), eng.current...)
 	view, _ := json.Marshal(p.view("applied"))
-	if bytes.Contains(view, []byte("SENTINEL")) || bytes.Contains(view, []byte("RotateSecretName")) || bytes.Contains(view, []byte("rotate.example.org")) {
-		t.Fatal("view leaked subscription or node details")
+	if bytes.Contains(view, []byte("SENTINEL")) || bytes.Contains(view, []byte("https://")) {
+		t.Fatal("view leaked a URL or token")
 	}
 	// A failed old confirmation leaves the current version and connection intact.
 	d2, err := p.load(panelCommand{Action: "import", Data: doc, Revision: 2})
@@ -1215,6 +1215,13 @@ func TestRouterAutoEnableAndUseSource(t *testing.T) {
 	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 1}); code != "applied" {
 		t.Fatal(code)
 	}
+	cache := []byte("proxies:\n  - {name: Alpha, type: ss}\n  - {name: Beta, type: vmess}\n  - {name: Gamma, type: trojan}\nproxy-groups:\n  - {name: Picked, type: url-test, proxies: [Beta, Gamma]}\n")
+	for _, stage := range []string{"even", "odd"} {
+		dir := filepath.Join(p.files.Run, "engine", stage)
+		if os.MkdirAll(filepath.Join(dir, "providers"), 0700) != nil || os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("secret: test\n"), 0600) != nil || os.WriteFile(filepath.Join(dir, "providers", "feed.yaml"), cache, 0600) != nil {
+			t.Fatal("cache")
+		}
+	}
 	if code := p.execute(panelCommand{Action: "router_use_source", SourceID: "feed", SourcePools: []string{"home"}, Revision: 2}); code != "preview" || p.router == nil {
 		t.Fatalf("use source: %s", code)
 	}
@@ -1226,6 +1233,24 @@ func TestRouterAutoEnableAndUseSource(t *testing.T) {
 	}
 	if got := p.router.summary.Pools[1].Sources; len(got) != 1 || got[0] != "feed" {
 		t.Fatalf("side pool: %v", got)
+	}
+	var switched struct {
+		Pools []struct {
+			Type, Filter string
+			Sources      []string
+		} `json:"pools"`
+	}
+	if json.Unmarshal(p.router.profile, &switched) != nil {
+		t.Fatal("switched profile unreadable")
+	}
+	filtered := false
+	for _, pool := range switched.Pools {
+		if pool.Type == "url-test" && len(pool.Sources) == 1 && pool.Sources[0] == "feed" {
+			filtered = strings.Contains(pool.Filter, "Beta") && strings.Contains(pool.Filter, "Gamma") && !strings.Contains(pool.Filter, "Alpha")
+		}
+	}
+	if !filtered || strings.Contains(string(p.router.profile), "DIRECT") {
+		t.Fatal("source switch did not apply the sole cached group filter safely")
 	}
 	raw, _ := json.Marshal(p.view("preview"))
 	if bytes.Contains(raw, []byte("SENTINEL")) || bytes.Contains(raw, []byte("https://")) {
@@ -1250,10 +1275,10 @@ func TestRouterUseGroupFiltersOneSubscription(t *testing.T) {
 	}
 	view := p.view("idle")
 	raw, _ := json.Marshal(view)
-	if bytes.Contains(raw, []byte("Node-A")) || bytes.Contains(raw, []byte("Node-C")) || bytes.Contains(raw, []byte("SENTINEL")) {
-		t.Fatal("group view echoed a node name or URL")
+	if bytes.Contains(raw, []byte("SENTINEL")) || bytes.Contains(raw, []byte("https://")) {
+		t.Fatal("group view leaked a URL or token")
 	}
-	if view.Router == nil || len(view.Router.NodeGroups) != 1 || view.Router.NodeGroups[0].Label != "Coast" || view.Router.NodeGroups[0].Index != 1 || len(view.Router.NodeGroups[0].Members) != 2 || view.Router.NodeGroups[0].Members[0] != 0 || view.Router.NodeGroups[0].Members[1] != 2 {
+	if view.Router == nil || len(view.Router.NodeGroups) != 2 || view.Router.NodeGroups[0].Label != "All" || view.Router.NodeGroups[0].Index != 0 || len(view.Router.NodeGroups[0].Members) != 3 || view.Router.NodeGroups[1].Label != "Coast" || view.Router.NodeGroups[1].Index != 1 || len(view.Router.NodeGroups[1].Members) != 2 || view.Router.NodeGroups[1].Members[0] != 0 || view.Router.NodeGroups[1].Members[1] != 2 {
 		t.Fatalf("groups: %+v", view.Router)
 	}
 	if code := p.execute(panelCommand{Action: "router_use_group", SourceID: "home", SourcePools: []string{"1"}, Revision: 1}); code != "preview" || p.router == nil {
@@ -1282,8 +1307,8 @@ func TestRouterUseGroupFiltersOneSubscription(t *testing.T) {
 		t.Fatalf("filter %+v", auto)
 	}
 	shown, _ := json.Marshal(p.view("preview"))
-	if bytes.Contains(shown, []byte("Node-A")) || bytes.Contains(shown, []byte("https://")) {
-		t.Fatal("preview echoed a node name or URL")
+	if bytes.Contains(shown, []byte("https://")) || bytes.Contains(shown, []byte("SENTINEL")) {
+		t.Fatal("preview leaked a URL or token")
 	}
 }
 
