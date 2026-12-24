@@ -107,12 +107,38 @@ func (p *panel) state() string { return filepath.Join(p.files.Home, "state") }
 func (p *panel) work() string  { return filepath.Join(p.files.Run, "engine") }
 
 func (p *panel) manager(r standalone.Request) (standalone.Reply, error) {
-	if p.engine != nil {
-		return p.engine(r)
+	budget := 90 * time.Second
+	if r.Action == "status" {
+		budget = panelRequestBudget
 	}
-	ctx, cancel := context.WithTimeout(p.ctx, 90*time.Second)
+	if p.engine != nil {
+		return p.engineWithin(r, budget)
+	}
+	ctx, cancel := context.WithTimeout(p.ctx, budget)
 	defer cancel()
 	return standalone.Call(ctx, p.state(), r, "", io.Discard)
+}
+
+func (p *panel) engineWithin(r standalone.Request, budget time.Duration) (standalone.Reply, error) {
+	type outcome struct {
+		reply standalone.Reply
+		err   error
+	}
+	ch := make(chan outcome, 1)
+	go func() {
+		reply, err := p.engine(r)
+		ch <- outcome{reply, err}
+	}()
+	timer := time.NewTimer(budget)
+	defer timer.Stop()
+	select {
+	case got := <-ch:
+		return got.reply, got.err
+	case <-timer.C:
+		return standalone.Reply{}, errors.New("not ready")
+	case <-p.ctx.Done():
+		return standalone.Reply{}, p.ctx.Err()
+	}
 }
 
 func (p *panel) inspect() (standalone.Reply, error) {
