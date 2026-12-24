@@ -4,7 +4,9 @@
 package center
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -68,12 +70,31 @@ func read(path string, limit int64, lifetime time.Duration) ([]byte, error) {
 	return data, nil
 }
 
+// readOnlyStatus identifies a pure status poll. Those polls never mutate a
+// draft or start a job, so they can share the run-directory lock with each
+// other instead of fighting over the exclusive lock used by real actions.
+func readOnlyStatus(raw []byte) bool {
+	var cmd struct {
+		Action   string `json:"Action"`
+		Revision int    `json:"Revision"`
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	return d.Decode(&cmd) == nil && d.Decode(new(any)) == io.EOF && cmd.Action == "status" && cmd.Revision >= 0
+}
+
 // Direct dispatches one plaintext command already authenticated by the router
-// admin session. It keeps the request-size bound, private-directory check and
-// exclusive run-directory lock, and returns a base64url answer for the fixed
-// software-center method result format.
+// admin session. It keeps the request-size bound and private-directory check,
+// uses an exclusive run-directory lock for actions and a shared lock for pure
+// status polls, and returns a base64url answer for the fixed software-center
+// method result format. An exclusive action still rejects concurrent polls
+// immediately instead of blocking them behind a 35s dispatch.
 func (f Files) Direct(verb, packet string, execute func([]byte) []byte) (string, error) {
 	if verb != "direct" || !private(f.Home) || !private(f.Run) || len(packet) > 16384 || strings.ContainsAny(packet, "\r\n") {
+		return "", denied
+	}
+	raw, err := codec.DecodeString(packet)
+	if err != nil || len(raw) == 0 {
 		return "", denied
 	}
 	lock, err := os.Open(f.Run)
@@ -81,11 +102,11 @@ func (f Files) Direct(verb, packet string, execute func([]byte) []byte) (string,
 		return "", denied
 	}
 	defer lock.Close()
-	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		return "", denied
+	op := syscall.LOCK_EX
+	if readOnlyStatus(raw) {
+		op = syscall.LOCK_SH
 	}
-	raw, err := codec.DecodeString(packet)
-	if err != nil || len(raw) == 0 {
+	if syscall.Flock(int(lock.Fd()), op|syscall.LOCK_NB) != nil {
 		return "", denied
 	}
 	return codec.EncodeToString(execute(raw)), nil

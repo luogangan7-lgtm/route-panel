@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -89,6 +90,44 @@ func TestDirectRejectsBadVerbInputAndDirectories(t *testing.T) {
 	if _, err := bad.Direct("direct", directPacket(`{}`), execute); err == nil || calls != 0 {
 		t.Fatal("accepted a missing run directory")
 	}
+}
+
+func TestDirectStatusSharesTheRunLockAndWritesStayExclusive(t *testing.T) {
+	f := isolated(t)
+	if f.Prepare() != nil {
+		t.Fatal("prepare")
+	}
+	hold := func(op int) func() {
+		lock, err := os.Open(f.Run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if syscall.Flock(int(lock.Fd()), op|syscall.LOCK_NB) != nil {
+			t.Fatal("hold")
+		}
+		return func() {
+			_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+			_ = lock.Close()
+		}
+	}
+	execute := func(b []byte) []byte { return []byte("ok") }
+	status := directPacket(`{"Action":"status","Revision":3}`)
+	write := directPacket(`{"Action":"observe_refresh","ObserveProvider":"home"}`)
+
+	release := hold(syscall.LOCK_SH)
+	if _, err := f.Direct("direct", status, execute); err != nil {
+		t.Fatal("read-only status should share the run lock", err)
+	}
+	if _, err := f.Direct("direct", write, execute); err == nil {
+		t.Fatal("write ran under a shared reader")
+	}
+	release()
+
+	release = hold(syscall.LOCK_EX)
+	if _, err := f.Direct("direct", status, execute); err == nil {
+		t.Fatal("status ran under an exclusive writer")
+	}
+	release()
 }
 
 func TestClearTemporaryRemovesLegacyChallengeOnly(t *testing.T) {

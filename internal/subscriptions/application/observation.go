@@ -21,6 +21,7 @@ type SourceReading struct {
 	ContentSHA256                       [32]byte
 	ObservedUnixMilli, ExpiresUnixMilli int64
 	Provider, Local                     SubscriptionUsage
+	SuggestedName                       string
 }
 
 // UnexpiredAt requires a reported expiry. It does not grant pool membership.

@@ -574,3 +574,20 @@ cn.workbuddy.rp-diag-min : ProgramArguments=[/usr/bin/true], RunAtLoad=true
 - **六页导航与点击不跳**：网络总览/使用节点/订阅管理/分流规则/带宽实测/隐私检查全部可达，滚动位置 `scrollY=400` 下预览页点击保持 400，无自动回顶。
 
 **仍未闭环**：RP-P0-01 家庭 br0 真实终端 DNS/WebRTC 防泄漏与出口国家复测（`WAITING_APPROVAL`）；RP-P2-02 DoH/DoT/DoQ/WebRTC、IPv6、高峰 CPU/RSS/JFFS 与主动带宽测速需真机一手回执；`/jffs` 当前剩余 6744 KB，下次大版本升级前需重复上述可逆腾挪（或从 `/tmp/routepanel-engine-hold` 恢复内核缓存）。
+
+## 28 · 对标 ProjectClash/Clash-Client 的稳定性修复与订阅/代理产品化（本地 gate 闭环，真机部署待授权）
+
+**唯一权威与差距核对**：用户原话列出 1/2/3/4/5/7 六项问题（无第 6 项），附两张 ProjectClash 代理页截图。对标一手源 `https://github.com/ProjectClash/Clash-Client` commit `58383bddf4ee3ff72976a70274bb4f575afe2423`（2026-12-18 23:47 UTC，内核 pin mihomo 1.19.35）：`SubscriptionManager.swift:152-154` + `PanelName.swift:12-40` 解析 `Content-Disposition` `filename*`/`filename` 作为建议名，`ProfileLabelPolicy.adoptPanelName`（`ProfileCenterDomain.swift:137-146`）仅用户未命名时采纳；`ConfigurationCreation.swift:56-61` 默认 `AUTO={type:url-test,include-all:true,generate_204,interval:300}` + `PROXY(select,[AUTO,DIRECT])`；`ClashProxiesToolbar.swift:554`「全部测速」，`ClashClientUI/Features/*` + `Navigation/ClashRegularClientShell` + `Design/*` 分层。本项目基线 HEAD `851d2fe`：后端已有 `url-test` 池、`router_auto_enable`、`observe_auto` 与 `NodeGroups` 投影，但未默认启用、未自动命名、未在代理页呈现；`feed.go:30` 明确不回显不可信标签是安全红线。
+
+**四项矛盾裁决（已落 decision 记忆）**：① 自动命名 vs 不回显凭据红线 → 内部稳定私有 ID + 严格清洗候选展示名 + 仅预览态即时反馈，不持久化展示名、不回显 URL/节点原名；② 全量 Clash YAML vs coreconfig 白名单 → 只投影，不导入任意 YAML，保持端口 28741/28742、无 `include-all`、无脚本、无 DIRECT 兜底；③ 默认 AUTO vs 无直连兜底 → 仅在尚无 `url-test` 池时新建订阅内 `AUTO`，全组不可用不静默直连；④ UI 重构 vs ASP 65536 B/CSP → 最小骨架 + 外部 parity.js + 设计令牌，不新增内联脚本体积。
+
+**落地改动（红测先红后绿）**：
+- P0-1：`center.js` `k()` 识别 `Main_Login.asp` 登录跳转、`x()` 识别 `-403`，报「会话过期」并引导重新登录，保留最后视图；显式 `rp2.locked` 报 `busy` 而非「结果未确认」。前端 3 例红测转绿。
+- P0-2：`internal/control/adapters/center/access.go` 的 `Direct` 按命令分类锁，纯 `status` 用 `LOCK_SH|LOCK_NB`、写动作 `LOCK_EX|LOCK_NB`；`TestDirectStatusSharesTheRunLockAndWritesStayExclusive` 红测转绿。
+- P1：`provider/name.go` 严格清洗（RFC5987 `filename*` 优先、≤48 字、拒绝 URL/token/长 hex/base64/控制字符），`SourceReading.SuggestedName`、`pendingView.SuggestedName` 透传；`routerSourceAdd` 空 ID 时复用已授权 HTTPS 下载读 `Content-Disposition`，生成 `sub-<8hex>` 私有 ID 并在预览态显示 `SuggestedName`；前端 URL 输入实时预填清洗 host、名称可留空。Go 2 组 + Node 2 例红测转绿。
+- P2：`routerDefaultAuto` 为新订阅启用默认 `AUTO`（不覆盖已有 `url-test`）；代理页「全部测速」串行 `observe_delay`、「取消固定（恢复自动最快）」`observe_auto`、分组卡片显示「最快 N ms」。Go 1 例 + Node 1 例红测转绿。
+- P3：侧栏分为「日常使用 / 检查与工具」，`.parityFast` 复用 `@teal@` 令牌；未扩大内联脚本体积。
+
+**门禁证据（E1/E3/E4，绑定本地 HEAD）**：修复本地 `/private/tmp/routepanel-go/go/src` 被清空问题（从 `golang:1.26.11` 恢复 151M 标准库源码）并带 `GOPROXY` 后单命令 `scripts/dev/verify` **EXIT=0**（gofmt / go mod verify / go vet / go test 全量 / ARMv7 打包 / 页面 hash 与 CSP 校验），Node **179/179**，真机包 `af1bfe18a53264af68e69dd2ff05e3b65b88401bd7552fe57aa7c380ab2998a6` / **2715316 B**。
+
+**边界与未闭环（不宣称完成）**：本轮为本地开发与门禁闭环，未做真机安装/E2E/重启演练（生产上线属 L3 红线，挂 `WAITING_APPROVAL`）；`/jffs` 剩余约 9008 KB 低于 13312 KB 安装门禁，升级前须按 §27 可逆腾挪；`window===top` 顶层约束待真机确认；`RP-P0-01` 家庭 br0 隐私复测、`RP-P2-02` 量测与用量/到期真机读数仍开放。

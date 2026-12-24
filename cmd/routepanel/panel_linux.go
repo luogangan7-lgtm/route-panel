@@ -51,6 +51,7 @@ type pendingView struct {
 	Checked, Risk   bool
 	Rollback        bool
 	Local, HTTP     bool
+	SuggestedName   string `json:",omitempty"`
 }
 
 type panelView struct {
@@ -262,6 +263,7 @@ func (p *panel) load(c panelCommand) (*pendingFeed, error) {
 	n := len(receipt.Catalog.Nodes)
 	d := &pendingFeed{feed: feed, source: center.Source{Link: c.Link, Local: c.Action == "import", Count: n}, expiry: receipt.ExpiresUnixMilli}
 	d.preview.Local, d.preview.HTTP = d.source.Local, strings.HasPrefix(c.Link, "http://")
+	d.preview.SuggestedName = receipt.SuggestedName
 	d.preview.Excluded = feed.Excluded()
 	for i := 0; i < n; i++ {
 		d.preview.Protocols = append(d.preview.Protocols, feed.Protocol(i))

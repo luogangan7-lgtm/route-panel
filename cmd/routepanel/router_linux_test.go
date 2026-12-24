@@ -1554,3 +1554,44 @@ func TestRouterPreviewKeepsSavedBootAndApplied(t *testing.T) {
 		t.Fatal("preview document must not claim to be applied")
 	}
 }
+
+func TestAutoSourceNameDerivesStablePrivateID(t *testing.T) {
+	const address = "https://worker.example.org/subscribe/secret?token=SENTINEL-DO-NOT-ECHO"
+	id, label := autoSourceName(`attachment; filename*=UTF-8''%E6%97%A5%E6%9C%AC%E7%AB%9E%E9%80%9F.yaml`, address)
+	if label != "日本竞速" || id == "" {
+		t.Fatalf("auto name: id=%q label=%q", id, label)
+	}
+	if !sourceIDPattern.MatchString(id) {
+		t.Fatal("generated id is not a valid source id", id)
+	}
+	again, same := autoSourceName(`attachment; filename*=UTF-8''%E6%97%A5%E6%9C%AC%E7%AB%9E%E9%80%9F.yaml`, address)
+	if again != id || same != label {
+		t.Fatal("auto name must be stable")
+	}
+	if strings.Contains(id, "worker") || strings.Contains(id, "SENTINEL") || strings.Contains(id, "日本") {
+		t.Fatal("generated id leaked the subscription name or address", id)
+	}
+	fallbackID, fallbackLabel := autoSourceName("attachment", address)
+	if fallbackLabel != "worker.example.org" || fallbackID == id {
+		t.Fatalf("hostname fallback: id=%q label=%q", fallbackID, fallbackLabel)
+	}
+}
+
+func TestRouterDefaultAutoAddsURLTestOnlyWhenMissing(t *testing.T) {
+	doc := []byte(`{"sources":[{"id":"home","type":"http","url":"https://127.0.0.1/sub","interval":3600}],"pools":[{"id":"manual","type":"select","sources":["home"]}],"fallback":"manual"}`)
+	var prof routerProfile
+	if json.Unmarshal(doc, &prof) != nil {
+		t.Fatal("unmarshal")
+	}
+	next, enabled := routerDefaultAuto(prof, "home")
+	if !enabled {
+		t.Fatal("a new subscription should get a default url-test pool")
+	}
+	var pools []map[string]any
+	if json.Unmarshal(next.Pools, &pools) != nil || len(pools) != 2 || pools[1]["type"] != "url-test" {
+		t.Fatalf("default auto pool: %s", next.Pools)
+	}
+	if _, again := routerDefaultAuto(next, "home"); again {
+		t.Fatal("an existing url-test pool must not be replaced")
+	}
+}
