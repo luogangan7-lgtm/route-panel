@@ -533,3 +533,15 @@ cn.workbuddy.rp-diag-min : ProgramArguments=[/usr/bin/true], RunAtLoad=true
 **§2 `L2-2` 的一手修正（穿透到根）**：「本期用量 / 订阅到期」并非全无数据来源。[`reader.go:75,104`](../../internal/subscriptions/adapters/provider/reader.go) 严格解析 `Subscription-Userinfo`（`upload`/`download`/`total`/`expire`）为 [`SourceReading.Provider.UsedBytes/TotalBytes`](../../internal/subscriptions/application/observation.go) 与 `ExpiresUnixMilli`；[`panel_linux.go:258-263`](../../cmd/routepanel/panel_linux.go) 在 `router_source_add` 预览时确实取得 `receipt.ExpiresUnixMilli`，但仅用于 `pendingFeed` 审批超时，未持久化、未进入 [`CenterProvider`](../../internal/telemetry/domain/center.go)。因此页面显示「未采集」是**读模型缺契约**，不是上游完全没有读数；实现需新增跨上下文契约（落盘 + `CenterProvider` 暴露 + parity 渲染 + 红绿测），在契约确定前保持 `未采集`，禁止补造零值或伪造到期时间。
 
 **真机只读直证（E2/E4）**：`ego-browser` `routepanel-p1-boot-1223/p1` 实读 `https://luolimo.gd.ddnsto.com/Module_routepanel.asp`，`title=RoutePanel · 路由器管理`、ASP 54420 B、`RPParity` 六页齐备；设备仍为已装 `faf3ba8`「待核对」、总览「重启后恢复」「已记录套用」，3 条订阅、当前订阅 `sub`、节点 03、延迟 913 ms、下行 4.0 KiB/s、上行 772 B/s、活跃连接 4、本期用量/订阅到期均为 `未采集`、最近同步 17 分钟前。控制面 `DEVICE_PRESENCE verdict=DEVICE_ONLINE`（`relay=lax`、`tsIp=100.111.223.62`）。
+
+## 25 · RP-P2-01 用量/到期契约草案（待批准，本轮未实现）
+
+**矛盾**：§2 `L2-2` 记载 `CenterProvider` 无用量/到期字段、页面为「未采集」；§24 穿透到根后确认上游 `Subscription-Userinfo` 已被严格解析并可取得，但只出现在单次订阅预览的 `receipt` 中，未持久化、未跨上下文传递。二者不矛盾，缺的是**读模型契约**；既不能把「未采集」伪补成 0，也不能把一次性预览读数当作持续有效的额度。
+
+**决策（草案，未落码）**：新增独立脱敏 `QuotaRecord`，按不透明 sourceID 索引，仅存 `UsedBytes`/`TotalBytes`（各自 `Known` 标志）、`ObservedMS`、`ExpiresMS`，不含 URL、节点名或凭据；只在用户确认 `router_source_add` 或显式检查更新且取得成功回执时由可信入口写入。`CenterProvider` 增可空 `Usage`/`Expires` 字段，parity 仅渲染已知值；无记录时保持「未采集」。
+
+**边界契约**：`Files` 私有文件 `0600` + SHA-256 密封，与 `sources`/`router` 同生命周期，删除来源时按变更回收；数值只归属当次读到的来源版本，不跨源相加、不推算本地流量；`ExpiresMS=0` 表示未知，不据此自动拒绝或删除订阅。
+
+**gate（实现时）**：先红测（无记录时不带值且页面仍「未采集」；重复/溢出/未知字段拒绝；跨源不串值）再绿测，权威 `scripts/dev/verify` EXIT=0 + Node 全绿 + Docker Linux Go；真机需新包部署与 E2E，不能外推本地测试。
+
+**局限与当前处置**：Mihomo proxy-provider 自动更新不经本仓 `reader.go`，续订/自动刷新后的额度同步需另定读取路径；本轮不改码以免作废 `cfe9d56d` 这个待复验包，任务卡 `c8f489c9` 已交接并保留契约决策项。
