@@ -552,6 +552,26 @@ func (p *panel) restoreSource(prev standalone.Reply, failed string) bool {
 	return true
 }
 
+const wiredProbeBudget = 2 * time.Second
+
+// probeWired bounds the status-path Wired check. A slow iptables or ip
+// probe must not hold the software-center broker; timeout keeps Wired false.
+func (p *panel) probeWired() bool {
+	if p.network == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(p.ctx, wiredProbeBudget)
+	defer cancel()
+	done := make(chan bool, 1)
+	go func() { done <- p.network.Wired(ctx) }()
+	select {
+	case ok := <-done:
+		return ok
+	case <-ctx.Done():
+		return false
+	}
+}
+
 func (p *panel) decorate(v *panelView, change string) {
 	rec, err := p.files.Router(change)
 	if err == nil && rec.Change != "" {
@@ -560,7 +580,7 @@ func (p *panel) decorate(v *panelView, change string) {
 		// service as "stopped after reboot" or "not wired".
 		v.SavedBoot, v.SavedApplied = rec.Boot, rec.Applied
 		if rec.Applied && p.network != nil {
-			v.SavedWired = p.network.Wired(p.ctx)
+			v.SavedWired = p.probeWired()
 		}
 	}
 	if p.router != nil {

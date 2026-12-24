@@ -12,6 +12,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func specOK() Spec {
@@ -817,6 +818,36 @@ func TestStatus(t *testing.T) {
 	st, err = a.Status(context.Background())
 	if !errors.Is(err, ErrForeign) || st.State != StateForeign || strings.Contains(err.Error(), "SECRETTOKEN") {
 		t.Fatalf("%+v %v", st, err)
+	}
+}
+
+type blockingRunner struct {
+	delay time.Duration
+}
+
+func (r blockingRunner) Run(ctx context.Context, _ []string) ([]byte, error) {
+	timer := time.NewTimer(r.delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return nil, errors.New("probe still running")
+	}
+}
+
+func TestProbeStatusHonorsDeadline(t *testing.T) {
+	a := ready(t, blockingRunner{delay: 5 * time.Second})
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := a.Status(ctx)
+	elapsed := time.Since(start)
+	if elapsed > time.Second {
+		t.Fatalf("status probe waited %s after the deadline", elapsed)
+	}
+	if err == nil {
+		t.Fatal("blocked probe reported success")
 	}
 }
 

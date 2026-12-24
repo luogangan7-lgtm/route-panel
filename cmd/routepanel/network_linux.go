@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/center"
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/routernet"
@@ -251,6 +252,14 @@ func (n *centerNet) Restore(ctx context.Context, plan networkPlan) error {
 }
 
 func (n *centerNet) Wired(ctx context.Context) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > wiredProbeBudget {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, wiredProbeBudget)
+		defer cancel()
+	}
 	a, err := n.adapter()
 	if err != nil {
 		return false

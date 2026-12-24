@@ -14,15 +14,40 @@ prepare_center() (
         [ "$#" -ge 3 ] && [ "$1" = "$mode" ] && [ "$3" = "$uid" ] &&
             { [ "$mode" = drwx------ ] || [ "$2" = 1 ]; }
     }
+    hash_limit=8
     digest_is() {
         [ -f "$1" ] && [ ! -L "$1" ] || return 1
-        if text=$(sha256sum < "$1" 2>/dev/null); then
-            value=${text%% *}
-        else
-            text=$(openssl dgst -sha256 < "$1") || return 1
-            value=${text##* }
+        hash_tmp=.digest-$$
+        rm -f "$hash_tmp"
+        (
+            if text=$(sha256sum < "$1" 2>/dev/null); then
+                value=${text%% *}
+            else
+                text=$(openssl dgst -sha256 < "$1") || exit 1
+                value=${text##* }
+            fi
+            printf '%s\n' "$value"
+        ) > "$hash_tmp" &
+        hash_pid=$!
+        (
+            sleep "$hash_limit"
+            kill "$hash_pid" 2>/dev/null
+        ) >/dev/null 2>&1 &
+        watch_pid=$!
+        if ! wait "$hash_pid"; then
+            kill "$watch_pid" 2>/dev/null || :
+            wait "$watch_pid" 2>/dev/null || :
+            rm -f "$hash_tmp"
+            return 1
         fi
-        [ "$value" = "$2" ]
+        kill "$watch_pid" 2>/dev/null || :
+        wait "$watch_pid" 2>/dev/null || :
+        value=$(cat "$hash_tmp") || {
+            rm -f "$hash_tmp"
+            return 1
+        }
+        rm -f "$hash_tmp"
+        [ -n "$value" ] && [ "$value" = "$2" ]
     }
     [ ! -L /tmp ] && [ ! -L /jffs ] && awk '
         $2 == "/tmp" && $3 == "tmpfs" && $4 !~ /(^|,)noexec(,|$)/ { ram++ }
