@@ -23,6 +23,7 @@ type routerNodeGroup struct {
 	Source  string
 	Index   int
 	Label   string
+	Kind    string `json:",omitempty"`
 	Members []int
 }
 
@@ -37,6 +38,7 @@ type cachedFeed struct {
 
 type cachedGroup struct {
 	label   string
+	kind    string
 	members []string
 }
 
@@ -129,6 +131,7 @@ func parseCachedFeed(raw []byte) (cachedFeed, bool) {
 		} `yaml:"proxies"`
 		Groups []struct {
 			Name    string   `yaml:"name"`
+			Type    string   `yaml:"type"`
 			Proxies []string `yaml:"proxies"`
 		} `yaml:"proxy-groups"`
 	}
@@ -148,7 +151,13 @@ func parseCachedFeed(raw []byte) (cachedFeed, bool) {
 		return cachedFeed{}, false
 	}
 	for _, group := range doc.Groups {
-		feed.groups = append(feed.groups, cachedGroup{label: group.Name, members: group.Proxies})
+		kind := strings.ToLower(strings.TrimSpace(group.Type))
+		switch kind {
+		case "select", "url-test", "fallback", "load-balance":
+		default:
+			kind = "select"
+		}
+		feed.groups = append(feed.groups, cachedGroup{label: group.Name, kind: kind, members: group.Proxies})
 	}
 	return feed, true
 }
@@ -157,10 +166,10 @@ func (f cachedFeed) publicGroups(source string) []routerNodeGroup {
 	var out []routerNodeGroup
 	for i := range f.groups {
 		members := f.memberIndexes(i)
-		if len(members) == 0 || len(members) == len(f.names) {
+		if len(members) == 0 || (len(members) == len(f.names) && f.groups[i].kind != "url-test" && f.groups[i].kind != "fallback") {
 			continue
 		}
-		out = append(out, routerNodeGroup{Source: source, Index: i, Label: groupLabel(f.groups[i].label, i), Members: members})
+		out = append(out, routerNodeGroup{Source: source, Index: i, Label: groupLabel(f.groups[i].label, i), Kind: f.groups[i].kind, Members: members})
 	}
 	return out
 }
