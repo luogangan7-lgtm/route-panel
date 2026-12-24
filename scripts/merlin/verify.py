@@ -8,12 +8,60 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 
-from package import build, digest, source
-import center
-import standalone
+from package import CENTER_ARCHIVE_LIMIT, PACKAGE_LIMIT, archive, build, digest, source
+
+
+ASP_LIMIT = 65536
+
+
+def assert_page_budget(html):
+    assert len(html) <= ASP_LIMIT, f"ASP page {len(html)} B exceeds {ASP_LIMIT} B (current artifacts are 58,699 B at 8d4f7f2)"
+
+
+def verify_size_gates():
+    assert CENTER_ARCHIVE_LIMIT == 2_681_122 + 16 * 1024 == 2_697_506
+    assert PACKAGE_LIMIT == 2_724_835 + 16 * 1024 == 2_741_219
+    assert ASP_LIMIT == 65536
+
+    def filler(size, seed):
+        return hashlib.shake_256(seed).digest(size)
+
+    # Current 8d4f7f2-sized artifacts still pass their per-component gates.
+    center_current = archive({"manager": filler(2_681_122, b"center-current")}, "routepanel-center")
+    assert len(center_current) <= CENTER_ARCHIVE_LIMIT
+    outer_current = archive({"bin/routepanel-center.tar.gz": filler(2_724_835, b"outer-current")}, "routepanel")
+    assert len(outer_current) <= PACKAGE_LIMIT
+
+    try:
+        archive({"manager": filler(CENTER_ARCHIVE_LIMIT + 4096, b"center-over")}, "routepanel-center")
+    except ValueError as e:
+        assert "center archive" in str(e) and f"{CENTER_ARCHIVE_LIMIT} byte budget" in str(e), str(e)
+    else:
+        raise AssertionError("oversized center archive passed the build gate")
+
+    try:
+        archive({"bin/routepanel-center.tar.gz": filler(PACKAGE_LIMIT + 4096, b"outer-over")}, "routepanel")
+    except ValueError as e:
+        assert "outer package" in str(e) and f"{PACKAGE_LIMIT} byte budget" in str(e), str(e)
+    else:
+        raise AssertionError("oversized outer package passed the build gate")
+
+    assert_page_budget(b"x" * 65536)
+    try:
+        assert_page_budget(b"x" * 65537)
+    except AssertionError as e:
+        assert "65536" in str(e), str(e)
+    else:
+        raise AssertionError("ASP larger than 65536 bytes passed the page gate")
+
+    install_text = (source / "install.sh").read_text()
+    assert "13312" in install_text and "/jffs/routepanel-center/engine" in install_text and "约 20 MB" in install_text
+    print("Size gates OK: center", len(center_current), "<=", CENTER_ARCHIVE_LIMIT,
+          "outer", len(outer_current), "<=", PACKAGE_LIMIT, "ASP <=", ASP_LIMIT)
 
 
 def writable_load_bytes(image):
@@ -36,6 +84,7 @@ def assert_small_writable_load(image, label):
 
 
 def verify_center(blob):
+    import standalone
     with tarfile.open(mode="r:gz", fileobj=io.BytesIO(blob)) as tar:
         members = tar.getmembers()
         contents = {item.name.removeprefix("routepanel/"): tar.extractfile(item).read() for item in members}
@@ -47,6 +96,8 @@ def verify_center(blob):
                                 "res/icon-routepanel.png", "res/routepanel-notices.txt"}
     assert contents[".valid"] == b"hnd\n" and b"go.yaml.in/yaml/v3" in contents["res/routepanel-notices.txt"]
     packed = contents["bin/routepanel-center.tar.gz"]
+    assert len(packed) <= CENTER_ARCHIVE_LIMIT, f"center archive {len(packed)} B exceeds {CENTER_ARCHIVE_LIMIT} B"
+    assert len(blob) <= PACKAGE_LIMIT, f"outer package {len(blob)} B exceeds {PACKAGE_LIMIT} B"
     with tarfile.open(mode="r:gz", fileobj=io.BytesIO(packed)) as inner:
         assert inner.getnames() == ["routepanel-center/manager"]
         manager = inner.extractfile("routepanel-center/manager").read()
@@ -65,7 +116,8 @@ def verify_center(blob):
     assert b"localStorage" not in html and b"sessionStorage" not in html
     assert b"indexedDB" not in html and b"routepanel-enroll.asp" not in html
     assert b'id="pair"' not in html and b'id="enroll"' not in html
-    assert len(html) <= 65536 and b'type="file"' in html
+    assert_page_budget(html)
+    assert b'type="file"' in html
     assert b'content="center-0.4.0"' in html and b"RoutePanel 0.4.0" in contents["install.sh"]
     for code in (b"feed_address", b"feed_connect", b"feed_certificate", b"feed_redirect", b"feed_denied",
                  b"feed_status", b"feed_size", b"feed_incomplete", b"feed_encoding", b"feed_usage",
@@ -84,10 +136,12 @@ def verify_center(blob):
     method = contents["scripts/routepanel_center.sh"]
     assert b"dbus" not in method and b"nvram" not in method and b"rp2.locked" in method
     assert b"in direct)" in method and b"challenge" not in method and b"invite" not in method
-    print("Admin-session edition, ARM release, fixed methods and page hashes OK", digest(blob), len(blob))
+    print("Admin-session edition, ARM release, fixed methods, size gates and page hashes OK",
+          digest(blob), len(blob), len(packed), len(html))
 
 
 def verify_portable(tmp):
+    import standalone
     wrong = tmp / "different.gz"
     with wrong.open("xb") as f:
         f.truncate(21064406)
@@ -134,6 +188,7 @@ def verify_portable(tmp):
 
 
 def verify_cold_entry(tmp):
+    import standalone
     home = tmp / "cold kit"
     home.mkdir(mode=0o700)
     state = home / "state"
@@ -335,6 +390,7 @@ esac""")
             assert "固件版本".encode() in p.stdout
         if fault.startswith("term-"):
             assert p.returncode == 1 and b"linked " + fault[5:].encode() in p.stdout.splitlines()
+        return p
 
     install = stage / "install.sh"
     assert not any(name in install.read_text().lower() for name in ("merlinclash", "bin/clash", "pidof", "mc2"))
@@ -368,7 +424,21 @@ exec /bin/rm "$@"
     run(install, ok=False)
     assert grant.read_bytes() == b"not-ours"
     grant.unlink()
-    run(install, ok=False, free=13311)
+    low = run(install, ok=False, free=13311)
+    assert b"13312" in low.stdout and b"13311" in low.stdout
+    assert b"/jffs/routepanel-center/engine" in low.stdout and b"20 MB" in low.stdout
+    cache_dir = tmp / "jffs/routepanel-center/engine"
+    cache_dir.mkdir(parents=True)
+    cache = cache_dir / "mihomo-v1.19.35.gz"
+    with cache.open("wb") as f:
+        f.truncate(21064406)
+    cached = run(install, ok=False, free=20000)
+    assert (str(cache).encode() in cached.stdout and "移出".encode() in cached.stdout
+            and "恢复".encode() in cached.stdout)
+    cache.unlink()
+    cache_dir.rmdir()
+    cache_dir.parent.rmdir()
+    (tmp / "jffs").rmdir()
     for fault in ("lock-install", "sync-install"):
         run(install, ok=False, fault=fault)
         assert not grant.exists() and not state.exists() and not list(root.glob(".routepanel-*"))
@@ -516,9 +586,16 @@ exec /bin/rm "$@"
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Verify without -O")
-    with tempfile.TemporaryDirectory() as work:
-        verify(Path(work).resolve())
-        if os.uname().sysname == "Linux":
-            verify_cold_entry(Path(work).resolve())
-        verify_portable(Path(work).resolve())
-        verify_center(center.build())
+    if sys.argv[1:] == ["--size-gates"]:
+        verify_size_gates()
+    elif sys.argv[1:]:
+        raise SystemExit("usage: verify.py [--size-gates]")
+    else:
+        import center
+        with tempfile.TemporaryDirectory() as work:
+            verify_size_gates()
+            verify(Path(work).resolve())
+            if os.uname().sysname == "Linux":
+                verify_cold_entry(Path(work).resolve())
+            verify_portable(Path(work).resolve())
+            verify_center(center.build())

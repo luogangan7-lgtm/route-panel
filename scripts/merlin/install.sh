@@ -57,7 +57,19 @@ prior=$(dbus list softcenter_module_routepanel_) || fail '无法读取软件中�
 @GUARD@
 free=$(df -k /jffs | awk '@FREE@')
 case "$free" in ''|*[!0-9]*) fail '无法读取空间。';; esac
-[ "$free" -ge 13312 ] || fail '需保留至少 8 MiB 空间。'
+if [ "$free" -lt 13312 ]; then
+    fail "安装载荷需要至少 13312 KB 可用空间，当前 /jffs 可用 ${free} KB；/jffs/routepanel-center/engine 下的内核缓存可能占用约 20 MB。"
+fi
+cache=/jffs/routepanel-center/engine/mihomo-v1.19.35.gz
+if [ -f "$cache" ]; then
+    cache_size=$(wc -c < "$cache" | awk '{print $1}') || fail '无法读取内核缓存大小。'
+    case "$cache_size" in ''|*[!0-9]*) fail '无法读取内核缓存大小。';; esac
+    cache_kb=$(( (cache_size + 1023) / 1024 ))
+    needed=$(( 13312 + cache_kb + 2048 ))
+    if [ "$free" -lt "$needed" ]; then
+        fail "检测到内核缓存 ${cache}（约 ${cache_kb} KB）。安装载荷 13312 KB 加恢复该缓存（另需 2 MiB 余量）共需至少 ${needed} KB 可用空间，当前 /jffs 可用 ${free} KB。请先将该缓存移出 /jffs，升级完成后再恢复。"
+    fi
+fi
 for file in $files; do
     [ ! -e "$file" ] && [ ! -L "$file" ] || fail '目标已有文件，不覆盖。'
 done
