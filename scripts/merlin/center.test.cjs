@@ -2472,3 +2472,127 @@ test("an explicit action hitting rp2.locked reports busy instead of unknown", as
   assert.doesNotMatch(el("note").textContent, /结果未确认/);
 });
 
+test("v2 design gate: token diff = 0, no neon on white, and no double-nested subpage border", () => {
+  const css = readFileSync(join(__dirname, "center.css"), "utf8");
+  const tokens = JSON.parse(readFileSync(join(__dirname, "../../docs/design/tokens.json"), "utf8"));
+  assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(css), false, "center.css must not hardcode raw hex colors; use @token@ from tokens.json");
+  const refs = [...css.matchAll(/@([a-zA-Z]+)@/g)].map(m => m[1]);
+  assert.ok(refs.length > 0, "center.css must reference design tokens");
+  for (const name of refs) {
+    assert.ok(Object.hasOwn(tokens.colors, name), "unknown token @" + name + "@ in center.css");
+  }
+  const metricRule = css.match(/\.parityMetric\{[^}]*\}/)?.[0] || "";
+  assert.equal(metricRule.includes("@signal@"), false, ".parityMetric on light cards must never use low-contrast @signal@");
+  assert.match(css, /#morePage\s*>\s*section\.span\{[^}]*border:\s*0/, "#morePage wrapper must be borderless to prevent double-nested cards");
+});
+
+test("v2 visualization: traffic chart renders area fill + axis labels, and quota renders progress bar only when observed", async () => {
+  const {el} = await session([trafficView(2048, 0), trafficView(4096, 1024)]);
+  await el("read").onclick();
+  const chart = el("trafficChart");
+  const polygons = [];
+  const texts = [];
+  const walk = node => {
+    if (node.tagName === "POLYGON") polygons.push(node.getAttribute("class") || "");
+    if (node.tagName === "TEXT") texts.push(node.textContent);
+    for (const child of node.children || []) walk(child);
+  };
+  walk(chart);
+  assert.ok(polygons.includes("downArea"), "60s traffic chart should render translucent area polygon under download curve");
+  assert.ok(texts.some(t => /60/.test(t) || /现在/.test(t)), "60s traffic chart should show time axis cues");
+
+  const providers = [
+    {ID:"home",Vehicle:"HTTP",Status:"ready",Nodes:2,UpdatedMS:Date.now()-60000,
+      Usage:{UsedBytes:"3221225472",TotalBytes:"10737418240",ObservedMS:Date.now()-60000},Expires:1893456000000}
+  ];
+  const withQuota = await session([quotaState(providers)]);
+  const qBars = [];
+  const findBars = node => {
+    if (node.tagName === "PROGRESS" && (node.getAttribute("class") || "").includes("quotaBar")) qBars.push(node.getAttribute("value"));
+    for (const child of node.children || []) findBars(child);
+  };
+  findBars(withQuota.el("usageCard"));
+  assert.equal(qBars.length, 1, "observed quota should render a progress bar");
+  assert.equal(qBars[0], "30");
+});
+
+test("v2 proxies: cancellable Test All aborts remaining probes and shows group Kind + latency bars", async () => {
+  let releaseFirst;
+  const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+  let delayCalls = 0;
+  const view = routerState({Router:{
+    Sources:[{ID:"feed",Label:"极速机场",Type:"http",Nodes:3}],
+    Pools:[{ID:"pool",Type:"select",Sources:["feed"]},{ID:"auto",Type:"url-test",Sources:["feed"],Interval:300,Tolerance:0,Timeout:5000}],
+    NodeGroups:[{Index:0,Label:"日本竞速",Kind:"url-test",Source:"feed",Members:[0,1,2]}],
+    Fallback:"pool"
+  }});
+  view.Observe = {
+    State:"observed", Version:"v1.19.35", PID:321,
+    Exit:{State:"observed",Group:"pool",Now:"feed:0",Kind:"selector"},
+    Groups:{State:"observed",Items:[
+      {ID:"pool",Kind:"Selector",Members:3,Now:"feed:0",NowState:"observed"},
+      {ID:"auto",Kind:"URLTest",Members:3,Now:"feed:0",NowState:"observed"}
+    ]},
+    Providers:{State:"observed",Items:[
+      {ID:"feed",Vehicle:"http",Status:"ready",Nodes:3,Health:[
+        {ID:"feed:0",DelayMS:38,CheckedMS:1},{ID:"feed:1",DelayMS:140,CheckedMS:1},{ID:"feed:2",DelayMS:0,CheckedMS:1}
+      ]}
+    ]}
+  };
+  const {el, calls} = await session([
+    view,
+    async req => {
+      if (req.Action === "observe_delay") {
+        delayCalls++;
+        if (delayCalls === 1) await firstGate;
+      }
+      return view;
+    }
+  ]);
+  await el("pool").onclick();
+  const bodyText = flat(el("moreBody"));
+  assert.match(bodyText, /极速机场/, "proxies header should show sanitized display name");
+  assert.match(bodyText, /URLTest/, "group card should show whitelisted group type badge");
+  const lBars = [];
+  const walkBars = node => {
+    if (node.tagName === "PROGRESS" && (node.getAttribute("class") || "").includes("latencyBar")) lBars.push(node.getAttribute("value"));
+    for (const child of node.children || []) walkBars(child);
+  };
+  walkBars(el("moreBody"));
+  assert.ok(lBars.length >= 2, "measured nodes should render latency quality bars");
+
+  // Start Test All, then cancel while first probe is in flight
+  const run = el("poolTestAll").onclick();
+  await new Promise(r => setTimeout(r, 15));
+  assert.match(el("poolTestAll").textContent, /取消测速/);
+  await el("poolTestAll").onclick();
+  releaseFirst();
+  await run;
+  assert.equal(calls.filter(c => c.Action === "observe_delay").length, 1, "cancelling Test All must abort remaining probes");
+});
+
+test("v2 subscriptions: shows display Label, supports inline rename, and surfaces SuggestedName on route preview", async () => {
+  const {el, calls} = await session([routerState({Router:{
+    Sources:[{ID:"sub-a1b2",Label:"极速机场",Type:"http",Nodes:4},{ID:"feed",Type:"http",Nodes:2}],
+    Pools:[{ID:"pool",Type:"select",Sources:["sub-a1b2"]}]
+  }})]);
+  await el("subs").onclick();
+  assert.match(flat(el("moreBody")), /极速机场/);
+  await el("subs-rename-0").onclick();
+  el("subs-rename-input").value = "主力日本线";
+  await el("subs-rename-save").onclick();
+  for (let i = 0; i < 8 && !calls.some(c => c.Action === "router_source_rename"); i++) await new Promise(r => setTimeout(r, 3));
+  const ren = calls.find(c => c.Action === "router_source_rename");
+  assert.ok(ren, "inline rename should send router_source_rename");
+  assert.equal(ren.SourceID, "sub-a1b2");
+  assert.equal(ren.SourceName, "主力日本线");
+
+  const preview = routerState({Code:"preview",
+    Preview:{Confirm:"c".repeat(32),Expires:Date.now()+120000,Checked:true},
+    Router:{Confirm:"c".repeat(32),Expires:Date.now()+120000,Checked:true,SuggestedName:"日本专线"}
+  });
+  const pv = await session([preview]);
+  assert.equal(pv.el("routeReview").hidden, false);
+  assert.match(pv.el("routeDigest").textContent, /已自动识别订阅名称：日本专线/);
+});
+
