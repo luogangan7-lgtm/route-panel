@@ -61,7 +61,12 @@ external-controller: 192.0.2.99:9090
 }
 
 func TestRouterDisplayNodeLabelRejectsUnsafeNames(t *testing.T) {
-	for _, raw := range []string{"scheme://sensitive", "bad\x07name"} {
+	unsafe := []string{
+		"", strings.Repeat("a", 49), "bad\x07name", "scheme://hidden", "name@host",
+		"edge.example.com", "12345678-1234-1234-1234-123456789abc", "access token",
+		"password hint", "secret label",
+	}
+	for _, raw := range unsafe {
 		feed, ok := parseCachedFeed([]byte("proxies:\n  - {name: '" + strings.ReplaceAll(raw, "'", "''") + "', type: ss}\n"))
 		label := displayNodeLabel(raw)
 		if label != "" {
@@ -74,9 +79,25 @@ func TestRouterDisplayNodeLabelRejectsUnsafeNames(t *testing.T) {
 			feed = cachedFeed{labels: []string{label}}
 		}
 		encoded, _ := json.Marshal(domain.CenterHealth{ID: "sub:0", Label: feed.labels[0]})
-		if strings.Contains(string(encoded), raw) {
+		if raw != "" && strings.Contains(string(encoded), raw) {
 			t.Fatal("unsafe health label leaked")
 		}
+	}
+}
+
+func TestRouterDisplayNodeLabelKeepsReadablePunctuation(t *testing.T) {
+	const syntheticName = "Tokyo + Seoul"
+	if got := displayNodeLabel(syntheticName); got != syntheticName {
+		t.Fatal("safe readable label was dropped")
+	}
+	feed, ok := parseCachedFeed([]byte("proxies:\n  - {name: 'Tokyo + Seoul', type: ss}\n"))
+	if !ok || len(feed.labels) != 1 || feed.labels[0] != syntheticName {
+		t.Fatal("saved-source label projection failed")
+	}
+	item := domain.CenterProvider{ID: "sub", Health: []domain.CenterHealth{{ID: "sub:0"}}}
+	projectHealth(&item, "sub", feed)
+	if item.Health[0].ID != "sub:0" || item.Health[0].Label != syntheticName {
+		t.Fatal("health label projection or source:index identity failed")
 	}
 }
 

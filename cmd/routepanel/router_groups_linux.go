@@ -217,7 +217,7 @@ func displayNodeLabel(name string) string {
 		return ""
 	}
 	for _, r := range name {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsSpace(r) || strings.ContainsRune("-_ .()[]·", r) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsSpace(r) || strings.ContainsRune("-_ .()[]·+", r) {
 			continue
 		}
 		return ""
