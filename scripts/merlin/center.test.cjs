@@ -1494,17 +1494,102 @@ test("working keeps the current panel visible instead of collapsing the page", a
   assert.equal(el("heading").textContent,"网络总览");
   assert.equal(el("badge").textContent,"处理中");
   assert.match(el("note").textContent,/正在处理/);
+  const aspReadsBeforePoll = el.urls.filter(url => url === path).length;
   await new Promise(resolve => setTimeout(resolve, 4500));
   assert.equal(el("overview").hidden,false);
   assert.equal(el("heading").textContent,"网络总览");
   assert.equal(el("badge").textContent,"本机代理运行中");
   assert.match(el("note").textContent,/已启动/);
   assert.equal("Operation" in calls.at(-1),false,"status polls never send Operation");
+  assert.equal(el.urls.filter(url => url === path).length,aspReadsBeforePoll,"working status poll reuses the recent ASP check");
+});
+
+
+test("pending router preview stays on overview and can be opened without losing its decisions", async () => {
+  const confirm = "b".repeat(32);
+  const pending = routerState({
+    Code:"preview",
+    Preview:{Confirm:confirm,Expires:Date.now()+120000,Checked:true},
+    Router:{Confirm:confirm,Expires:Date.now()+120000,Checked:true}
+  });
+  const {el} = await session([routerState(), pending]);
+  await el("read").onclick();
+  assert.equal(el("overview").hidden,false);
+  assert.equal(el.nav.hidden,false);
+  assert.match(el("note").textContent,/路由预览待处理/);
+  assert.equal(el("routeReview").hidden,true);
+  assert.equal(el("route").textContent,"路由预览");
+  await el("route").onclick();
+  assert.equal(el("routeReview").hidden,false);
+  assert.equal(el("routeApply").hidden,false);
+  assert.equal(el("routeApply").textContent,"确认切换");
+  assert.equal(el("routeApply").disabled,false);
+  assert.equal(el("routeCancel").hidden,false);
+  assert.equal(typeof el("routeApply").onclick,"function");
+  assert.equal(typeof el("routeCancel").onclick,"function");
+});
+
+test("pending router preview status stays on subscriptions", async () => {
+  const pending = routerState({
+    Code:"preview",
+    Preview:{Confirm:"a".repeat(32),Expires:Date.now()+120000,Checked:true},
+    Router:{Confirm:"a".repeat(32),Expires:Date.now()+120000,Checked:true}
+  });
+  const {el} = await session([routerState(), pending]);
+  await el("subs").onclick();
+  await new Promise(resolve => setTimeout(resolve, 2200));
+  assert.equal(el("morePage").hidden,false);
+  assert.equal(el.nav.hidden,false);
+  assert.match(el("heading").textContent,/订阅/);
+  assert.match(el("note").textContent,/路由预览待处理/);
+  assert.equal(el("routeReview").hidden,true);
+});
+
+test("first known status may open a pending router preview", async () => {
+  const pending = routerState({
+    Code:"preview",
+    Preview:{Confirm:"d".repeat(32),Expires:Date.now()+120000,Checked:true},
+    Router:{Confirm:"d".repeat(32),Expires:Date.now()+120000,Checked:true}
+  });
+  const {el} = await session([pending]);
+  assert.equal(el("routeReview").hidden,false);
+  assert.equal(el.nav.hidden,false);
+  assert.equal(el("routeApply").textContent,"确认切换");
+  assert.equal(el("routeCancel").hidden,false);
+});
+
+test("recovery and subscription protocol previews keep their required takeovers", async () => {
+  const recovered = routerState({Code:"recovery",Recovery:true});
+  const recovery = await session([recovered]);
+  assert.equal(recovery.el("recovery").hidden,false);
+  assert.equal(recovery.el("routeReview").hidden,true);
+
+  const protocols = {...paired,Code:"preview",Preview:{Protocols:["vless","trojan"],Index:0,Excluded:0,Expires:Date.now()+120000,Confirm:"e".repeat(32),Checked:true}};
+  const review = await session([protocols]);
+  assert.equal(review.el("review").hidden,false);
+  assert.equal(review.el("routeReview").hidden,true);
+});
+
+test("failed working poll restores known sidebar and replaces the processing banner", async () => {
+  const working = {...paired,Running:false,Code:"working"};
+  const {el} = await session([
+    observeState(),
+    request => request.Action==="start" ? working : (() => { throw new Error("status unavailable"); })()
+  ]);
+  await el("toggle").onclick();
+  await new Promise(resolve => setTimeout(resolve, 2200));
+  assert.equal(el.nav.hidden,false);
+  assert.equal(el("read").hidden,false);
+  assert.equal(el("read").textContent,"重新核对状态");
+  assert.match(el("note").textContent,/重新核对状态/);
+  assert.doesNotMatch(el("note").textContent,/正在处理/);
 });
 
 test("failed recheck keeps the current panel visible with a warning", async () => {
   const {el} = await session([observeState(), {Code:"unknown",Known:false,Revision:0}]);
+  el.nav.hidden = true;
   await el("read").onclick();
+  assert.equal(el.nav.hidden,false,"a failed read restores the sidebar from the last known status");
   assert.equal(el("overview").hidden,false,"recheck failure must not blank the page");
   assert.equal(el("heading").textContent,"网络总览");
   assert.equal(el("badge").textContent,"待核对");
