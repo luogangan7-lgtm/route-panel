@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const {readFileSync} = require("node:fs");
 const {gunzipSync} = require("node:zlib");
 const {join} = require("node:path");
-const {webcrypto} = require("node:crypto");
+const {webcrypto, createHash} = require("node:crypto");
 const {createContext, runInContext} = require("node:vm");
 
 const source = readFileSync(join(__dirname,"center.js"), "utf8");
@@ -185,6 +185,7 @@ function page(_saved, fetch, where) {
   el.scrolled = scrolled;
   el.replaced = replaced;
   el.pause = () => { document.hidden = true; for (const fn of pageListeners) fn(); };
+  el.nav = document.querySelector("nav");
   opened.push(el);
   return el;
 }
@@ -2608,3 +2609,99 @@ test("v2 subscriptions: shows display Label, supports inline rename, and surface
   assert.match(pv.el("routeDigest").textContent, /已自动识别订阅名称：日本专线/);
 });
 
+test("successful known status hides the recheck button", async () => {
+  const {el} = await session([routerState()]);
+  assert.equal(el("overview").hidden, false);
+  assert.equal(el("read").hidden, true, "a successful known read should not ask for recheck");
+});
+
+test("failed or unknown status shows the recheck button", async () => {
+  const {el} = await session([
+    routerState(),
+    () => { throw new Error("status unavailable"); },
+    {Code:"unknown",Known:false,Revision:0}
+  ]);
+  assert.equal(el("read").hidden, true);
+  await el("read").onclick();
+  assert.equal(el("read").hidden, false, "failed status read should show recheck");
+  assert.equal(el("badge").textContent, "待核对");
+  await el("read").onclick();
+  assert.equal(el("read").hidden, false, "unknown status should show recheck");
+});
+
+test("opening the subscription page schedules another status read without a click", async () => {
+  const {el, calls} = await session([routerState(), routerState()]);
+  const statuses = () => calls.filter(call => call.Action === "status").length;
+  assert.equal(statuses(), 1);
+  await el("subs").onclick();
+  assert.equal(el("morePage").hidden, false);
+  for (let i = 0; i < 160 && statuses() < 2; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(statuses() >= 2, true, "subscription page should sample status on its own");
+});
+
+test("opening the node page schedules another status read without a click", async () => {
+  const {el, calls} = await session([routerState(), routerState()]);
+  const statuses = () => calls.filter(call => call.Action === "status").length;
+  assert.equal(statuses(), 1);
+  await el("pool").onclick();
+  assert.equal(el("morePage").hidden, false);
+  for (let i = 0; i < 160 && statuses() < 2; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(statuses() >= 2, true, "node page should sample status on its own");
+});
+
+test("a status refresh does not lock the page or nav and stays clickable", async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let calls = 0;
+  const el = page(null, async (url) => {
+    if (url === path) return valid();
+    calls++;
+    if (calls === 2) await gate;
+    return encodeReply(routerState());
+  });
+  await el("read").onclick();
+  assert.equal(el("read").hidden, true);
+  const pending = el("read").onclick();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(calls, 2);
+  try {
+    assert.equal(el("overview").inert, false, "page must stay usable during a status refresh");
+    assert.equal(el.nav.inert, false, "nav must stay usable during a status refresh");
+    assert.equal(el("read").disabled, false, "recheck must not be disabled during a status refresh");
+    await el("pool").onclick();
+    assert.equal(el("morePage").hidden, false, "nav click must still work during a status refresh");
+    assert.equal(el("heading").textContent, "使用节点");
+  } finally {
+    release();
+  }
+  await pending;
+  assert.equal(el.nav.inert, false, "nav must not be left inert after a status refresh");
+  assert.equal(el("overview").inert, false, "page must not be left inert after a status refresh");
+  assert.equal(el("morePage").inert, false, "current page must not be left inert after a status refresh");
+  assert.equal(el("read").hidden, true);
+});
+
+test("status pages keep subscription URLs and tokens out of visible text", async () => {
+  const {el} = await session([routerState(), routerState()]);
+  const leaked = () => [visible(el), flat(el("moreBody"))].join("\n");
+  assert.equal(leaked().includes("token-value"), false);
+  assert.equal(leaked().includes("secret.example"), false);
+  await el("subs").onclick();
+  assert.equal(leaked().includes("token-value"), false);
+  assert.equal(leaked().includes("secret.example"), false);
+  await el("pool").onclick();
+  assert.equal(leaked().includes("token-value"), false);
+  assert.equal(leaked().includes("secret.example"), false);
+});
+
+test("packaged admin page stays within the 65536 byte ASP budget", () => {
+  const digest = createHash("sha256").update(source, "utf8").digest("base64");
+  const built = pageHtml.replace("@SCRIPTHASH@", digest).replace("@SCRIPT@", source);
+  assert.equal(/@[A-Z]+@/.test(built) || built.includes("<%"), false);
+  const bytes = Buffer.byteLength(built, "utf8");
+  assert.ok(bytes <= 65536, "packaged admin page is " + bytes + " bytes (limit 65536)");
+});
