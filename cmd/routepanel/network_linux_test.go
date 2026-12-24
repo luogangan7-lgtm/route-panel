@@ -277,7 +277,7 @@ func TestRouterNetworkRemove(t *testing.T) {
 	if removeCenter(f, net, func() bool { return false }) || len(net.calls) != 0 {
 		t.Fatal("cleanup ran before stop", net.calls)
 	}
-	missing := center.Files{Home: filepath.Join(t.TempDir(), "absent"), Run: f.Run, Grant: f.Grant}
+	missing := center.Files{Home: filepath.Join(t.TempDir(), "absent"), Run: f.Run}
 	if err := os.Chmod(missing.Run, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -549,7 +549,7 @@ func testNet(t *testing.T, run routernet.Runner, store routernet.Store) *centerN
 func privateCenter(t *testing.T) center.Files {
 	t.Helper()
 	root := t.TempDir()
-	f := center.Files{Home: filepath.Join(root, "home"), Run: filepath.Join(root, "run"), Grant: filepath.Join(root, "grant")}
+	f := center.Files{Home: filepath.Join(root, "home"), Run: filepath.Join(root, "run")}
 	for _, dir := range []string{f.Home, f.Run, filepath.Join(f.Home, "state"), filepath.Join(f.Run, "broker"), filepath.Join(f.Run, "engine")} {
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)

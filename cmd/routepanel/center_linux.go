@@ -25,7 +25,7 @@ import (
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/merlin"
 )
 
-var localFiles = center.Files{Home: "/jffs/routepanel-center", Run: "/tmp/routepanel-center", Grant: "/tmp/var/wwwext/routepanel-enroll.asp"}
+var localFiles = center.Files{Home: "/jffs/routepanel-center", Run: "/tmp/routepanel-center"}
 
 func main() {
 	syscall.Umask(0077)
@@ -64,11 +64,12 @@ func postPanelReply(tr http.RoundTripper, id, answer string) bool {
 	return res.StatusCode == http.StatusOK
 }
 
-// rpcPanel runs one fixed software-center method call. Before Exchange, a
+var dispatchPanel = sendPanel
+
+// rpcPanel runs one fixed software-center method call. Before Direct, a
 // busy shared lock, unreadable input or oversized packet all prove nothing ran:
-// send the same fixed rejection once and touch no challenge or draft. After
-// Exchange starts, whatever happened is unknown; never challenge or execute a
-// second time.
+// send the same fixed rejection once and touch no draft. After Direct starts,
+// whatever happened is unknown; never execute a second time.
 func rpcPanel(f center.Files, verb, id string, input io.Reader, lock func() bool, reply func(id, answer string) bool) bool {
 	if !requestID.MatchString(id) || reply == nil {
 		return false
@@ -77,9 +78,9 @@ func rpcPanel(f center.Files, verb, id string, input io.Reader, lock func() bool
 	if err != nil || len(b) > 16384 || lock == nil || !lock() {
 		return reply(id, "rp2.locked")
 	}
-	resp, err := f.Exchange(verb, string(b), func(body []byte) []byte {
+	resp, err := f.Direct(verb, string(b), func(body []byte) []byte {
 		if f.Prepare() == nil {
-			if out := sendPanel(f, body); len(out) > 0 {
+			if out := dispatchPanel(f, body); len(out) > 0 {
 				return out
 			}
 		}
@@ -113,7 +114,7 @@ func command(args []string) bool {
 		if err := os.Mkdir(f.Home, 0700); err != nil && !os.IsExist(err) {
 			return false
 		}
-		return f.Enroll() == nil
+		return f.Prepare() == nil
 	case "remove-center":
 		return commandRemove(f)
 	case "panel":
@@ -142,7 +143,7 @@ func koolshareLock(exclusive bool) bool {
 		return false
 	}
 	link, err := os.Readlink("/www/user")
-	if err != nil || link != filepath.Dir(localFiles.Grant) || syscall.Statfs(link, &fs) != nil || fs.Type != 0x01021994 {
+	if err != nil || link != "/tmp/var/wwwext" || syscall.Statfs(link, &fs) != nil || fs.Type != 0x01021994 {
 		return false
 	}
 	op := syscall.LOCK_SH

@@ -11,7 +11,6 @@ const source = readFileSync(join(__dirname,"center.js"), "utf8");
 const paritySource = readFileSync(join(__dirname,"center-parity.js"), "utf8");
 const pageHtml = readFileSync(join(__dirname,"center.html"), "utf8");
 const path = "/Module_routepanel.asp";
-const negativeControl = process.env.RP_PAIRING_NEGATIVE_CONTROL;
 
 const voidTags = new Set(["area","base","br","col","embed","hr","img","input","link","meta","param","source","track","wbr"]);
 
@@ -122,7 +121,7 @@ function findAll(node, selector, found = []) {
   return found;
 }
 
-function page(saved, fetch, where) {
+function page(_saved, fetch, where) {
   const nodes = new Map();
   const root = parsePage(pageHtml);
   (function index(node) {
@@ -141,17 +140,6 @@ function page(saved, fetch, where) {
   function el(id) {
     if (!nodes.has(id)) throw new Error("center.html has no #" + id);
     return nodes.get(id);
-  }
-  if (negativeControl && negativeControl !== "note-in-inert") {
-    throw new Error("unknown RP_PAIRING_NEGATIVE_CONTROL: " + negativeControl);
-  }
-  // Negative control: RP_PAIRING_NEGATIVE_CONTROL=note-in-inert moves #note into the inert panel.
-  if (negativeControl === "note-in-inert") {
-    const note = el("note");
-    const panel = el("enroll");
-    note.parentNode.children = note.parentNode.children.filter(child => child !== note);
-    panel.children.push(note);
-    note.parentNode = panel;
   }
   const puts = [], urls = [];
   function arm(node) {
@@ -179,21 +167,11 @@ function page(saved, fetch, where) {
   const document = {hidden:true, querySelector: selector => findAll(root, selector)[0] ?? null, getElementById:el, addEventListener(type, fn) { if (type === "visibilitychange") pageListeners.push(fn); },
     createElement(tag) { const node = element(tag, new Map(), null); node.namespaceURI = "http://www.w3.org/1999/xhtml"; arm(node); return node; },
     createElementNS(ns, tag) { const node = element(tag, new Map(), null); node.namespaceURI = ns; arm(node); return node; }};
-  const indexedDB = {open() {
-    const req = {result:{close(){}, transaction() {
-      const read = {result:saved};
-      const tx = {objectStore:() => ({get:()=>read, put:value => puts.push(value)})};
-      queueMicrotask(() => { read.onsuccess(); tx.oncomplete(); });
-      return tx;
-    }}};
-    queueMicrotask(() => req.onsuccess());
-    return req;
-  }};
   const window = {};
   const scrolled = [];
   window.scrollTo = (x, y) => scrolled.push([x, y]);
   const replaced = [];
-  const sandbox = {window, top:window, document, indexedDB, crypto:where?.subtle===false?{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)}:webcrypto, isSecureContext:where?.secure??true,
+  const sandbox = {window, top:window, document, crypto:where?.subtle===false?{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)}:webcrypto, isSecureContext:where?.secure??true,
     location:{origin:"https://router.test",protocol:"https:",pathname:path,hostname:"router.test",replace(url){replaced.push(String(url));},...where?.location}, TextEncoder, TextDecoder,
     addEventListener(type, fn) { if (type === "pagehide") pageListeners.push(fn); }, fetch:(url,opts)=>{ urls.push(String(url)); return fetch(url,opts); }, AbortController, AbortSignal, atob, btoa, Blob,
     Option: class { constructor(text,value) { this.textContent = text; this.value = value; } },
@@ -238,7 +216,7 @@ test("http admin page stays put when https management is off", async () => {
 
 test("plain HTTP requires explicit consent before every read", async () => {
   const paths = [];
-  const el = page(null, url => {paths.push(url);return valid();});
+  const el = page(null, url => {paths.push(url);return url===path?valid():encodeReply({Code:"idle",Revision:1,Running:true,Known:true,Count:1,Selected:0,Protocol:"vless",Local:false,HTTP:true});});
   for (let i = 0; i < 2; i++) {
     el("link").value = "http://feed.example.org/path";
     await el("preview").onclick();
@@ -251,7 +229,7 @@ test("plain HTTP requires explicit consent before every read", async () => {
   }
   await el("allow").onclick();
   assert.equal(el("link").value,"");
-  assert.deepEqual(paths,[path]);
+  assert.deepEqual(paths,[path,"/_api/"]);
 });
 
 test("oversized local file stays on this browser", () => {
@@ -263,13 +241,12 @@ test("oversized local file stays on this browser", () => {
 });
 
 test("file and long URL fit the software center and a bad first reply stops the upload", async () => {
-  const key = await webcrypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
   for (const local of [true,false]) {
     const sizes = [];
-    const el = page(key, async (url,options) => {
+    const el = page(null, async (url,options) => {
       if (url===path) return valid();
       const [verb,packet] = JSON.parse(options.body).params;
-      if (verb==="challenge") return Response.json({result:"rp2."+"a".repeat(32)});
+      assert.equal(verb,"direct");
       sizes.push(packet.length);
       return Response.json({result:-1});
     });
@@ -281,7 +258,7 @@ test("file and long URL fit the software center and a bad first reply stops the 
     }
     await el("preview").onclick();
     assert.equal(sizes.length,1);
-    assert.ok(sizes[0]<=1800, "encrypted payload too large");
+    assert.ok(sizes[0]<=1800, "direct payload too large");
     assert.equal(el("link").value,"");
     assert.equal(el("heading").textContent,"待核对");
   }
@@ -289,38 +266,21 @@ test("file and long URL fit the software center and a bad first reply stops the 
 
 const valid = () => new Response("<!doctype html>marker policy");
 
-async function answer(key, packet, view) {
-  const utf = new TextEncoder();
-  const iv = webcrypto.getRandomValues(new Uint8Array(12));
-  const data = await webcrypto.subtle.encrypt({name:"AES-GCM",iv,
-    additionalData:utf.encode("reply:"+packet)}, key, utf.encode(JSON.stringify(view)));
-  const all = new Uint8Array(12+data.byteLength);
-  all.set(iv); all.set(new Uint8Array(data),12);
-  const encoded = btoa(String.fromCharCode(...all)).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");
-  return Response.json({result:"rp2."+encoded});
-}
-
-async function openRequest(key, packet) {
-  const raw = Uint8Array.from(atob(packet.replaceAll("-","+").replaceAll("_","/")), x => x.charCodeAt(0));
-  const plain = await webcrypto.subtle.decrypt({name:"AES-GCM",iv:raw.slice(0,12),
-    additionalData:new TextEncoder().encode("call")}, key, raw.slice(12));
-  return JSON.parse(new TextDecoder().decode(plain)).body;
-}
+const encodeReply = view => Response.json({result:"rp2."+Buffer.from(JSON.stringify(view)).toString("base64url")});
+const decodeRequest = packet => JSON.parse(Buffer.from(packet,"base64url").toString("utf8"));
 
 test("fixed subscription failures keep the form and never echo input", async () => {
-  const key = await webcrypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
   const codes = ["feed_address","feed_connect","feed_certificate","feed_redirect","feed_denied","feed_status",
     "feed_size","feed_incomplete","feed_encoding","feed_usage","feed_expired","feed_format","feed_nodes"];
   for (const code of codes) {
     let calls = 0;
     const base = {Code:"idle",Revision:1,Running:true,Known:true,Count:1,Selected:0,Protocol:"vless",Local:false,HTTP:false};
-    const el = page(key, async (url,options) => {
+    const el = page(null, async (url,options) => {
       if (url===path) return valid();
-      const body = JSON.parse(options.body);
-      const [verb,packet] = body.params;
-      if (verb==="challenge") return Response.json({result:"rp2."+"a".repeat(32)});
-      const request = await openRequest(key,packet);
-      return answer(key,packet,calls++ ? {...base,Code:code,Operation:request.Operation} : base);
+      const [verb,packet] = JSON.parse(options.body).params;
+      assert.equal(verb,"direct");
+      const request = decodeRequest(packet);
+      return encodeReply(calls++ ? {...base,Code:code,Operation:request.Operation} : base);
     });
     await el("read").onclick();
     el("manage").onclick();
@@ -338,27 +298,26 @@ test("fixed subscription failures keep the form and never echo input", async () 
 });
 
 test("failed refresh keeps the saved source, form and HTTP confirmation", async () => {
-  const key = await webcrypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
   let calls = 0;
   let refresh;
   const base = {Code:"idle",Revision:2,Running:true,Known:true,Count:2,Selected:1,Protocol:"trojan",Local:false,HTTP:true};
   const paths = [];
-  const el = page(key, async (url,options) => {
+  const el = page(null, async (url,options) => {
     paths.push(url);
     if (url===path) return valid();
-    const body = JSON.parse(options.body);
-    const [verb,packet] = body.params;
-    if (verb==="challenge") return Response.json({result:"rp2."+"a".repeat(32)});
-    const request = await openRequest(key,packet);
+    const [verb,packet] = JSON.parse(options.body).params;
+    assert.equal(verb,"direct");
+    const request = decodeRequest(packet);
     if (request.Action==="refresh") refresh = request;
-    return answer(key,packet,calls++ ? {...base,Code:"feed_expired",Operation:request.Operation} : base);
+    return encodeReply(calls++ ? {...base,Code:"feed_expired",Operation:request.Operation} : base);
   });
   await el("read").onclick();
   el("manage").onclick();
   el("refresh").onclick();
   assert.equal(el("plain").hidden,false);
-  assert.equal(paths.filter(p => p==="/_api/").length,2);
+  assert.equal(paths.filter(p => p==="/_api/").length,1);
   await el("allow").onclick();
+  assert.equal(paths.filter(p => p==="/_api/").length,2);
   assert.equal(refresh.AllowHTTP,true);
   assert.equal(refresh.Action,"refresh");
   assert.equal(el("edit").hidden,false);
@@ -372,7 +331,7 @@ test("a stalled POST reads its own result once and never resubmits", async () =>
   for (const expired of [false,true]) {
     const paths = [];
     let id;
-    const el = page({point:"trial",key:{}}, (url,opts) => {
+    const el = page(null, (url,opts) => {
       paths.push(url);
       if (url===path) return expired && id ? new Response("login") : valid();
       if (opts.method==="POST") {
@@ -384,57 +343,47 @@ test("a stalled POST reads its own result once and never resubmits", async () =>
     await el("read").onclick();
     assert.match(String(id),/^[0-9]{8}$/);
     assert.deepEqual(paths, [path,"/_api/",path,...(expired?[]:["/_result/"+id])]);
-    assert.equal(el("enroll").hidden,true);
     assert.equal(el("read").hidden,false);
   }
 });
 
-test("pairing gives immediate feedback and a missing invitation stops retries", async () => {
+test("page talks to the router admin session without browser pairing", async () => {
   const paths = [];
-  const el = page(null, url => {
-    paths.push(url);
+  let calls = 0;
+  const el = page(null, async (url, options) => {
+    paths.push(String(url));
     if (url===path) return valid();
-    if (String(url)==="/_api/") return Response.json({result:"rp2.invited"});
-    return new Response(null,{status:404});
+    const body = JSON.parse(options.body);
+    assert.equal(body.method,"routepanel_center.sh");
+    assert.equal(body.params[0],"direct");
+    assert.deepEqual(body.fields,{});
+    calls++;
+    return encodeReply({...paired, Code:"idle"});
   });
-  // The real page shows the enroll screen after its initial status read.
   await el("read").onclick();
-  paths.length = 0;
-  const done = el("pair").onclick();
-  const note = el("note");
-  assert.match(note.textContent,/正在配对/);
-  assert.equal(el("pair").textContent,"正在配对…");
-  assert.equal(el("pair").disabled,true);
-  assert.equal(note.inert,false);
-  const ancestors = [];
-  for (let node = note.parentNode; node && node.tagName; node = node.parentNode) {
-    ancestors.push(node.tagName);
-    assert.equal(node.hasAttribute("inert"), false, `<${node.tagName.toLowerCase()}> ancestor of #note must not be inert`);
-  }
-  assert.ok(ancestors.includes("MAIN"), "center.html places #note under <main>");
-  assert.equal(note.closest("[inert]"), null, "#note must stay outside inert regions");
-  assert.equal(el("pair").closest("[inert]"), el("enroll"), "the disabled panel is inert while pairing");
-  await done;
-  assert.equal(el("pair").textContent,"配对此浏览器");
-  assert.deepEqual(paths,[path,"/_api/","/user/routepanel-enroll.asp"]);
-  assert.match(el("note").textContent,/邀请.*已使用/);
-  assert.equal(el("enroll").hidden,true);
-  assert.equal(el("read").hidden,false);
+  assert.equal(calls,1);
+  assert.deepEqual(paths,[path,"/_api/"]);
+  assert.equal(paths.some(p => p.includes("routepanel-enroll")),false);
+  assert.equal(el.puts.length,0,"no browser key is stored");
+  assert.equal(el("overview").hidden,false);
+  assert.equal(el("heading").textContent,"网络总览");
+  assert.equal(el("badge").textContent,"本机代理运行中");
+  assert.equal(pageHtml.includes('id="pair"'),false);
+  assert.equal(pageHtml.includes('id="enroll"'),false);
+  assert.equal(/配对|indexedDB|crypto\.subtle\.(importKey|generateKey|deriveBits|encrypt|decrypt)/.test(pageHtml),false);
 });
 
 test("review shows the fixed risk warning only for risky nodes before confirmation", async () => {
-  const key = await webcrypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
   const warning = "该节点跳过证书校验或未启用传输 TLS，连接可能被监听或篡改。确认即表示你已知晓风险。";
   const base = {Code:"preview",Revision:1,Running:true,Ready:true,Known:true,Count:1,Selected:0,Protocol:"vmess",Local:false,HTTP:false};
   for (const risk of [false,true]) {
-    const el = page(key, async (url,options) => {
+    const el = page(null, async (url,options) => {
       if (url===path) return valid();
-      const body = JSON.parse(options.body);
-      const [verb,packet] = body.params;
-      if (verb==="challenge") return Response.json({result:"rp2."+"a".repeat(32)});
-      const request = await openRequest(key,packet);
+      const [verb,packet] = JSON.parse(options.body).params;
+      assert.equal(verb,"direct");
+      const request = decodeRequest(packet);
       const preview = {Protocols:["vmess"],Index:0,Excluded:0,Expires:Date.now()+60000,Confirm:"c".repeat(32),Checked:true,Risk:risk};
-      return answer(key,packet,{...base,Preview:preview,Operation:request.Operation});
+      return encodeReply({...base,Preview:preview,Operation:request.Operation});
     });
     await el("read").onclick();
     assert.equal(el("review").hidden,false);
@@ -483,20 +432,18 @@ function routerState(extra = {}) {
 }
 
 async function session(views) {
-  const key = await webcrypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
   const calls = [];
   let n = 0;
-  const el = page(key, async (url, options) => {
+  const el = page(null, async (url, options) => {
     if (url===path) return valid();
-    const body = JSON.parse(options.body);
-    const [verb,packet] = body.params;
-    if (verb==="challenge") return Response.json({result:"rp2."+"a".repeat(32)});
-    const request = await openRequest(key,packet);
+    const [verb,packet] = JSON.parse(options.body).params;
+    assert.equal(verb,"direct");
+    const request = decodeRequest(packet);
     calls.push(request);
     if (request.Data && request.Size) {
       const size = Uint8Array.from(atob(request.Data), c => c.charCodeAt(0)).length;
       if (request.Offset + size < request.Size) {
-        return answer(key,packet,{Code:"received",Operation:request.Operation,Offset:request.Offset+size});
+        return encodeReply({Code:"received",Operation:request.Operation,Offset:request.Offset+size});
       }
     }
     const picked = views[Math.min(n, views.length-1)];
@@ -509,7 +456,7 @@ async function session(views) {
     } else {
       reply.Operation = request.Operation;
     }
-    return answer(key,packet,reply);
+    return encodeReply(reply);
   });
   await el("read").onclick();
   return {el,calls};

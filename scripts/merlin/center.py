@@ -1,4 +1,4 @@
-"""Build the independent paired edition for the ASUS software center."""
+"""Build the router-admin-page edition for the ASUS software center."""
 import base64
 import hashlib
 import json
@@ -64,17 +64,16 @@ check_payload remaining
 prepare_center /koolshare/bin/routepanel-center.tar.gz || exit 1
 "$manager" lock-install || exit 1""",
         "HELPER": '"$manager"',
-        "GUARD": """[ ! -e scripts/routepanel_read.sh ] && [ ! -L scripts/routepanel_read.sh ] || fail '请先核对旧版。'
-grant=/tmp/var/wwwext/routepanel-enroll.asp""",
+        "GUARD": """[ ! -e scripts/routepanel_read.sh ] && [ ! -L scripts/routepanel_read.sh ] || fail '请先核对旧版。'""",
         "FREE": r'NF>=5 && $(NF-1) ~ /%$/ && $(NF-2) ~ /^[0-9]+$/ {v=$(NF-2);n++} END{if(n!=1)exit 1;print v}',
-        "INIT": '"$manager" init-center >/dev/null 2>&1 || fail "无法准备本机配对。"',
+        "INIT": '"$manager" init-center >/dev/null 2>&1 || fail "无法准备本机目录。"',
         "FINISH": '    verify ' + digest(manager) + """ "$manager" complete
     rm -f "$manager" || exit 1
     rmdir "$work/engine/even" "$work/engine/odd" "$work/engine" "$work/broker" "$work" 2>/dev/null || :
     rmdir /jffs/routepanel-center/state /jffs/routepanel-center 2>/dev/null || :""",
         "CLEAN": """    "$manager" remove-center || { echo 'RoutePanel 正在工作或状态未确认。请先在插件中停止服务。'; exit 1; }""",
-        "VERSION": "0.4.0", "DESC": "订阅管理、本机代理与路由模式。需要浏览器配对。",
-        "SUCCESS": "RoutePanel 0.4.0 已安装。已有配对请用原浏览器打开，首次使用请在十分钟内配对。",
+        "VERSION": "0.4.0", "DESC": "订阅管理、本机代理与路由模式。通过路由器管理页使用。",
+        "SUCCESS": "RoutePanel 0.4.0 已安装。重新打开路由器管理页即可使用。",
     }, reserve=(256 << 10, 768 << 10, 768 << 10, 64, 48 << 10, 48 << 10, 1024))
     return archive(files, "routepanel")
 

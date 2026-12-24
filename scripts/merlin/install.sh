@@ -55,7 +55,6 @@ fi
 prior=$(dbus list softcenter_module_routepanel_) || fail '无法读取软件中心。'
 [ -z "$prior" ] || fail '已有注册记录。'
 @GUARD@
-[ ! -e "$grant" ] && [ ! -L "$grant" ] || fail '已有同名验证页。'
 free=$(df -k /jffs | awk '@FREE@')
 case "$free" in ''|*[!0-9]*) fail '无法读取空间。';; esac
 [ "$free" -ge 13312 ] || fail '需保留至少 8 MiB 空间。'

@@ -131,7 +131,8 @@ def build(public_file):
         "PREPARE": "", "HELPER": "/tmp/routepanel/bin/routepanel",
         "PAYLOAD": "bin/routepanel scripts/routepanel_read.sh res/icon-routepanel.png webs/Module_routepanel.asp",
         "GUARD": """[ ! -e /tmp/routepanel-live ] && [ ! -L /tmp/routepanel-live ] || fail '已有运行目录。'
-grant=/tmp/var/wwwext/routepanel-check.asp""",
+grant=/tmp/var/wwwext/routepanel-check.asp
+[ ! -e "$grant" ] && [ ! -L "$grant" ] || fail '已有同名验证页。'""",
         "FREE": "END{print $(NF-2)}",
         "INIT": "bin/routepanel init-viewer >/dev/null 2>&1 || fail '无法在内存中初始化 ARMv7 验证页。'",
         "DESC": "访问验证版。私有采样已关闭，不读取流量或节点。",

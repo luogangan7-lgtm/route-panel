@@ -65,24 +65,24 @@ func TestPanelReply(t *testing.T) {
 	}
 }
 
-func TestPanelRPCRejectsBeforeExchange(t *testing.T) {
-	files := func(t *testing.T) (center.Files, string) {
+func TestPanelRPCRejectsBeforeDispatch(t *testing.T) {
+	files := func(t *testing.T) center.Files {
 		t.Helper()
 		root := t.TempDir()
-		f := center.Files{Home: filepath.Join(root, "home"), Run: filepath.Join(root, "run"), Grant: filepath.Join(root, "grant")}
+		f := center.Files{Home: filepath.Join(root, "home"), Run: filepath.Join(root, "run")}
 		for _, dir := range []string{f.Home, f.Run} {
 			if os.Mkdir(dir, 0700) != nil {
 				t.Fatal("mkdir")
 			}
 		}
-		return f, filepath.Join(f.Run, "challenge")
+		return f
 	}
 	for _, tc := range []struct {
 		name  string
 		input func() io.Reader
 		lock  func(*testing.T) func() bool
 	}{
-		{"shared lock busy", func() io.Reader { return strings.NewReader("0") },
+		{"shared lock busy", func() io.Reader { return strings.NewReader("e30") },
 			func(*testing.T) func() bool { return func() bool { return false } }},
 		{"input read failure", func() io.Reader { return iotest.ErrReader(errors.New("read failed")) },
 			func(t *testing.T) func() bool {
@@ -94,46 +94,53 @@ func TestPanelRPCRejectsBeforeExchange(t *testing.T) {
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, challenge := files(t)
+			f := files(t)
 			var replies []string
-			ok := rpcPanel(f, "challenge", "12345678", tc.input(), tc.lock(t), func(id, answer string) bool {
+			ok := rpcPanel(f, "direct", "12345678", tc.input(), tc.lock(t), func(id, answer string) bool {
 				replies = append(replies, id+":"+answer)
 				return true
 			})
 			if !ok || len(replies) != 1 || replies[0] != "12345678:rp2.locked" {
 				t.Fatalf("ok=%v replies=%v", ok, replies)
 			}
-			if _, err := os.Lstat(challenge); !os.IsNotExist(err) {
-				t.Fatal("challenge touched before proving execution", err)
-			}
 			calls := 0
-			if rpcPanel(f, "challenge", "12345678", tc.input(), func() bool { return false },
+			if rpcPanel(f, "direct", "12345678", tc.input(), func() bool { return false },
 				func(_, _ string) bool { calls++; return false }) || calls != 1 {
 				t.Fatalf("delivery failure retried or hidden, calls=%d", calls)
 			}
 		})
 	}
-	f, _ := files(t)
+	f := files(t)
 	var replies []string
-	if !rpcPanel(f, "call", "12345678", strings.NewReader("0"), func() bool { return true },
+	if !rpcPanel(f, "pair", "12345678", strings.NewReader("0"), func() bool { return true },
 		func(id, answer string) bool { replies = append(replies, id+":"+answer); return true }) ||
 		len(replies) != 1 || replies[0] != "12345678:rp2.locked" {
-		t.Fatalf("exchange denial must share the same fixed rejection: %v", replies)
+		t.Fatalf("direct denial must share the same fixed rejection: %v", replies)
 	}
 	calls := 0
-	if rpcPanel(f, "challenge", "1234567", strings.NewReader("0"), func() bool { return true },
+	if rpcPanel(f, "direct", "1234567", strings.NewReader("e30"), func() bool { return true },
 		func(_, _ string) bool { calls++; return true }) || calls != 0 {
 		t.Fatal("invalid request id replied")
 	}
-	g, challenge := files(t)
+	original := dispatchPanel
+	defer func() { dispatchPanel = original }()
+	dispatched := 0
+	dispatchPanel = func(_ center.Files, body []byte) []byte {
+		dispatched++
+		if string(body) != `{"Action":"status"}` {
+			t.Fatal("unexpected command body", string(body))
+		}
+		return []byte("view")
+	}
+	g := files(t)
 	lockCalls := 0
 	replies = nil
-	ok := rpcPanel(g, "challenge", "12345678", strings.NewReader("0"), func() bool { lockCalls++; return true },
+	packet := base64.RawURLEncoding.EncodeToString([]byte(`{"Action":"status"}`))
+	ok := rpcPanel(g, "direct", "12345678", strings.NewReader(packet), func() bool { lockCalls++; return true },
 		func(id, answer string) bool { replies = append(replies, id+":"+answer); return true })
-	token, err := os.ReadFile(challenge)
-	if !ok || err != nil || lockCalls != 1 || len(token) != 32 || len(replies) != 1 ||
-		replies[0] != "12345678:rp2."+string(token) {
-		t.Fatalf("authenticated call reply %v token %q err %v", replies, token, err)
+	if !ok || lockCalls != 1 || dispatched != 1 || len(replies) != 1 ||
+		replies[0] != "12345678:rp2."+base64.RawURLEncoding.EncodeToString([]byte("view")) {
+		t.Fatalf("direct call reply %v dispatched %d lock %d", replies, dispatched, lockCalls)
 	}
 }
 

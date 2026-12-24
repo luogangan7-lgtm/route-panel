@@ -8,6 +8,7 @@
 
 ### 修复
 
+- **取消浏览器配对，改为路由器管理页直接使用**：用户明确要求「能够通过路由器后台进入，还需配对什么浏览器」。移除邀请、挑战、owner、IndexedDB 密钥和页面配对界面；管理页经固定方法 `routepanel_center.sh` 的 `direct` 动作直接传递 base64url JSON 命令，固件 `/_api/` 对未登录请求返回 `-403` 作为授权边界。旧 owner 文件不再读取并保留作回退；HTTP 管理地址仍先转到已开启的 HTTPS 端口。页面 ASP 缩至约 56 KB，Node 测试 104/104，`scripts/dev/verify` 通过。
 - **HTTP 管理地址打开插件被 HTTPS 限制拦住**：从 `http://` 路由器管理页打开插件时，页面因非安全上下文停在「请使用受信任的 HTTPS 管理地址打开插件。」现读取路由器的 `https_lanport` 与 `http_enable`，HTTPS 管理已开启时转到同一主机的 HTTPS 插件页。另一处 HTTPS 管理地址可以单独配对，原配对保留；HTTP 原点仍被拒绝。命令与邀请仍只走 HTTPS 与 WebCrypto。
 - **路由预览页误报「停止后不恢复 / 未接管」**：`panel.decorate` 在预览态只填 `pub.Boot = p.router.boot`，没有带出已保存一代的 `Applied`/`Wired`，前端 `fe()` 便把预览文档的 `Applied=false` 当成已保存状态。现 `panelView` 增加 `SavedBoot`/`SavedApplied`/`SavedWired`（无论预览态还是已保存态都从已保存记录读取，`Wired` 只调用一次）；前端 `fe(e,s)`/`ve(e,s)` 预览摘要与总览统一优先读取已保存状态。Go 红测 `TestRouterPreviewKeepsSavedBootAndApplied` 与前端红测均先失败（缺字段 / 断言不符）后转绿；完整 gate EXIT=0、Node 168/168、配对包 `cfe9d56d…` / 2717265 B。提交 `aec725c`；真机复验待并行车道释放其后 `faf3ba8` 真机作业后进行（当前真机仍处于该包运行中且曾出现「待核对」态，不贸然重装破坏现场）。
 - **防火墙重载后自动装回接管规则（真机 E2E 通过）**：防火墙重建会清掉 RoutePanel 自有链，而旧包只挂 `services-start`；manager 与内核仍在运行、`Applied` 仍为 true 时，开机恢复不会重装规则，`Apply` 也会返回 `busy`。`8a8a58d..faf3ba8` 新增 `firewall-start` 钩子与 `/jffs/scripts/routepanel.fw`，面板在「已套用且内核仍运行」时执行 `Restore`（规则完整则不动，缺失则清理残留并装回）；页面 `Wired` 只在规则完整时为真，`Applied` 仅表示套用记录，不再把记录当作家庭 Wi-Fi 已接管。真机 `/sbin/service restart_firewall` 返回 0，采样见 NAT 6→0→6、mangle 5→0→5、DNS 23453，manager PID 25812 与内核 PID 26159 未变，SSH 保持关闭。

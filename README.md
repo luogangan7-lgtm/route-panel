@@ -2,7 +2,7 @@
 
 管理多条订阅，用订阅池分流，在真实路径上测带宽。面向 ASUS RT-AX82U V2 的中文管理界面。
 
-**[软件中心配对版](docs/engineering/CENTER.md)** 可直接在路由器页面配对浏览器、预览单条订阅、选择节点、启停和回退；路由模式下「订阅管理」可录入多条订阅链接（`router_source_add`/`router_source_remove`；来源可加入节点池）。`engine_memory` / `network_conflict` 页面有一键前置按钮（`router_memory_fix`、`router_conflict_fix`）。本机代理默认关闭。实机试装、家庭终端接管和多来源写回分别验收。
+**[软件中心版](docs/engineering/CENTER.md)** 从路由器管理页直接打开，无需浏览器配对；可预览单条订阅、选择节点、启停和回退；路由模式下「订阅管理」可录入多条订阅链接（`router_source_add`/`router_source_remove`；来源可加入节点池）。`engine_memory` / `network_conflict` 页面有一键前置按钮（`router_memory_fix`、`router_conflict_fix`）。本机代理默认关闭。实机试装、家庭终端接管和多来源写回分别验收。
 
 **[独立运行版](docs/engineering/STANDALONE.md)** 在 Linux 本机直接管理 Mihomo。可预览多来源和分流规则，确认后启动、读取流量及实际出口、回退或停止。自用 ARMv7 包独立校验，默认仅回环，未开放接管家中终端。
 
@@ -29,5 +29,5 @@
 - [项目决策](docs/adr/0001-control-plane.md) · [一手依据](docs/references/PRIMARY.md) · [开发规范](docs/engineering/DEVELOPMENT.md)
 - 在仓库根目录执行 `scripts/dev/verify`。需要 Go 1.26、Node.js 22 或 24、Python 3、POSIX shell 和 OpenSSL。覆盖架构约束、领域样例、只读采集、仪表盘数据、导出交互关系及华硕安装与回退。
 - `go run ./cmd/routepanel --help` 查看用法。`go test -count=1 ./internal/telemetry/... ./cmd/routepanel` 只用本机合成数据，无需设备或真实凭据。
-- [交付使用入口与当前交付态](docs/engineering/BUILD14-DELIVERY-BOOTSTRAP.md#7--交付使用入口面向使用者)（访问、配对、一键前置、六页导航、已知边界与证据索引）。
+- [交付使用入口与当前交付态](docs/engineering/BUILD14-DELIVERY-BOOTSTRAP.md#7--交付使用入口面向使用者)（访问、一键前置、六页导航、已知边界与证据索引）。
 - [设备对照的范围](internal/telemetry/CONTRACT.md#实机对照范围) · [交付门槛](docs/architecture/BASELINE.md#交付门槛)。实机内核接入与部署已在 ASUS RT-AX82U V2（固件 3004.388.10_2）上完成多轮闭环验证，证据见[真机实测记录](docs/engineering/REAL-DEVICE-AX82U-TAKEOVER.md)；整机重启后的注册/配置保留与页面状态读取已实测（不自动开机），IPv6、DNS/WebRTC 泄漏与多终端并发等仍为 UNKNOWN。

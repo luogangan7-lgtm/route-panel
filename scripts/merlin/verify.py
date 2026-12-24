@@ -63,6 +63,8 @@ def verify_center(blob):
     assert b".parityBar" in css and b"#00594F" in css and b"@mintInk@" not in css
     assert b"unsafe-inline" not in html and b'fields:{}' in html and b'type="password"' in html
     assert b"localStorage" not in html and b"sessionStorage" not in html
+    assert b"indexedDB" not in html and b"routepanel-enroll.asp" not in html
+    assert b'id="pair"' not in html and b'id="enroll"' not in html
     assert len(html) <= 65536 and b'type="file"' in html
     assert b'content="center-0.4.0"' in html and b"RoutePanel 0.4.0" in contents["install.sh"]
     for code in (b"feed_address", b"feed_connect", b"feed_certificate", b"feed_redirect", b"feed_denied",
@@ -81,7 +83,8 @@ def verify_center(blob):
     assert b"firewall-restore" in firewall and b"trap '' HUP" in firewall
     method = contents["scripts/routepanel_center.sh"]
     assert b"dbus" not in method and b"nvram" not in method and b"rp2.locked" in method
-    print("Paired edition, ARM release, fixed methods and page hashes OK", digest(blob), len(blob))
+    assert b"in direct)" in method and b"challenge" not in method and b"invite" not in method
+    print("Admin-session edition, ARM release, fixed methods and page hashes OK", digest(blob), len(blob))
 
 
 def verify_portable(tmp):
