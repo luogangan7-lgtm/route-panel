@@ -2587,6 +2587,18 @@ test("v2 subscriptions: shows display Label, supports inline rename, and surface
   assert.equal(ren.SourceID, "sub-a1b2");
   assert.equal(ren.SourceName, "主力日本线");
 
+  // Chinese / spaced custom display name on add must keep SourceID empty so backend derives safe ASCII ID
+  await el("subsAddLink").onclick();
+  el("subName").value = "极速日本 专线";
+  el("subUrl").value = "https://example.invalid/feed";
+  el("subInterval").value = "60";
+  await el("subAddBtn").onclick();
+  for (let i = 0; i < 8 && !calls.some(c => c.Action === "router_source_add"); i++) await new Promise(r => setTimeout(r, 3));
+  const added = calls.find(c => c.Action === "router_source_add");
+  assert.ok(added, "add should send router_source_add");
+  assert.equal(added.SourceID, "");
+  assert.equal(added.SourceName, "极速日本 专线");
+
   const preview = routerState({Code:"preview",
     Preview:{Confirm:"c".repeat(32),Expires:Date.now()+120000,Checked:true},
     Router:{Confirm:"c".repeat(32),Expires:Date.now()+120000,Checked:true,SuggestedName:"日本专线"}
