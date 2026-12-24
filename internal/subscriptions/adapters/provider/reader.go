@@ -30,6 +30,7 @@ type Reader struct {
 	Approved          application.SourceRevision
 	ObservedUnixMilli int64
 	ExpectedSHA256    [32]byte
+	Address           string
 	Response          *http.Response
 }
 
@@ -76,6 +77,15 @@ func (r Reader) consume(id domain.SourceID, online bool) (application.SourceRead
 	if !ok {
 		return empty, nil, FeedUsage
 	}
+	disposition := res.Header.Values("Content-Disposition")
+	if len(disposition) > 1 || len(disposition) == 1 && len(disposition[0]) > 1024 {
+		return empty, nil, FeedFormat
+	}
+	header := ""
+	if len(disposition) == 1 {
+		header = disposition[0]
+	}
+	suggested := SuggestedName(header, r.Address)
 	raw, err := io.ReadAll(io.LimitReader(res.Body, MaxBytes+1))
 	if len(raw) > MaxBytes {
 		return empty, nil, FeedTooLarge
@@ -97,7 +107,7 @@ func (r Reader) consume(id domain.SourceID, online bool) (application.SourceRead
 	return application.SourceReading{
 		Catalog:       application.SourceCatalog{Source: id, Revision: r.Approved.Revision},
 		ContentSHA256: digest, ObservedUnixMilli: r.ObservedUnixMilli,
-		ExpiresUnixMilli: expires, Provider: usage,
+		ExpiresUnixMilli: expires, Provider: usage, SuggestedName: suggested,
 	}, raw, ""
 }
 

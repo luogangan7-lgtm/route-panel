@@ -1783,6 +1783,65 @@ test("subscription management: plain add form calls router_source_add without bu
   assert.equal(add.AllowHTTP,false);
 });
 
+test("subscription name is inferred from the link and can be left blank for the router", async () => {
+  const {el,calls} = await session([routerState()]);
+  await el("subs").onclick();
+  await el("subsAddLink").onclick();
+  el("subUrl").value = "https://worker.example.org/subscribe/secret?token=demo";
+  el("subUrl").oninput();
+  assert.equal(el("subName").value, "worker.example.org", "host becomes a clean suggested name");
+  el("subName").value = "";
+  el("subInterval").value = "60";
+  let add;
+  for (let i=0;i<8 && !add;i++) {
+    await el("subAddBtn").onclick();
+    add = calls.find(call => call.Action==="router_source_add");
+    if (!add) await new Promise(r => setTimeout(r,3));
+  }
+  assert.ok(add, "a blank name must still submit so the router can infer it from the subscription header");
+  assert.equal(add.SourceID, "");
+  assert.equal(add.SourceURL, "https://worker.example.org/subscribe/secret?token=demo");
+});
+
+test("subscription preview surfaces the sanitized auto-detected name", async () => {
+  const {el} = await session([routerState({Code:"preview",Router:{SuggestedName:"日本竞速",Confirm:"c".repeat(32),Expires:Date.now()+120000}})]);
+  await el("read").onclick();
+  await el("subs").onclick();
+  assert.match(flat(el("moreBody")),/已自动识别订阅名称：日本竞速/);
+  assert.doesNotMatch(flat(el("moreBody")),/secret\.example/);
+});
+
+test("proxy page offers test-all, group fastest delay and unpin", async () => {
+  const view = routerState({Router:{NodeGroups:[
+    {Index:0,Label:"日本竞速",Source:"feed",Members:[0,1]},
+    {Index:1,Label:"美国竞速",Source:"feed",Members:[2]}
+  ]}});
+  view.Observe = {
+    State:"observed", Version:"v1.19.35", PID:321,
+    Exit:{State:"observed",Group:"ENTRY",Now:"feed:01",Kind:"selector"},
+    Groups:{State:"observed",Items:[
+      {ID:"ENTRY",Kind:"Selector",Members:2,Now:"feed:01",NowState:"observed"},
+      {ID:"auto",Kind:"URLTest",Members:3,Now:"feed:01",NowState:"observed"}
+    ]},
+    Providers:{State:"observed",Items:[
+      {ID:"feed",Vehicle:"http",Status:"ready",Nodes:3,Health:[
+        {ID:"feed:01",DelayMS:224,CheckedMS:1},{ID:"feed:02",DelayMS:248,CheckedMS:1}
+      ]}
+    ]}
+  };
+  const {el,calls} = await session([view,view,view]);
+  await el("pool").onclick();
+  const text = flat(el("moreBody"));
+  assert.match(text, /全部测速/);
+  assert.match(text, /日本竞速/);
+  assert.match(text, /最快 224 ms/);
+  assert.match(text, /取消固定/);
+  await el("poolTestAll").onclick();
+  assert.ok(calls.some(call => call.Action==="observe_delay"), "全部测速应对当前订阅节点发起延迟探测");
+  await el("poolUnpin").onclick();
+  assert.ok(calls.some(call => call.Action==="observe_auto"), "取消固定应恢复自动选最快");
+});
+
 test("subscription management: switching the current subscription asks before router_pool_set", async () => {
   const observed = observeState();
   const {el,calls} = await session([{...routerState({Router:{Pools:[{ID:"manual",Type:"select",Sources:["home"]},{ID:"auto",Type:"url-test",Sources:["home"],Interval:300,Tolerance:50,Timeout:5000}]}}), Observe:observed.Observe}]);
@@ -2372,3 +2431,44 @@ test("overview sampling reuses a recently verified ASP instead of refetching eve
   await el("read").onclick();
   assert.equal(asp(), 2, "explicit manual recheck still verifies ASP before decrypting");
 });
+
+test("expired router admin login page asks for re-login instead of HTTPS or pending", async () => {
+  const login = "<HTML><HEAD><script>window.top.location.href='/Main_Login.asp';</script></HEAD></HTML>";
+  const {el} = await session([routerState()]);
+  await el("read").onclick();
+  el.urls.length = 0;
+  const expired = page(null, async url => {
+    if (url === path) return new Response(login, {status:200});
+    return Response.json({result:-403});
+  });
+  await expired("read").onclick();
+  assert.match(expired("note").textContent, /重新登录/);
+  assert.doesNotMatch(expired("note").textContent, /请使用受信任的 HTTPS|结果未确认/);
+  assert.equal(expired("badge").textContent, "会话过期");
+});
+
+test("software center -403 means the admin session expired", async () => {
+  let calls = 0;
+  const el = page(null, async (url, options) => {
+    if (url === path) return valid();
+    assert.equal(JSON.parse(options.body).params[0], "direct");
+    return calls++ ? Response.json({result:-403}) : encodeReply(routerState());
+  });
+  await el("read").onclick();
+  assert.equal(el("heading").textContent, "网络总览");
+  await el("read").onclick();
+  assert.match(el("note").textContent, /重新登录/);
+  assert.equal(el("badge").textContent, "会话过期");
+  assert.equal(el("heading").textContent, "网络总览", "keep the last view instead of switching to a generic pending page");
+});
+
+test("an explicit action hitting rp2.locked reports busy instead of unknown", async () => {
+  const el = page(null, async (url, options) => {
+    if (url === path) return valid();
+    return Response.json({result:"rp2.locked"});
+  });
+  await el("read").onclick();
+  assert.match(el("note").textContent, /已有操作正在进行/);
+  assert.doesNotMatch(el("note").textContent, /结果未确认/);
+});
+

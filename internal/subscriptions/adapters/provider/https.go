@@ -153,7 +153,7 @@ func (a HTTPSApproval) receive(parent context.Context, id domain.SourceID, addre
 	if len(res.Trailer) != 0 {
 		return FeedIncomplete
 	}
-	reader := Reader{Approved: a.Catalog, ObservedUnixMilli: time.Now().UnixMilli(), ExpectedSHA256: a.BodySHA256, Response: res}
+	reader := Reader{Approved: a.Catalog, ObservedUnixMilli: time.Now().UnixMilli(), ExpectedSHA256: a.BodySHA256, Address: address, Response: res}
 	reading, raw, problem := reader.consume(id, online)
 	if problem != "" {
 		return problem

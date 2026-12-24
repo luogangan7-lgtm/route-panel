@@ -6,12 +6,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/coreconfig"
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/routernet"
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/standalone"
+	"github.com/luogangan7-lgtm/route-panel/internal/subscriptions/adapters/provider"
 )
 
 // Ports match the version-1 loopback profile. Nothing in the document can move
@@ -128,21 +131,37 @@ func fixMemoryPrecondition() error {
 var errNetworkConflict = errors.New("network_conflict")
 
 type routerDraft struct {
-	profile  json.RawMessage
-	summary  routerPublic
-	source   center.Source
-	confirm  string
-	expires  int64
-	revision uint64
-	boot     bool
-	checked  bool
-	rollback bool
-	toV1     bool
+	profile       json.RawMessage
+	summary       routerPublic
+	source        center.Source
+	confirm       string
+	expires       int64
+	revision      uint64
+	boot          bool
+	checked       bool
+	rollback      bool
+	toV1          bool
+	suggestedName string
 }
 
 type routerSourceView struct {
 	ID, Type string
 	Nodes    int `json:",omitempty"`
+}
+
+var sourceIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+
+// autoSourceName derives a stable private source ID and a sanitized display
+// label from the subscription's Content-Disposition or hostname. The ID never
+// contains the raw name or address, so database and config files cannot leak
+// credentials even when a provider puts them in a header.
+func autoSourceName(header, address string) (string, string) {
+	label := provider.SuggestedName(header, address)
+	if label == "" {
+		return "", ""
+	}
+	sum := sha256.Sum256([]byte(label + "\x00" + address))
+	return "sub-" + hex.EncodeToString(sum[:4]), label
 }
 
 type routerPoolView struct {
@@ -165,6 +184,7 @@ type routerPublic struct {
 	Boot, Applied, DNS, Wired bool
 	DNSHost                   string `json:",omitempty"`
 	DNSPort                   int    `json:",omitempty"`
+	SuggestedName             string `json:",omitempty"`
 	Rules                     int
 	Sources                   []routerSourceView
 	Pools                     []routerPoolView
@@ -549,6 +569,7 @@ func (p *panel) decorate(v *panelView, change string) {
 			}
 		} else {
 			pub := p.router.summary
+			pub.SuggestedName = p.router.suggestedName
 			pub.Confirm, pub.Expires = p.router.confirm, p.router.expires
 			pub.Checked, pub.Rollback = p.router.checked, p.router.rollback
 			pub.Boot = p.router.boot
@@ -664,7 +685,19 @@ func (p *panel) routerSourceAdd(c panelCommand, prev standalone.Reply) string {
 	if json.Unmarshal(prof.Sources, &sources) != nil {
 		return "router_rejected"
 	}
-	if len(sources) >= 64 || c.SourceID == "" || c.SourceURL == "" || c.SourceInterval < 300 || c.SourceInterval > 86400 {
+	suggestedName := ""
+	if c.SourceID == "" && c.SourceURL != "" {
+		receipt, err := p.load(panelCommand{Action: "router_source_add", Link: c.SourceURL, AllowHTTP: c.AllowHTTP, Revision: prev.Revision})
+		if err != nil {
+			return feedFailureCode(p.problem)
+		}
+		id, label := autoSourceName(receipt.preview.SuggestedName, c.SourceURL)
+		if id == "" {
+			return "router_source"
+		}
+		c.SourceID, suggestedName = id, label
+	}
+	if len(sources) >= 64 || c.SourceID == "" || !sourceIDPattern.MatchString(c.SourceID) || c.SourceURL == "" || c.SourceInterval < 300 || c.SourceInterval > 86400 {
 		return "router_source"
 	}
 	for _, raw := range sources {
@@ -697,7 +730,16 @@ func (p *panel) routerSourceAdd(c panelCommand, prev standalone.Reply) string {
 		}
 		prof.Pools = pools
 	}
-	return p.routerSourcePreview(prof, rec.Boot, c.AllowHTTP, prev)
+	if len(c.SourcePools) == 0 {
+		if next, enabled := routerDefaultAuto(prof, c.SourceID); enabled {
+			prof = next
+		}
+	}
+	code := p.routerSourcePreview(prof, rec.Boot, c.AllowHTTP, prev)
+	if code == "preview" && p.router != nil {
+		p.router.suggestedName = suggestedName
+	}
+	return code
 }
 
 // routerSourceRemove removes one source from the confirmed router profile and
@@ -938,6 +980,30 @@ func (p *panel) routerAutoEnable(c panelCommand, prev standalone.Reply) string {
 		return code
 	}
 	return p.routerSourcePreview(next, boot, false, prev)
+}
+
+// routerDefaultAuto gives a newly added subscription the same "AUTO picks the
+// fastest node" policy as standard Clash clients, but only when the confirmed
+// profile has no url-test pool yet. Existing auto policies are never replaced.
+func routerDefaultAuto(prof routerProfile, source string) (routerProfile, bool) {
+	var pools []map[string]any
+	if json.Unmarshal(prof.Pools, &pools) != nil {
+		return prof, false
+	}
+	for _, pool := range pools {
+		if pool["type"] == "url-test" {
+			return prof, false
+		}
+	}
+	next, code := routerEnsureAuto(prof, source)
+	if code != "" {
+		return prof, false
+	}
+	next, code = setAutoFilter(next, source, "")
+	if code != "" {
+		return prof, false
+	}
+	return next, true
 }
 
 func routerEnsureAuto(prof routerProfile, source string) (routerProfile, string) {
