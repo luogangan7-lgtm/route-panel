@@ -2368,8 +2368,15 @@ test("route preview reports the saved boot/wired state, not the preview document
   assert.equal(el("routerApplied").textContent,"已记录套用");
   assert.equal(el("lan").textContent,"已记录套用");
   await el("read").onclick();
-  assert.match(el("routeDigest").textContent,/开机：重启后恢复/,"预览页应显示已保存的开机恢复状态");
-  assert.match(el("routeDigest").textContent,/网络：已记录套用/,"预览页应显示已保存的接线状态");
+  assert.equal(el("overview").hidden,false,"a status read must stay on the current overview");
+  assert.equal(el("routeReview").hidden,true);
+  assert.equal(el("route").hidden,false);
+  assert.equal(el("route").textContent,"路由预览");
+  assert.match(el("note").textContent,/路由预览待处理/);
+  await el("route").onclick();
+  assert.equal(el("routeReview").hidden,false);
+  assert.match(el("routeDigest").textContent,/开机：重启后恢复/,"preview shows saved boot state");
+  assert.match(el("routeDigest").textContent,/网络：已记录套用/,"preview shows saved wired state");
   assert.equal(el("routeDigest").textContent.includes("停止后不恢复"),false);
   assert.equal(el("routeDigest").textContent.includes("未接管"),false);
 });
