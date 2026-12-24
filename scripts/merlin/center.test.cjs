@@ -2282,3 +2282,28 @@ test("a later canceled status keeps the overview open", async () => {
   assert.equal(el("overview").hidden, false);
   assert.equal(el("router").hidden, true);
 });
+
+test("使用节点 lists the current exit first and omits an empty group card", async () => {
+  const observed = observeState();
+  observed.Observe.Exit = {State:"observed", Group:"manual", Now:"feed:02", Kind:"Selector"};
+  observed.Observe.Providers.Items = [
+    {ID:"feed", Vehicle:"http", Status:"ready", Nodes:2, Health:[{ID:"feed:01", DelayMS:35, CheckedMS:1},{ID:"feed:02", DelayMS:90, CheckedMS:1}]}
+  ];
+  const {el} = await session([{...routerState({Router:{Pools:[{ID:"manual",Type:"select",Sources:["feed"]},{ID:"auto",Type:"url-test",Sources:["feed"],Interval:300,Tolerance:0,Timeout:5000}]}}), Observe:observed.Observe}]);
+  await el("pool").onclick();
+  const rows = [];
+  const walk = node => {
+    const cls = node.getAttribute && node.getAttribute("class") || "";
+    if (cls.split(/\s+/).includes("row") && /延迟/.test(node.textContent)) rows.push(node.textContent);
+    for (const child of node.children || []) walk(child);
+  };
+  walk(el("moreBody"));
+  assert.equal(rows.length, 2);
+  assert.match(rows[0], /^节点 03/, "当前出口应排在节点列表最前");
+  assert.match(rows[0], /当前出口/);
+  assert.match(rows[1], /^节点 02/);
+  const text = flat(el("moreBody"));
+  assert.equal(text.includes("没有可单独选择的节点组"), false, "没有节点组时不应再占一张空卡片");
+  assert.equal(el("nodeSearch").placeholder, "搜索这条订阅里的节点");
+  assert.doesNotMatch(text, /(^|[^\d])0 ms/);
+});
