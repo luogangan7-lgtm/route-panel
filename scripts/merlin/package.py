@@ -16,6 +16,11 @@ source = Path(__file__).resolve().parent
 root = source.parents[1]
 _overlays = []
 
+# Per-component build gates for the router-admin-page package.
+# Baseline at 8d4f7f2: center archive 2,681,122 B; outer package 2,724,835 B.
+CENTER_ARCHIVE_LIMIT = 2_681_122 + 16 * 1024  # 2,697,506 B
+PACKAGE_LIMIT = 2_724_835 + 16 * 1024  # 2,741,219 B
+
 
 def _toolchain_source(goroot, rel):
     direct = goroot / rel
@@ -99,10 +104,26 @@ def armv7_env(base, arena=False):
 
 
 _device_env = {"GOTOOLCHAIN": "local", "GOWORK": "off", "CGO_ENABLED": "0"}
-env = armv7_env({**os.environ, **_device_env})
-center_env = armv7_env({**os.environ, **_device_env}, arena=True)
-env.pop("ROUTEPANEL_MIHOMO_TOKEN", None)
-center_env.pop("ROUTEPANEL_MIHOMO_TOKEN", None)
+
+
+def _device_envs():
+    if "env" not in globals():
+        base = armv7_env({**os.environ, **_device_env})
+        center = armv7_env({**os.environ, **_device_env}, arena=True)
+        base.pop("ROUTEPANEL_MIHOMO_TOKEN", None)
+        center.pop("ROUTEPANEL_MIHOMO_TOKEN", None)
+        globals()["env"] = base
+        globals()["center_env"] = center
+    return globals()["env"], globals()["center_env"]
+
+
+def __getattr__(name):
+    # Importing this module for size-gate checks must not require the Go toolchain.
+    if name == "env":
+        return _device_envs()[0]
+    if name == "center_env":
+        return _device_envs()[1]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def digest(data):
@@ -116,15 +137,16 @@ def build(public_file):
     if not re.fullmatch("[0-9a-f]{64}", key) or key == "0"*64:
         raise ValueError("invalid public key")
     verifier = "github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/merlin.viewerKey"
+    build_env = _device_envs()[0]
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(tmp) / "routepanel"
         subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-mod=readonly", "-tags=routepanel_trial",
                         f"-ldflags=-s -w -X {verifier}={key}", "-o", binary, "./cmd/routepanel"],
-                       cwd=root, env={**env, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7"}, check=True)
+                       cwd=root, env={**build_env, "GOOS": "linux", "GOARCH": "arm", "GOARM": "7"}, check=True)
         files = {"bin/routepanel": binary.read_bytes()}
     files["webs/Module_routepanel.asp"] = subprocess.check_output(
         ["go", "run", "-trimpath", "-buildvcs=false", "-mod=readonly", "./cmd/routepanel", "device-page"],
-        cwd=root, env=env)
+        cwd=root, env=build_env)
     files["res/icon-routepanel.png"] = (source / "icon-routepanel.png").read_bytes()
     files["scripts/routepanel_read.sh"] = (source / "routepanel_read.sh").read_bytes()
     installers(files, {
@@ -175,6 +197,17 @@ def installers(files, values, reserve=()):
         raise ValueError("exceeds 5 MiB device budget")
 
 
+def check_archive_budget(directory, size):
+    if directory == "routepanel-center":
+        label, limit = "center archive", CENTER_ARCHIVE_LIMIT
+    elif directory == "routepanel":
+        label, limit = "outer package", PACKAGE_LIMIT
+    else:
+        return
+    if size > limit:
+        raise ValueError(f"{label} {size} bytes exceeds {limit} byte budget")
+
+
 def archive(files, directory):
     buf = io.BytesIO()
     with tarfile.open(mode="w", fileobj=buf, format=tarfile.USTAR_FORMAT) as tar:
@@ -183,7 +216,9 @@ def archive(files, directory):
             m.size = len(data)
             m.mode = 0o755 if name.endswith(".sh") or name.startswith("bin/") else 0o644
             tar.addfile(m, io.BytesIO(data))
-    return gzip.compress(buf.getvalue(), compresslevel=9, mtime=0)
+    blob = gzip.compress(buf.getvalue(), compresslevel=9, mtime=0)
+    check_archive_budget(directory, len(blob))
+    return blob
 
 
 if __name__ == "__main__":
