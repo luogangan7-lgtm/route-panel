@@ -992,12 +992,56 @@ func routerDefaultAuto(prof routerProfile, source string) (routerProfile, bool) 
 	}
 	for _, pool := range pools {
 		if pool["type"] == "url-test" {
-			return prof, false
+			if sources, _ := pool["sources"].([]any); len(sources) > 0 {
+				for _, member := range sources {
+					if member == source {
+						return prof, false
+					}
+				}
+			}
 		}
 	}
 	next, code := routerEnsureAuto(prof, source)
 	if code != "" {
-		return prof, false
+		// An existing selector or an occupied "auto" id can prevent the
+		// generic helper from adding a second pool. Keep the selector and add
+		// a source-specific url-test member instead; never add DIRECT here.
+		id := "auto-" + source
+		used := map[string]bool{}
+		for _, pool := range pools {
+			if got, _ := pool["id"].(string); got != "" {
+				used[got] = true
+			}
+		}
+		for used[id] {
+			id += "-x"
+		}
+		pools = append(pools, map[string]any{"id": id, "type": "url-test", "sources": []any{source}, "interval": 300, "tolerance": 0, "timeout": 5000})
+		groups := []map[string]any{}
+		if len(prof.Groups) == 0 || json.Unmarshal(prof.Groups, &groups) != nil {
+			return prof, false
+		}
+		attached := false
+		for _, group := range groups {
+			if group["id"] != prof.Fallback {
+				continue
+			}
+			proxies, _ := group["proxies"].([]any)
+			proxies = append(proxies, id)
+			group["proxies"] = proxies
+			attached = true
+		}
+		if !attached {
+			return prof, false
+		}
+		var err error
+		if prof.Pools, err = json.Marshal(pools); err != nil {
+			return prof, false
+		}
+		if prof.Groups, err = json.Marshal(groups); err != nil {
+			return prof, false
+		}
+		next = prof
 	}
 	next, code = setAutoFilter(next, source, "")
 	if code != "" {
@@ -1102,6 +1146,9 @@ func (p *panel) routerUseSource(c panelCommand, prev standalone.Reply) string {
 		return "router_pool"
 	}
 	prof.Pools = raw
+	if next, enabled := routerDefaultAuto(prof, c.SourceID); enabled {
+		prof = next
+	}
 	return p.routerSourcePreview(prof, boot, false, prev)
 }
 
