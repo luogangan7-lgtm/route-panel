@@ -106,22 +106,20 @@ func TestPanelStatusReturnsWhenManagerStatusExceedsBudget(t *testing.T) {
 	}
 }
 
-func loaderPath(t *testing.T) string {
+func loaderText(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join("..", "..", "scripts", "merlin", "center-loader.sh")
-	if _, err := os.Stat(path); err != nil {
-		t.Fatal(err)
+	if raw, err := os.ReadFile(path); err == nil && string(raw) != embeddedCenterLoader {
+		t.Fatal("embedded center-loader.sh is stale")
 	}
-	return path
+	if embeddedCenterLoader == "" || !strings.Contains(embeddedCenterLoader, "digest_is()") {
+		t.Fatal("embedded center-loader.sh is missing")
+	}
+	return embeddedCenterLoader
 }
 
-func extractDigestIs(t *testing.T, loader string) string {
+func extractDigestIs(t *testing.T, text string) string {
 	t.Helper()
-	raw, err := os.ReadFile(loader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(raw)
 	start := strings.Index(text, "    digest_is() {")
 	if start < 0 {
 		t.Fatal("digest_is missing")
@@ -157,7 +155,7 @@ func runDigestIs(t *testing.T, digestIs, file, want, pathEnv string) (int, time.
 }
 
 func TestPanelPrepareCenterRejectsHashMismatch(t *testing.T) {
-	digestIs := extractDigestIs(t, loaderPath(t))
+	digestIs := extractDigestIs(t, loaderText(t))
 	dir := t.TempDir()
 	file := filepath.Join(dir, "manager")
 	if err := os.WriteFile(file, []byte("manager-bytes"), 0600); err != nil {
@@ -180,7 +178,7 @@ func TestPanelPrepareCenterRejectsHashMismatch(t *testing.T) {
 }
 
 func TestPanelPrepareCenterHashTimeoutFails(t *testing.T) {
-	digestIs := extractDigestIs(t, loaderPath(t))
+	digestIs := extractDigestIs(t, loaderText(t))
 	dir := t.TempDir()
 	file := filepath.Join(dir, "manager")
 	if err := os.WriteFile(file, []byte("manager-bytes"), 0600); err != nil {
