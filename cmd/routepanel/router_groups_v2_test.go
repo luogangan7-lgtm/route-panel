@@ -65,7 +65,7 @@ func TestRouterDisplayNodeLabelRejectsUnsafeNames(t *testing.T) {
 	unsafe := []string{
 		"", strings.Repeat("a", 49), "bad\x07name", "scheme://hidden", "name@host",
 		"edge.example.com", "192.0.2.8/path", "12345678-1234-1234-1234-123456789abc", "access token",
-		"password hint", "secret label",
+		"password hint", "secret label", "bad\u202ename", "bad\u2066name",
 	}
 	for _, raw := range unsafe {
 		feed, ok := parseCachedFeed([]byte("proxies:\n  - {name: '" + strings.ReplaceAll(raw, "'", "''") + "', type: ss}\n"))
@@ -86,8 +86,11 @@ func TestRouterDisplayNodeLabelRejectsUnsafeNames(t *testing.T) {
 	}
 }
 
-func TestRouterDisplayNodeLabelKeepsReadablePunctuation(t *testing.T) {
-	names := []string{"Tokyo + Seoul", "香港|01", "US/01", "JP#01", "节点—01", "节点–01", "节点＋01", "节点【01】", "节点（01）", "节点「01」", "节点★01", "节点×01"}
+func TestRouterDisplayNodeLabelKeepsReadableUnicodeClasses(t *testing.T) {
+	names := []string{
+		"Tokyo + Seoul", "香港|01", "US/01", "JP#01", "节点—01", "节点–01", "节点＋01",
+		"节点【01】", "节点（01）", "节点「01」", "节点★01", "节点×01", "Cafe\u0301", "❤️", "👩\u200d💻", "node²",
+	}
 	var source strings.Builder
 	source.WriteString("proxies:\n")
 	for _, name := range names {

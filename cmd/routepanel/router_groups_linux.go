@@ -217,7 +217,10 @@ func displayNodeLabel(name string) string {
 		return ""
 	}
 	for _, r := range name {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) {
+		if unicode.In(r, unicode.Cf) && r != '\u200d' {
+			return ""
+		}
+		if unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsMark(r) || r == '\u200d' {
 			continue
 		}
 		return ""
