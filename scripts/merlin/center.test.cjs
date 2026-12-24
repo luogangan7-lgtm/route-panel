@@ -2446,6 +2446,7 @@ test("expired router admin login page asks for re-login instead of HTTPS or pend
   assert.match(expired("note").textContent, /重新登录/);
   assert.doesNotMatch(expired("note").textContent, /请使用受信任的 HTTPS|结果未确认/);
   assert.equal(expired("badge").textContent, "会话过期");
+  assert.equal(expired("read").hidden, false);
 });
 
 test("software center -403 means the admin session expired", async () => {
@@ -2704,4 +2705,49 @@ test("packaged admin page stays within the 65536 byte ASP budget", () => {
   assert.equal(/@[A-Z]+@/.test(built) || built.includes("<%"), false);
   const bytes = Buffer.byteLength(built, "utf8");
   assert.ok(bytes <= 65536, "packaged admin page is " + bytes + " bytes (limit 65536)");
+});
+
+test("a failed background status sample shows a warning and the recheck button", async () => {
+  const {el, calls} = await session([
+    routerState(),
+    () => { throw new Error("sample offline"); }
+  ]);
+  assert.equal(el("read").hidden, true);
+  await el("subs").onclick();
+  const statuses = () => calls.filter(call => call.Action === "status").length;
+  for (let i = 0; i < 160 && statuses() < 2; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(statuses() >= 2, true, "background sample should have run");
+  for (let i = 0; i < 100 && el("read").hidden; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(el("read").hidden, false, "failed background sample must show recheck");
+  assert.equal(el("note").hidden, false, "failed background sample must show a warning");
+  assert.ok(el("note").textContent.length > 0);
+  assert.match(el("note").textContent, /结果未确认|重新核对/);
+  assert.equal(el("badge").textContent, "待核对");
+});
+
+test("background status sampling keeps subscription add and rename drafts", async () => {
+  const {el, calls} = await session([routerState(), routerState()]);
+  await el("subs").onclick();
+  await el("subsAddLink").onclick();
+  await el("subs-rename-0").onclick();
+  el("subName").value = "草稿名称";
+  el("subUrl").value = "https://draft.example/sub";
+  el("subInterval").value = "120";
+  el("subAllowHTTP").checked = true;
+  el("subs-rename-input").value = "改到一半的名称";
+  const statuses = () => calls.filter(call => call.Action === "status").length;
+  for (let i = 0; i < 160 && statuses() < 2; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(statuses() >= 2, true, "background sample should have run");
+  assert.equal(el("subName").value, "草稿名称");
+  assert.equal(el("subUrl").value, "https://draft.example/sub");
+  assert.equal(el("subInterval").value, "120");
+  assert.equal(el("subAllowHTTP").checked, true);
+  assert.equal(el("subs-rename-input").value, "改到一半的名称");
 });
