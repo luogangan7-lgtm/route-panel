@@ -531,6 +531,16 @@ func (p *panel) restoreSource(prev standalone.Reply, failed string) bool {
 }
 
 func (p *panel) decorate(v *panelView, change string) {
+	rec, err := p.files.Router(change)
+	if err == nil && rec.Change != "" {
+		// A preview document does not carry the saved generation's applied/wired
+		// state. Keep it on the view so the preview page never reports the saved
+		// service as "stopped after reboot" or "not wired".
+		v.SavedBoot, v.SavedApplied = rec.Boot, rec.Applied
+		if rec.Applied && p.network != nil {
+			v.SavedWired = p.network.Wired(p.ctx)
+		}
+	}
 	if p.router != nil {
 		if time.Now().UnixMilli() >= p.router.expires {
 			p.router = nil
@@ -549,7 +559,6 @@ func (p *panel) decorate(v *panelView, change string) {
 			return
 		}
 	}
-	rec, err := p.files.Router(change)
 	if err != nil || rec.Change == "" {
 		return
 	}
@@ -559,7 +568,7 @@ func (p *panel) decorate(v *panelView, change string) {
 	}
 	pub.Boot, pub.Applied, pub.Change = rec.Boot, rec.Applied, rec.Change
 	if pub.Applied && p.network != nil {
-		pub.Wired = p.network.Wired(p.ctx)
+		pub.Wired = v.SavedWired
 	}
 	v.Router = &pub
 }

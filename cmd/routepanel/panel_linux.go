@@ -54,22 +54,23 @@ type pendingView struct {
 }
 
 type panelView struct {
-	Code                  string
-	Offset                int `json:",omitempty"`
-	Operation             string
-	Revision              uint64
-	Running, Ready, Known bool
-	Protocol              string
-	Count, Selected       int
-	Rollback              bool
-	Local, HTTP           bool
-	Recovery              string
-	Preview               *pendingView
-	Router                *routerPublic        `json:",omitempty"`
-	Observe               *domain.CenterStatus `json:",omitempty"`
-	Events                []domain.CenterEvent `json:",omitempty"`
-	DelayMS               *int                 `json:",omitempty"`
-	Measure               *domain.Measure      `json:",omitempty"`
+	Code                                string
+	Offset                              int `json:",omitempty"`
+	Operation                           string
+	Revision                            uint64
+	Running, Ready, Known               bool
+	Protocol                            string
+	Count, Selected                     int
+	Rollback                            bool
+	Local, HTTP                         bool
+	Recovery                            string
+	Preview                             *pendingView
+	SavedBoot, SavedApplied, SavedWired bool                 `json:",omitempty"`
+	Router                              *routerPublic        `json:",omitempty"`
+	Observe                             *domain.CenterStatus `json:",omitempty"`
+	Events                              []domain.CenterEvent `json:",omitempty"`
+	DelayMS                             *int                 `json:",omitempty"`
+	Measure                             *domain.Measure      `json:",omitempty"`
 }
 
 type pendingFeed struct {

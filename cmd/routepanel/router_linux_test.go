@@ -1530,3 +1530,27 @@ func TestRouterStartRestoresSavedEngineCache(t *testing.T) {
 		t.Fatalf("manual start did not restore the saved engine cache: %q %q", saved, work)
 	}
 }
+
+func TestRouterPreviewKeepsSavedBootAndApplied(t *testing.T) {
+	eng := &memEngine{}
+	p := testPanel(t, eng, &memNet{})
+	doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, true)
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	second := bytes.Replace(doc, []byte(`"tolerance":50`), []byte(`"tolerance":80`), 1)
+	previewRouter(t, p, second, false, 1)
+	raw, _ := json.Marshal(p.view("preview"))
+	assertClean(t, "preview view", string(raw))
+	var seen panelView
+	if json.Unmarshal(raw, &seen) != nil || seen.Router == nil {
+		t.Fatal("preview view")
+	}
+	if !seen.SavedBoot || !seen.SavedApplied || !seen.SavedWired {
+		t.Fatalf("preview must keep saved boot/applied/wired: boot=%v applied=%v wired=%v", seen.SavedBoot, seen.SavedApplied, seen.SavedWired)
+	}
+	if seen.Router.Applied || seen.Router.Wired {
+		t.Fatal("preview document must not claim to be applied")
+	}
+}

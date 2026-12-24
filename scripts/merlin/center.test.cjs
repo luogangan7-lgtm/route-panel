@@ -2321,3 +2321,21 @@ test("使用节点 lists the current exit first and omits an empty group card", 
   assert.equal(el("nodeSearch").placeholder, "搜索这条订阅里的节点");
   assert.doesNotMatch(text, /(^|[^\d])0 ms/);
 });
+
+test("route preview reports the saved boot/wired state, not the preview document", async () => {
+  const confirm = "f".repeat(32);
+  const saved = routerState({Boot:true,Applied:true,Wired:true,SavedBoot:true,SavedApplied:true,SavedWired:true,
+    Router:{Applied:true,Wired:true}});
+  const preview = routerState({Code:"preview",Boot:true,Applied:true,Wired:true,SavedBoot:true,SavedApplied:true,SavedWired:true,
+    Preview:{Confirm:confirm,Expires:Date.now()+120000,Checked:true},
+    Router:{Boot:true,Applied:false,Wired:false,Confirm:confirm,Expires:Date.now()+120000,Checked:true,Sources:[{ID:"home",Type:"inline",Nodes:2}]}});
+  const {el} = await session([saved,preview]);
+  assert.equal(el("routerBoot").textContent,"重启后恢复");
+  assert.equal(el("routerApplied").textContent,"已记录套用");
+  assert.equal(el("lan").textContent,"已记录套用");
+  await el("read").onclick();
+  assert.match(el("routeDigest").textContent,/开机：重启后恢复/,"预览页应显示已保存的开机恢复状态");
+  assert.match(el("routeDigest").textContent,/网络：已记录套用/,"预览页应显示已保存的接线状态");
+  assert.equal(el("routeDigest").textContent.includes("停止后不恢复"),false);
+  assert.equal(el("routeDigest").textContent.includes("未接管"),false);
+});
