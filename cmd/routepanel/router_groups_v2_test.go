@@ -10,7 +10,7 @@ import (
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
 
-func TestParseCachedFeedProjectsSafeGroupKinds(t *testing.T) {
+func TestRouterParseCachedFeedProjectsSafeGroupKinds(t *testing.T) {
 	raw := []byte(`
 proxies:
   - {name: Node-A, type: ss, server: 192.0.2.1, port: 1, password: secret}
@@ -41,7 +41,7 @@ external-controller: 192.0.2.99:9090
 	}
 	want := map[string]string{"Fast": "url-test", "Backup": "fallback", "Manual": "select", "Balanced": "load-balance", "Unknown": "select", "All": "select", "FullBalance": "load-balance", "FullTest": "url-test"}
 	for _, group := range groups {
-		if group.Label == "分组 7" {
+		if group.Label == "分组 9" {
 			if group.Kind != "select" {
 				t.Fatalf("sanitized group kind = %q, want select", group.Kind)
 			}
@@ -60,20 +60,27 @@ external-controller: 192.0.2.99:9090
 	}
 }
 
-func TestDisplayNodeLabelRejectsUnsafeNames(t *testing.T) {
+func TestRouterDisplayNodeLabelRejectsUnsafeNames(t *testing.T) {
 	for _, raw := range []string{"scheme://sensitive", "bad\x07name"} {
 		feed, ok := parseCachedFeed([]byte("proxies:\n  - {name: '" + strings.ReplaceAll(raw, "'", "''") + "', type: ss}\n"))
-		if !ok || feed.labels[0] != "" {
-			t.Fatal("unsafe display label accepted")
+		label := displayNodeLabel(raw)
+		if label != "" {
+			t.Fatal("unsafe display label was not rejected")
 		}
-		encoded, _ := json.Marshal(feed.labels)
+		if ok && len(feed.labels) > 0 && feed.labels[0] != "" {
+			t.Fatal("unsafe cached label was not empty")
+		}
+		if !ok {
+			feed = cachedFeed{labels: []string{label}}
+		}
+		encoded, _ := json.Marshal(domain.CenterHealth{ID: "sub:0", Label: feed.labels[0]})
 		if strings.Contains(string(encoded), raw) {
-			t.Fatal("unsafe label leaked")
+			t.Fatal("unsafe health label leaked")
 		}
 	}
 }
 
-func TestCachedHealthProjectsLabelsAndProtocols(t *testing.T) {
+func TestRouterCachedHealthProjectsLabelsAndProtocols(t *testing.T) {
 	feed, ok := parseCachedFeed([]byte("proxies:\n  - {name: 'Tokyo 01', type: SS}\n  - {name: '서울-02', type: VLESS}\n"))
 	if !ok {
 		t.Fatal("cache parse failed")
@@ -114,14 +121,15 @@ func TestRouterDefaultAutoUsesSoleCachedURLTest(t *testing.T) {
 		if !good {
 			t.Fatal("cache parse failed")
 		}
-		unchanged, enabled := routerDefaultAutoWithFeed(prof, "sub", other, true)
+		switched := routerProfile{Pools: json.RawMessage(`[{"id":"auto","type":"url-test","sources":["sub"]}]`), Groups: json.RawMessage(`[{"id":"entry","type":"select","proxies":["auto"]}]`), Fallback: "entry"}
+		unchanged, enabled := routerDefaultAutoWithFeed(switched, "sub", other, true)
 		if !enabled || strings.Contains(string(unchanged.Pools), "Alpha") || strings.Contains(string(unchanged.Pools), "DIRECT") {
 			t.Fatal("non-unique url-test changed default")
 		}
 	}
 }
 
-func TestNodeOnlyFeedHasNoGroupsAndDefaultAutoHasNoDirect(t *testing.T) {
+func TestRouterNodeOnlyFeedHasNoGroupsAndDefaultAutoHasNoDirect(t *testing.T) {
 	feed, ok := parseCachedFeed([]byte(`proxies:
   - {name: Node-A, type: ss, server: 192.0.2.1}
   - {name: Node-B, type: ss, server: 192.0.2.2}

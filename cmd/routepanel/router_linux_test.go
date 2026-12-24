@@ -1215,6 +1215,13 @@ func TestRouterAutoEnableAndUseSource(t *testing.T) {
 	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 1}); code != "applied" {
 		t.Fatal(code)
 	}
+	cache := []byte("proxies:\n  - {name: Alpha, type: ss}\n  - {name: Beta, type: vmess}\n  - {name: Gamma, type: trojan}\nproxy-groups:\n  - {name: Picked, type: url-test, proxies: [Beta, Gamma]}\n")
+	for _, stage := range []string{"even", "odd"} {
+		dir := filepath.Join(p.files.Run, "engine", stage)
+		if os.MkdirAll(filepath.Join(dir, "providers"), 0700) != nil || os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("secret: test\n"), 0600) != nil || os.WriteFile(filepath.Join(dir, "providers", "feed.yaml"), cache, 0600) != nil {
+			t.Fatal("cache")
+		}
+	}
 	if code := p.execute(panelCommand{Action: "router_use_source", SourceID: "feed", SourcePools: []string{"home"}, Revision: 2}); code != "preview" || p.router == nil {
 		t.Fatalf("use source: %s", code)
 	}
@@ -1226,6 +1233,24 @@ func TestRouterAutoEnableAndUseSource(t *testing.T) {
 	}
 	if got := p.router.summary.Pools[1].Sources; len(got) != 1 || got[0] != "feed" {
 		t.Fatalf("side pool: %v", got)
+	}
+	var switched struct {
+		Pools []struct {
+			Type, Filter string
+			Sources      []string
+		} `json:"pools"`
+	}
+	if json.Unmarshal(p.router.profile, &switched) != nil {
+		t.Fatal("switched profile unreadable")
+	}
+	filtered := false
+	for _, pool := range switched.Pools {
+		if pool.Type == "url-test" && len(pool.Sources) == 1 && pool.Sources[0] == "feed" {
+			filtered = strings.Contains(pool.Filter, "Beta") && strings.Contains(pool.Filter, "Gamma") && !strings.Contains(pool.Filter, "Alpha")
+		}
+	}
+	if !filtered || strings.Contains(string(p.router.profile), "DIRECT") {
+		t.Fatal("source switch did not apply the sole cached group filter safely")
 	}
 	raw, _ := json.Marshal(p.view("preview"))
 	if bytes.Contains(raw, []byte("SENTINEL")) || bytes.Contains(raw, []byte("https://")) {

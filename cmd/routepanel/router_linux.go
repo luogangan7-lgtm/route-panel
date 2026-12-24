@@ -1113,7 +1113,10 @@ func (p *panel) routerDefaultAutoCached(prof routerProfile, source string, rev u
 func routerDefaultAutoWithFeed(prof routerProfile, source string, feed cachedFeed, ok bool) (routerProfile, bool) {
 	next, enabled := routerDefaultAuto(prof, source)
 	if !enabled {
-		return prof, false
+		if !routerHasSourceURLTest(prof, source) {
+			return prof, false
+		}
+		next, enabled = prof, true
 	}
 	if !ok {
 		return next, true
@@ -1136,6 +1139,20 @@ func routerDefaultAutoWithFeed(prof routerProfile, source string, feed cachedFee
 		return next, true
 	}
 	return filtered, true
+}
+
+func routerHasSourceURLTest(prof routerProfile, source string) bool {
+	var pools []map[string]any
+	if json.Unmarshal(prof.Pools, &pools) != nil {
+		return false
+	}
+	for _, pool := range pools {
+		sources, _ := pool["sources"].([]any)
+		if pool["type"] == "url-test" && len(sources) == 1 && sources[0] == source {
+			return true
+		}
+	}
+	return false
 }
 
 func routerEnsureAuto(prof routerProfile, source string) (routerProfile, string) {
