@@ -79,6 +79,8 @@ type CenterUsage struct {
 
 type CenterHealth struct {
 	ID        string `json:"ID"`
+	Label     string `json:"Label,omitempty"`
+	Protocol  string `json:"Protocol,omitempty"`
 	DelayMS   *int   `json:"DelayMS,omitempty"`
 	CheckedMS int64  `json:"CheckedMS,omitempty"`
 }
