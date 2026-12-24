@@ -741,7 +741,16 @@ test("preview sends a version-2 router document without fixed ports or include-a
   el("redirPort").value = "17990";
   el("tproxyPort").value = "17991";
   el("bootOn").checked = true;
+  el("ruleType").value = "DOMAIN-SUFFIX";
+  el("ruleTarget").value = "manual";
+  for (let index = 0; index < 18; index++) {
+    el("ruleValue").value = "sample-" + String(index).padStart(2,"0") + ".example";
+    el("ruleAdd").onclick();
+  }
+  const aspReadsBeforeUpload = el.urls.filter(url => url === path).length;
   await el("routePreview").onclick();
+  assert.ok(calls.filter(call => call.Action === "router_preview").length > 1,"router preview should cross a 720-byte chunk boundary");
+  assert.equal(el.urls.filter(url => url === path).length,aspReadsBeforeUpload + 1,"later 720-byte chunks reuse the first ASP check");
   const {request,doc} = previewDoc(calls);
   assert.equal(request.AllowHTTP,undefined);
   assert.equal(request.Link,undefined);
@@ -1556,6 +1565,16 @@ test("first known status may open a pending router preview", async () => {
   assert.equal(el.nav.hidden,false);
   assert.equal(el("routeApply").textContent,"确认切换");
   assert.equal(el("routeCancel").hidden,false);
+});
+
+test("protocol preview after overview opens subscription review without router preview notice", async () => {
+  const protocols = {...paired,Code:"preview",Preview:{Protocols:["vless","trojan"],Index:0,Excluded:0,Expires:Date.now()+120000,Confirm:"f".repeat(32),Checked:true}};
+  const {el} = await session([paired,protocols]);
+  await el("read").onclick();
+  assert.equal(el("review").hidden,false);
+  assert.equal(el("overview").hidden,true);
+  assert.doesNotMatch(el("note").textContent,/路由预览待处理/);
+  assert.equal(el("route").hidden,true,"protocol previews must not depend on the router preview control");
 });
 
 test("recovery and subscription protocol previews keep their required takeovers", async () => {
