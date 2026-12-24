@@ -62,12 +62,9 @@ if [ "$free" -lt 13312 ]; then
 fi
 cache=/jffs/routepanel-center/engine/mihomo-v1.19.35.gz
 if [ -f "$cache" ]; then
-    cache_size=$(wc -c < "$cache" | awk '{print $1}') || fail '无法读取内核缓存大小。'
-    case "$cache_size" in ''|*[!0-9]*) fail '无法读取内核缓存大小。';; esac
-    cache_kb=$(( (cache_size + 1023) / 1024 ))
-    needed=$(( 13312 + cache_kb + 2048 ))
+    needed=$(( 13312 + 2048 ))
     if [ "$free" -lt "$needed" ]; then
-        fail "检测到内核缓存 ${cache}（约 ${cache_kb} KB）。安装载荷 13312 KB 加恢复该缓存（另需 2 MiB 余量）共需至少 ${needed} KB 可用空间，当前 /jffs 可用 ${free} KB。请先将该缓存移出 /jffs，升级完成后再恢复。"
+        fail "检测到内核缓存 ${cache}。安装载荷 13312 KB 加恢复余量 2048 KB 共需至少 ${needed} KB 可用空间，当前 /jffs 可用 ${free} KB。请先将该缓存移出 /jffs，升级完成后再恢复。"
     fi
 fi
 for file in $files; do

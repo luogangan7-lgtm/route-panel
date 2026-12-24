@@ -60,6 +60,7 @@ def verify_size_gates():
 
     install_text = (source / "install.sh").read_text()
     assert "13312" in install_text and "/jffs/routepanel-center/engine" in install_text and "约 20 MB" in install_text
+    assert "needed=$(( 13312 + 2048 ))" in install_text and "cache_kb" not in install_text
     print("Size gates OK: center", len(center_current), "<=", CENTER_ARCHIVE_LIMIT,
           "outer", len(outer_current), "<=", PACKAGE_LIMIT, "ASP <=", ASP_LIMIT)
 
@@ -432,9 +433,14 @@ exec /bin/rm "$@"
     cache = cache_dir / "mihomo-v1.19.35.gz"
     with cache.open("wb") as f:
         f.truncate(21064406)
-    cached = run(install, ok=False, free=20000)
-    assert (str(cache).encode() in cached.stdout and "移出".encode() in cached.stdout
-            and "恢复".encode() in cached.stdout)
+    cached_low = run(install, ok=False, free=15359)
+    assert b"15359" in cached_low.stdout and b"15360" in cached_low.stdout
+    assert (str(cache).encode() in cached_low.stdout and "移出".encode() in cached_low.stdout
+            and "恢复".encode() in cached_low.stdout)
+    for free in (15360, 20000):
+        cached_ok = run(install, ok=False, free=free, fault="lock-install")
+        assert str(cache).encode() not in cached_ok.stdout and b"13312" not in cached_ok.stdout
+        assert "无法运行 ARMv7".encode() in cached_ok.stdout
     cache.unlink()
     cache_dir.rmdir()
     cache_dir.parent.rmdir()
