@@ -122,7 +122,7 @@ function findAll(node, selector, found = []) {
   return found;
 }
 
-function page(saved, fetch) {
+function page(saved, fetch, where) {
   const nodes = new Map();
   const root = parsePage(pageHtml);
   (function index(node) {
@@ -192,8 +192,9 @@ function page(saved, fetch) {
   const window = {};
   const scrolled = [];
   window.scrollTo = (x, y) => scrolled.push([x, y]);
-  const sandbox = {window, top:window, document, indexedDB, crypto:webcrypto, isSecureContext:true,
-    location:{origin:"https://router.test",protocol:"https:",pathname:path}, TextEncoder, TextDecoder,
+  const replaced = [];
+  const sandbox = {window, top:window, document, indexedDB, crypto:where?.subtle===false?{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)}:webcrypto, isSecureContext:where?.secure??true,
+    location:{origin:"https://router.test",protocol:"https:",pathname:path,hostname:"router.test",replace(url){replaced.push(String(url));},...where?.location}, TextEncoder, TextDecoder,
     addEventListener(type, fn) { if (type === "pagehide") pageListeners.push(fn); }, fetch:(url,opts)=>{ urls.push(String(url)); return fetch(url,opts); }, AbortController, AbortSignal, atob, btoa, Blob,
     Option: class { constructor(text,value) { this.textContent = text; this.value = value; } },
     setTimeout:(fn,ms)=>setTimeout(fn,ms>=120000 ? 150 : ms>=60000 ? 75 : ms>=18000 ? 150 : ms), clearTimeout};
@@ -204,12 +205,24 @@ function page(saved, fetch) {
   el.puts = puts;
   el.urls = urls;
   el.scrolled = scrolled;
+  el.replaced = replaced;
   el.pause = () => { document.hidden = true; for (const fn of pageListeners) fn(); };
   opened.push(el);
   return el;
 }
 const opened = [];
 afterEach(() => { while (opened.length) opened.pop().pause(); });
+
+test("http admin page opens the router https management address", async () => {
+  const el = page(null, url => {
+    if (String(url).includes("appGet.cgi")) return new Response('{ "https_lanport":"8443", "http_enable":"2" }');
+    return valid();
+  }, {secure:false, subtle:false, location:{origin:"http://192.168.50.1",protocol:"http:",hostname:"192.168.50.1",pathname:path}});
+  await el("read").onclick();
+  for (let i = 0; i < 20 && !el.replaced.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(el.replaced, ["https://192.168.50.1:8443/Module_routepanel.asp"]);
+  assert.doesNotMatch(el("note").textContent, /请使用受信任的 HTTPS/);
+});
 
 test("plain HTTP requires explicit consent before every read", async () => {
   const paths = [];
@@ -368,7 +381,9 @@ test("pairing gives immediate feedback and a missing invitation stops retries", 
   const paths = [];
   const el = page(null, url => {
     paths.push(url);
-    return url===path ? valid() : new Response(null,{status:404});
+    if (url===path) return valid();
+    if (String(url)==="/_api/") return Response.json({result:"rp2.invited"});
+    return new Response(null,{status:404});
   });
   // The real page shows the enroll screen after its initial status read.
   await el("read").onclick();
@@ -389,7 +404,7 @@ test("pairing gives immediate feedback and a missing invitation stops retries", 
   assert.equal(el("pair").closest("[inert]"), el("enroll"), "the disabled panel is inert while pairing");
   await done;
   assert.equal(el("pair").textContent,"配对此浏览器");
-  assert.deepEqual(paths,[path,"/user/routepanel-enroll.asp"]);
+  assert.deepEqual(paths,[path,"/_api/","/user/routepanel-enroll.asp"]);
   assert.match(el("note").textContent,/邀请.*已使用/);
   assert.equal(el("enroll").hidden,true);
   assert.equal(el("read").hidden,false);

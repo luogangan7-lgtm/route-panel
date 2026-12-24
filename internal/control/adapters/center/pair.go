@@ -1,4 +1,4 @@
-// Package center authenticates operations from a single paired browser.
+// Package center authenticates operations from paired HTTPS browsers.
 // The software-center method is a transport, not an identity provider.
 package center
 
@@ -30,6 +30,14 @@ type owner struct {
 	Origin string
 	Key    []byte
 }
+type ownerBook struct {
+	Origin string
+	Key    []byte
+	Owners []owner
+}
+
+const ownerLimit = 4096
+
 type envelope struct {
 	Origin    string          `json:"origin"`
 	Challenge string          `json:"challenge"`
@@ -151,15 +159,74 @@ func validOrigin(s string) bool {
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && s == "https://"+u.Host
 }
 
-// The invitation is served once during enrollment through the firmware's
-// authenticated /user/ directory. The long-term key is never served there.
-func (f Files) Invite() error {
-	if !private(f.Home) || !private(f.Run) {
+func (f Files) owners() ([]owner, error) {
+	data, err := read(filepath.Join(f.Home, "owner"), ownerLimit, 0)
+	if err != nil {
+		return nil, err
+	}
+	var book ownerBook
+	if json.Unmarshal(data, &book) != nil {
+		return nil, denied
+	}
+	list := book.Owners
+	if len(list) == 0 {
+		list = []owner{{Origin: book.Origin, Key: book.Key}}
+	} else if book.Origin != "" || len(book.Key) != 0 {
+		return nil, denied
+	}
+	if len(list) < 1 || len(list) > 8 {
+		return nil, denied
+	}
+	seen := map[string]bool{}
+	for _, item := range list {
+		if !validOrigin(item.Origin) || len(item.Key) != 32 || seen[item.Origin] {
+			return nil, denied
+		}
+		seen[item.Origin] = true
+	}
+	return list, nil
+}
+
+func encodeOwners(list []owner) []byte {
+	if len(list) == 1 {
+		encoded, _ := json.Marshal(list[0])
+		return encoded
+	}
+	encoded, _ := json.Marshal(ownerBook{Owners: list})
+	return encoded
+}
+
+func publish(path string, data []byte) error {
+	tmp := path + ".next"
+	if info, err := os.Lstat(tmp); err == nil {
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || info.Mode() != 0600 || st.Nlink != 1 || os.Remove(tmp) != nil {
+			return denied
+		}
+	} else if !os.IsNotExist(err) {
 		return denied
 	}
-	if _, err := os.Lstat(filepath.Join(f.Home, "owner")); !os.IsNotExist(err) {
+	if create(tmp, data) != nil || os.Rename(tmp, path) != nil {
+		os.Remove(tmp)
 		return denied
 	}
+	return nil
+}
+
+func (f Files) invitationFresh() bool {
+	data, err := read(filepath.Join(f.Run, "invitation"), 64, 10*time.Minute)
+	if err != nil || len(data) != 64 {
+		return false
+	}
+	priv, err := ecdh.P256().NewPrivateKey(data[:32])
+	if err != nil {
+		return false
+	}
+	grant, err := read(f.Grant, 200, 10*time.Minute)
+	return err == nil && string(grant) == codec.EncodeToString(append(priv.PublicKey().Bytes(), data[32:]...))
+}
+
+func (f Files) publishInvite() error {
 	k, err := ecdh.P256().GenerateKey(rand.Reader)
 	if err != nil {
 		return denied
@@ -178,18 +245,43 @@ func (f Files) Invite() error {
 	return nil
 }
 
+// The invitation is served through the firmware's authenticated /user/
+// directory. The long-term key is never served there. A still-valid
+// invitation is reused so a second HTTPS address can pair without rotating it.
+func (f Files) Invite() error {
+	if !private(f.Home) || !private(f.Run) {
+		return denied
+	}
+	if _, err := os.Lstat(filepath.Join(f.Home, "owner")); !os.IsNotExist(err) {
+		return denied
+	}
+	return f.publishInvite()
+}
+
+func (f Files) offer() error {
+	if !private(f.Home) || !private(f.Run) {
+		return denied
+	}
+	if f.invitationFresh() {
+		return nil
+	}
+	if f.RevokeInvitation() != nil {
+		return denied
+	}
+	return f.publishInvite()
+}
+
 // Reinstallation retains an existing pairing. Only a first install may
 // offer enrollment, and only an identical grant can be unpublished.
 func (f Files) Enroll() error {
 	if err := f.Prepare(); err != nil {
 		return err
 	}
-	b, err := read(filepath.Join(f.Home, "owner"), 1024, 0)
+	_, err := f.owners()
 	if os.IsNotExist(err) {
 		return f.Invite()
 	}
-	var auth owner
-	if err != nil || json.Unmarshal(b, &auth) != nil || !validOrigin(auth.Origin) || len(auth.Key) != 32 {
+	if err != nil {
 		return denied
 	}
 	return nil
@@ -263,13 +355,33 @@ func (f Files) pair(packet string) (string, error) {
 	if !validOrigin(origin) {
 		return "", denied
 	}
+	list, err := f.owners()
+	if err != nil && !os.IsNotExist(err) {
+		return "", denied
+	}
+	for _, item := range list {
+		if item.Origin == origin {
+			return "", denied
+		}
+	}
+	if len(list) >= 8 {
+		return "", denied
+	}
 	dir, err := os.Open(f.Home)
 	if err != nil {
 		return "", denied
 	}
 	defer dir.Close()
-	encoded, _ := json.Marshal(owner{Origin: origin, Key: key})
-	if create(filepath.Join(f.Home, "owner"), encoded) != nil || dir.Sync() != nil {
+	encoded := encodeOwners(append(list, owner{Origin: origin, Key: key}))
+	path := filepath.Join(f.Home, "owner")
+	if len(list) == 0 {
+		if create(path, encoded) != nil {
+			return "", denied
+		}
+	} else if publish(path, encoded) != nil {
+		return "", denied
+	}
+	if dir.Sync() != nil {
 		return "", denied
 	}
 	if f.RevokeInvitation() != nil {
@@ -322,18 +434,34 @@ func (f Files) Exchange(verb, packet string, execute func([]byte) []byte) (strin
 			return "", denied
 		}
 		return challenge(path)
+	case "invite":
+		if packet != "0" || f.offer() != nil {
+			return "", denied
+		}
+		return "invited", nil
 	case "call":
 	default:
 		return "", denied
 	}
-	var auth owner
-	data, err := read(filepath.Join(f.Home, "owner"), 1024, 0)
-	if err != nil || json.Unmarshal(data, &auth) != nil || !validOrigin(auth.Origin) {
+	list, err := f.owners()
+	if err != nil {
 		return "", denied
 	}
-	plain := openBox(auth.Key, "call", packet)
+	var auth owner
 	var req envelope
-	if json.Unmarshal(plain, &req) != nil || req.Origin != auth.Origin || len(req.Body) == 0 {
+	opened := false
+	for _, item := range list {
+		plain := openBox(item.Key, "call", packet)
+		if plain == nil {
+			continue
+		}
+		if json.Unmarshal(plain, &req) != nil || req.Origin != item.Origin || len(req.Body) == 0 {
+			return "", denied
+		}
+		auth, opened = item, true
+		break
+	}
+	if !opened {
 		return "", denied
 	}
 	expected, err := read(path, 32, 30*time.Second)

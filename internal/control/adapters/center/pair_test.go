@@ -113,6 +113,73 @@ func TestOneBrowser(t *testing.T) {
 		t.Fatal("expired proof")
 	}
 }
+func pairOrigin(t *testing.T, f Files, origin string) []byte {
+	t.Helper()
+	client, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(f.Grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boot, err := codec.DecodeString(string(text))
+	if err != nil || len(boot) != 97 {
+		t.Fatal("enrollment")
+	}
+	key, err := derive(client, boot[:65], boot[65:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := codec.EncodeToString(client.PublicKey().Bytes()) + "." + seal(key, "enroll", []byte(origin))
+	resp, err := f.Exchange("pair", req, func([]byte) []byte { return []byte("view") })
+	if err != nil || string(openBox(key, "reply:"+req, resp)) != "paired" {
+		t.Fatal("pair", origin, err)
+	}
+	return key
+}
+
+func statusCall(t *testing.T, f Files, key []byte, origin string) {
+	t.Helper()
+	nonce, err := f.Exchange("challenge", "0", func([]byte) []byte { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(envelope{Origin: origin, Challenge: nonce, Body: json.RawMessage(`{"action":"status"}`)})
+	packet := seal(key, "call", body)
+	result, err := f.Exchange("call", packet, func([]byte) []byte { return []byte("view") })
+	if err != nil || string(openBox(key, "reply:"+packet, result)) != "view" {
+		t.Fatal("status", origin, err)
+	}
+}
+
+func TestAdditionalHTTPSOriginKeepsTheFirstPairing(t *testing.T) {
+	f := isolated(t)
+	if f.Invite() != nil {
+		t.Fatal("invite")
+	}
+	first := pairOrigin(t, f, testOrigin)
+	statusCall(t, f, first, testOrigin)
+	if f.Invite() == nil {
+		t.Fatal("first invite reopened")
+	}
+	if _, err := f.Exchange("invite", "0", func([]byte) []byte { return nil }); err != nil {
+		t.Fatal("additional invite", err)
+	}
+	const lan = "https://192.168.50.1:8443"
+	second := pairOrigin(t, f, lan)
+	statusCall(t, f, first, testOrigin)
+	statusCall(t, f, second, lan)
+	nonce, err := f.Exchange("challenge", "0", func([]byte) []byte { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(envelope{Origin: "http://192.168.50.1", Challenge: nonce, Body: json.RawMessage(`{"action":"status"}`)})
+	if _, err := f.Exchange("call", seal(second, "call", body), func([]byte) []byte { t.Fatal("http origin"); return nil }); err == nil {
+		t.Fatal("http origin accepted")
+	}
+}
+
 func TestPairingGrantOwnership(t *testing.T) {
 	f := isolated(t)
 	if f.Enroll() != nil || f.RevokeInvitation() != nil || f.RevokeInvitation() != nil {

@@ -10,12 +10,12 @@
    │  1) 配对：ECDH P-256 公钥交换 → 保存私钥到 IndexedDB (routepanel-center-v1)
    │  2) 每次动作：challenge → AES-GCM 密文 (rp2.…)
    ▼
-POST /_api/  {id:<数字>, method:"routepanel_center.sh", params:["call"|"challenge"|"pair", <密文>], fields:{}}
+POST /_api/  {id:<数字>, method:"routepanel_center.sh", params:["call"|"challenge"|"pair"|"invite", <密文或 0>], fields:{}}
    ▼   (同一个软件中心请求号 id；3 秒未回 → 再 GET /_result/<id> 一次)
 /koolshare/... routepanel_center.sh
-   ├ 校验参数：8 位数字 id、pair/challenge/call、密文 ≤16384
+   ├ 校验参数：8 位数字 id、pair/challenge/call/invite、密文 ≤16384
    ├ center-loader: prepare_center 解出 /tmp/routepanel-center/manager（0500，sha256 固定）
-   └ printf 密文 | manager rpc <pair|challenge|call> <id>
+   └ printf 密文 | manager rpc <pair|challenge|call|invite> <id>
    ▼
 /tmp/routepanel-center/manager  →  panel（unix socket  broker/control.sock）
    ├ service：只有一个在跑的操作（op 32-hex、digest、upload buffer）

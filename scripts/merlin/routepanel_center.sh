@@ -5,7 +5,7 @@ PATH=/koolshare/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 [ "$#" = 3 ] && [ "${#1}" = 8 ] || exit 1
 case "$1" in *[!0-9]*) exit 1;; esac
-case "$2" in pair|challenge|call) ;; *) exit 1;; esac
+case "$2" in pair|challenge|call|invite) ;; *) exit 1;; esac
 case "$3" in ''|*[!A-Za-z0-9_.-]*) exit 1;; esac
 [ "${#3}" -le 16384 ] || exit 1
 @LOADER@
