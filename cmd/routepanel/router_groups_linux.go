@@ -58,7 +58,7 @@ var routeKitChain = []struct {
 	{"rk-cn-ip", "mihomo-cn-ip.mrs", "ipcidr", "mrs", "DIRECT"},
 }
 
-var displayURLName = regexp.MustCompile(`(?i)^(?:[a-z0-9-]+\.)+[a-z]{2,}(?::[0-9]+)?(?:/.*)?$`)
+var displayURLName = regexp.MustCompile(`(?i)^(?:(?:[a-z0-9-]+\.)+[a-z]{2,}|(?:[0-9]{1,3}\.){3}[0-9]{1,3})(?::[0-9]+)?(?:/.*)?$`)
 var displayUUIDName = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 func (p *panel) attachNodeGroups(v *panelView, r standalone.Reply) {
@@ -217,7 +217,10 @@ func displayNodeLabel(name string) string {
 		return ""
 	}
 	for _, r := range name {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsSpace(r) || strings.ContainsRune("-_ .()[]·", r) {
+		if unicode.In(r, unicode.Cf) && r != '\u200d' {
+			return ""
+		}
+		if unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsMark(r) || r == '\u200d' {
 			continue
 		}
 		return ""

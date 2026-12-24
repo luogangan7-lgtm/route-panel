@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -61,7 +62,12 @@ external-controller: 192.0.2.99:9090
 }
 
 func TestRouterDisplayNodeLabelRejectsUnsafeNames(t *testing.T) {
-	for _, raw := range []string{"scheme://sensitive", "bad\x07name"} {
+	unsafe := []string{
+		"", strings.Repeat("a", 49), "bad\x07name", "scheme://hidden", "name@host",
+		"edge.example.com", "192.0.2.8/path", "12345678-1234-1234-1234-123456789abc", "access token",
+		"password hint", "secret label", "bad\u202ename", "bad\u2066name",
+	}
+	for _, raw := range unsafe {
 		feed, ok := parseCachedFeed([]byte("proxies:\n  - {name: '" + strings.ReplaceAll(raw, "'", "''") + "', type: ss}\n"))
 		label := displayNodeLabel(raw)
 		if label != "" {
@@ -74,8 +80,40 @@ func TestRouterDisplayNodeLabelRejectsUnsafeNames(t *testing.T) {
 			feed = cachedFeed{labels: []string{label}}
 		}
 		encoded, _ := json.Marshal(domain.CenterHealth{ID: "sub:0", Label: feed.labels[0]})
-		if strings.Contains(string(encoded), raw) {
+		if raw != "" && strings.Contains(string(encoded), raw) {
 			t.Fatal("unsafe health label leaked")
+		}
+	}
+}
+
+func TestRouterDisplayNodeLabelKeepsReadableUnicodeClasses(t *testing.T) {
+	names := []string{
+		"Tokyo + Seoul", "香港|01", "US/01", "JP#01", "节点—01", "节点–01", "节点＋01",
+		"节点【01】", "节点（01）", "节点「01」", "节点★01", "节点×01", "Cafe\u0301", "❤️", "👩\u200d💻", "node²",
+	}
+	var source strings.Builder
+	source.WriteString("proxies:\n")
+	for _, name := range names {
+		if got := displayNodeLabel(name); got != name {
+			t.Fatal("safe readable label was dropped")
+		}
+		source.WriteString("  - {name: '")
+		source.WriteString(name)
+		source.WriteString("', type: ss}\n")
+	}
+	feed, ok := parseCachedFeed([]byte(source.String()))
+	if !ok || len(feed.labels) != len(names) {
+		t.Fatal("saved-source label projection failed")
+	}
+	health := make([]domain.CenterHealth, len(names))
+	for i := range health {
+		health[i].ID = fmt.Sprintf("sub:%d", i)
+	}
+	item := domain.CenterProvider{ID: "sub", Health: health}
+	projectHealth(&item, "sub", feed)
+	for i, name := range names {
+		if item.Health[i].ID != fmt.Sprintf("sub:%d", i) || item.Health[i].Label != name {
+			t.Fatal("health label projection or source:index identity failed")
 		}
 	}
 }
