@@ -44,3 +44,11 @@ func TestSuggestedNameNeverEchoesCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizeLabelPublicAPI(t *testing.T) {
+	for raw, want := range map[string]string{"  日本 1  ": "日本 1", "https://example.org/x": "", "abcdefghijklmnop": "", "line\nfeed": "", strings.Repeat("界", 49): ""} {
+		if got := SanitizeLabel(raw); got != want {
+			t.Errorf("SanitizeLabel(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
