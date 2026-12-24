@@ -151,7 +151,7 @@ func parseCachedFeed(raw []byte) (cachedFeed, bool) {
 		return cachedFeed{}, false
 	}
 	for _, group := range doc.Groups {
-		kind := group.Type
+		kind := strings.ToLower(strings.TrimSpace(group.Type))
 		switch kind {
 		case "select", "url-test", "fallback", "load-balance":
 		default:

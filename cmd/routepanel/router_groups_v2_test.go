@@ -15,7 +15,7 @@ proxies:
   - {name: Node-B, type: ss, server: 192.0.2.2, port: 1, password: secret}
   - {name: Node-C, type: ss, server: 192.0.2.3, port: 1, password: secret}
 proxy-groups:
-  - {name: Fast, type: url-test, proxies: [Node-A, Node-B]}
+  - {name: Fast, type: ' URL-TEST ', proxies: [Node-A, Node-B]}
   - {name: Backup, type: fallback, proxies: [Node-B, Node-C]}
   - {name: Manual, type: select, proxies: [Node-A, Node-C]}
   - {name: Balanced, type: load-balance, proxies: [Node-A, Node-B]}
@@ -96,6 +96,13 @@ func TestRouterDefaultAutoTargetsNewSourceWhenSwitching(t *testing.T) {
 	}
 	if json.Unmarshal(next.Pools, &pools) != nil || len(pools) != 3 || pools[2].Type != "url-test" || len(pools[2].Sources) != 1 || pools[2].Sources[0] != "new" {
 		t.Fatalf("switched AUTO pools = %s", next.Pools)
+	}
+	var groups []struct {
+		ID      string   `json:"id"`
+		Proxies []string `json:"proxies"`
+	}
+	if json.Unmarshal(next.Groups, &groups) != nil || len(groups) != 1 || len(groups[0].Proxies) == 0 || groups[0].Proxies[0] != "auto-new" {
+		t.Fatalf("new AUTO is not the default selector: %s", next.Groups)
 	}
 	if strings.Contains(string(next.Groups), "DIRECT") {
 		t.Fatalf("switched AUTO added DIRECT fallback: %s", next.Groups)

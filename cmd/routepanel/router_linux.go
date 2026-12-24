@@ -1016,6 +1016,9 @@ func routerDefaultAuto(prof routerProfile, source string) (routerProfile, bool) 
 		for used[id] {
 			id += "-x"
 		}
+		if len(pools) >= 64 {
+			return prof, false
+		}
 		pools = append(pools, map[string]any{"id": id, "type": "url-test", "sources": []any{source}, "interval": 300, "tolerance": 0, "timeout": 5000})
 		groups := []map[string]any{}
 		if len(prof.Groups) == 0 || json.Unmarshal(prof.Groups, &groups) != nil {
@@ -1027,7 +1030,7 @@ func routerDefaultAuto(prof routerProfile, source string) (routerProfile, bool) 
 				continue
 			}
 			proxies, _ := group["proxies"].([]any)
-			proxies = append(proxies, id)
+			proxies = append([]any{id}, proxies...)
 			group["proxies"] = proxies
 			attached = true
 		}
