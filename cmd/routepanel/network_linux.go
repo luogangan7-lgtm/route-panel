@@ -31,9 +31,11 @@ const (
 )
 
 const (
-	helperRel  = "routepanel.boot"
-	helperNew  = "routepanel.boot.new"
-	helperMode = os.FileMode(0700)
+	helperRel   = "routepanel.boot"
+	helperNew   = "routepanel.boot.new"
+	fwHelperRel = "routepanel.fw"
+	fwHelperNew = "routepanel.fw.new"
+	helperMode  = os.FileMode(0700)
 )
 
 // beforeDropHelper, when set, runs before an owned helper is removed.
@@ -52,6 +54,10 @@ var previousBootHelperBody = []byte("#!/bin/sh\n# Resume a saved router service 
 // not call iptables, nvram, or the core. The restore script verifies the
 // manager digest, then resumes only a saved generation that was left applied.
 var bootHelperBody = []byte("#!/bin/sh\n# Resume a saved router service after reboot.\ntrap '' HUP\n[ -f /koolshare/scripts/routepanel_boot.sh ] && [ ! -L /koolshare/scripts/routepanel_boot.sh ] && /bin/sh /koolshare/scripts/routepanel_boot.sh\nexit 0\n")
+
+// firewallHelperBody asks the packaged script to put takeover rules back.
+// The helper itself does not call iptables or nvram.
+var firewallHelperBody = []byte("#!/bin/sh\n# Restore takeover rules after the firewall is rebuilt.\ntrap '' HUP\n[ -f /koolshare/scripts/routepanel_firewall.sh ] && [ ! -L /koolshare/scripts/routepanel_firewall.sh ] && /bin/sh /koolshare/scripts/routepanel_firewall.sh\nexit 0\n")
 
 func ownedHelper(body []byte) bool {
 	return bytes.Equal(body, bootHelperBody) || bytes.Equal(body, previousBootHelperBody) || bytes.Equal(body, legacyBootHelperBody)
@@ -148,11 +154,21 @@ func (b bootOnly) SetBoot(_ context.Context, on bool) error {
 	if on {
 		return errNetworkFailed
 	}
+	if err := routernet.UninstallFirewallHook(b.root, b.live); err != nil {
+		return mapNet(err)
+	}
+	if err := removeFirewallHelper(b.root, b.live); err != nil {
+		return err
+	}
 	if err := routernet.UninstallBootHook(b.root, b.live); err != nil {
 		return mapNet(err)
 	}
 	return removeBootHelper(b.root, b.live)
 }
+
+func (b bootOnly) Restore(context.Context, networkPlan) error { return errNetworkUnavailable }
+
+func (b bootOnly) Wired(context.Context) bool { return false }
 
 func (n *centerNet) adapter() (*routernet.Adapter, error) {
 	var (
@@ -213,6 +229,36 @@ func (n *centerNet) Cleanup(ctx context.Context) error {
 	return mapNet(a.Cleanup(ctx, routernet.CleanupOption{}))
 }
 
+func (n *centerNet) Restore(ctx context.Context, plan networkPlan) error {
+	if plan.Tun || !wantsTakeover(plan) || !takeoverOK(plan) {
+		return errNetworkFailed
+	}
+	iface, ip, mask, err := n.lan(ctx)
+	if err != nil {
+		return err
+	}
+	if !sameLAN(plan.DNSHost, ip) {
+		return errNetworkFailed
+	}
+	a, err := n.adapter()
+	if err != nil {
+		return errNetworkUnavailable
+	}
+	return mapNet(a.Restore(ctx, routernet.Spec{
+		Iface: iface, IP: ip, Mask: mask,
+		RedirPort: plan.Redir, TProxyPort: plan.Tproxy, DNSPort: plan.DNSPort,
+	}))
+}
+
+func (n *centerNet) Wired(ctx context.Context) bool {
+	a, err := n.adapter()
+	if err != nil {
+		return false
+	}
+	st, err := a.Status(ctx)
+	return err == nil && st.State == routernet.StateApplied
+}
+
 func (n *centerNet) SetBoot(_ context.Context, on bool) error {
 	if on {
 		if err := installBootHelper(n.bootRoot, n.live); err != nil {
@@ -224,7 +270,24 @@ func (n *centerNet) SetBoot(_ context.Context, on bool) error {
 			}
 			return mapNet(err)
 		}
+		if err := installFirewallHelper(n.bootRoot, n.live); err != nil {
+			_ = routernet.UninstallBootHook(n.bootRoot, n.live)
+			_ = removeBootHelper(n.bootRoot, n.live)
+			return err
+		}
+		if err := routernet.InstallFirewallHook(n.bootRoot, n.live); err != nil {
+			_ = removeFirewallHelper(n.bootRoot, n.live)
+			_ = routernet.UninstallBootHook(n.bootRoot, n.live)
+			_ = removeBootHelper(n.bootRoot, n.live)
+			return mapNet(err)
+		}
 		return nil
+	}
+	if err := routernet.UninstallFirewallHook(n.bootRoot, n.live); err != nil {
+		return mapNet(err)
+	}
+	if err := removeFirewallHelper(n.bootRoot, n.live); err != nil {
+		return err
 	}
 	if err := routernet.UninstallBootHook(n.bootRoot, n.live); err != nil {
 		return mapNet(err)
@@ -392,6 +455,75 @@ func removeBootHelper(root string, live bool) error {
 	return dropHelper(r)
 }
 
+func installFirewallHelper(root string, live bool) error {
+	r, err := openBoot(root, live)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	return putFirewallHelper(r)
+}
+
+func removeFirewallHelper(root string, live bool) error {
+	r, err := openBoot(root, live)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	return dropFirewallHelper(r)
+}
+
+func putFirewallHelper(r *os.Root) error {
+	if err := helperParents(r); err != nil {
+		return err
+	}
+	body, exists, err := readNamedHelper(r, fwHelperRel)
+	if err != nil {
+		return err
+	}
+	if exists {
+		if !bytes.Equal(body, firewallHelperBody) {
+			return errNetworkFailed
+		}
+		return chmodNamedHelper(r, fwHelperRel)
+	}
+	if err := writeNamedHelper(r, fwHelperNew, firewallHelperBody); err != nil {
+		return err
+	}
+	if err := r.Chmod(fwHelperNew, helperMode); err != nil {
+		_ = r.Remove(fwHelperNew)
+		return errNetworkFailed
+	}
+	if err := r.Rename(fwHelperNew, fwHelperRel); err != nil {
+		_ = r.Remove(fwHelperNew)
+		return errNetworkFailed
+	}
+	if err := syncScripts(r); err != nil {
+		return errNetworkFailed
+	}
+	return nil
+}
+
+func dropFirewallHelper(r *os.Root) error {
+	body, exists, err := readNamedHelper(r, fwHelperRel)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	if !bytes.Equal(body, firewallHelperBody) {
+		return errNetworkFailed
+	}
+	if err := r.Remove(fwHelperRel); err != nil {
+		return errNetworkFailed
+	}
+	if err := syncScripts(r); err != nil {
+		return errNetworkFailed
+	}
+	return nil
+}
+
 func openBoot(root string, live bool) (*os.Root, error) {
 	if root == "" {
 		return nil, errNetworkFailed
@@ -484,7 +616,11 @@ func helperParents(r *os.Root) error {
 }
 
 func readHelper(r *os.Root) ([]byte, bool, error) {
-	info, err := r.Lstat(helperRel)
+	return readNamedHelper(r, helperRel)
+}
+
+func readNamedHelper(r *os.Root, name string) ([]byte, bool, error) {
+	info, err := r.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
@@ -498,7 +634,7 @@ func readHelper(r *os.Root) ([]byte, bool, error) {
 	if !ok || uint64(st.Nlink) != 1 || info.Size() > 4096 {
 		return nil, false, errNetworkFailed
 	}
-	f, err := r.Open(helperRel)
+	f, err := r.Open(name)
 	if err != nil {
 		return nil, false, errNetworkUnavailable
 	}
@@ -511,41 +647,49 @@ func readHelper(r *os.Root) ([]byte, bool, error) {
 }
 
 func writeHelperFile(r *os.Root) error {
-	info, err := r.Lstat(helperNew)
+	return writeNamedHelper(r, helperNew, bootHelperBody)
+}
+
+func writeNamedHelper(r *os.Root, name string, body []byte) error {
+	info, err := r.Lstat(name)
 	switch {
 	case err == nil:
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			return errNetworkFailed
 		}
-		if err := r.Remove(helperNew); err != nil {
+		if err := r.Remove(name); err != nil {
 			return errNetworkFailed
 		}
 	case !errors.Is(err, os.ErrNotExist):
 		return errNetworkUnavailable
 	}
-	f, err := r.OpenFile(helperNew, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
+	f, err := r.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return errNetworkFailed
 	}
-	_, werr := f.Write(bootHelperBody)
+	_, werr := f.Write(body)
 	serr := f.Sync()
 	cerr := f.Close()
 	if werr != nil || serr != nil || cerr != nil {
-		_ = r.Remove(helperNew)
+		_ = r.Remove(name)
 		return errNetworkFailed
 	}
 	return nil
 }
 
 func chmodHelper(r *os.Root) error {
-	info, err := r.Lstat(helperRel)
+	return chmodNamedHelper(r, helperRel)
+}
+
+func chmodNamedHelper(r *os.Root, name string) error {
+	info, err := r.Lstat(name)
 	if err != nil || info.Mode().Perm() == helperMode {
 		if err != nil {
 			return errNetworkFailed
 		}
 		return nil
 	}
-	if err := r.Chmod(helperRel, helperMode); err != nil {
+	if err := r.Chmod(name, helperMode); err != nil {
 		return errNetworkFailed
 	}
 	return nil

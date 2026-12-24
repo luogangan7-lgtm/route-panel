@@ -748,6 +748,42 @@ func TestAllowWithoutMarker(t *testing.T) {
 	}
 }
 
+func TestRestoreReinstallsFlushedRules(t *testing.T) {
+	f := &fake{}
+	a := ready(t, f)
+	if err := a.Apply(context.Background(), specOK()); err != nil {
+		t.Fatal(err)
+	}
+	w := fullWorld()
+	w.natJump, w.natChain, w.mangleJump = false, false, false
+	f.out = w.reply
+	before := len(f.snapshot())
+	if err := a.Restore(context.Background(), specOK()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(a.Dir, markerFile)); err != nil {
+		t.Fatal("restore left no marker", err)
+	}
+	calls := f.snapshot()[before:]
+	var redirected, jumped bool
+	for _, c := range calls {
+		if slices.Contains(c, "REDIRECT") {
+			redirected = true
+		}
+		if slices.Contains(c, "PREROUTING") && slices.Contains(c, "routepanel_nat") && slices.Contains(c, "-A") {
+			jumped = true
+		}
+	}
+	if !redirected || !jumped {
+		t.Fatal("restore did not reinstall takeover")
+	}
+	f.out = fullWorld().reply
+	st, err := a.Status(context.Background())
+	if err != nil || st.State != StateApplied || !st.Marker {
+		t.Fatalf("%+v %v", st, err)
+	}
+}
+
 func TestStatus(t *testing.T) {
 	f := &fake{}
 	a := ready(t, f)
@@ -1155,12 +1191,17 @@ func (w *world) reply(argv []string) ([]byte, error) {
 			b = "0:\tfrom all lookup local\n15900:\tfrom all fwmark 0x1/0x1 lookup 159\n32766:\tfrom all lookup main\n"
 		}
 		return []byte(b), nil
+	case argv[0] == "ip" && len(argv) > 2 && argv[1] == "route" && argv[2] == "del":
+		w.route = false
+		return []byte{}, nil
 	case argv[0] == "ip" && argv[1] == "route":
 		b := "local 127.0.0.1 dev lo table local proto kernel scope host src 127.0.0.1\n"
 		if w.route {
 			b += "local default dev lo table 159 scope host\n"
 		}
 		return []byte(b), nil
+	case len(argv) > 1 && argv[0] == "ip" && argv[1] == "link":
+		return []byte("2: br0: <BROADCAST,UP>\n"), nil
 	case argv[0] == "ipset" && slices.Contains(argv, "-n"):
 		if w.set {
 			return []byte("routepanel_bypass\n"), nil
@@ -1182,9 +1223,6 @@ func (w *world) reply(argv []string) ([]byte, error) {
 		return []byte{}, nil
 	case argv[0] == "ip" && argv[1] == "rule" && argv[2] == "del":
 		w.rule = false
-		return []byte{}, nil
-	case argv[0] == "ip" && argv[1] == "route" && argv[2] == "del":
-		w.route = false
 		return []byte{}, nil
 	case argv[0] == "ipset" && argv[1] == "destroy":
 		w.set = false

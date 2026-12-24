@@ -122,6 +122,8 @@ func command(args []string) bool {
 		return listenPanel(ctx, f) == nil
 	case "boot-restore":
 		return bootRestore(f)
+	case "firewall-restore":
+		return firewallRestore(f)
 	}
 	return false
 }
@@ -217,6 +219,16 @@ func (s *service) request(raw []byte) ([]byte, bool) {
 	s.collect()
 	if s.upload.data != nil && !time.Now().Before(s.upload.deadline) {
 		s.upload = upload{}
+	}
+	if string(raw) == "firewall" {
+		if s.job != nil {
+			return nil, false
+		}
+		code := s.p.restoreFirewall()
+		if code != "restored" && code != "idle" {
+			return []byte(code), false
+		}
+		return []byte(code), false
 	}
 	if string(raw) == "shutdown" {
 		if s.job == nil {

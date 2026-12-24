@@ -1891,6 +1891,20 @@ test("visual overview: shows a readable flow and plain stat cards", async () => 
   assert.match(stats,/活跃连接/);
 });
 
+test("overview does not claim home Wi-Fi follows the exit when takeover rules are gone", async () => {
+  const {el} = await session([routerState({
+    Router:{Applied:true, Wired:false},
+    Observe: observeState().Observe
+  })]);
+  const flow = flat(el("flowStrip"));
+  assert.match(flow, /规则未在|接管规则不在/);
+  assert.doesNotMatch(flow, /家庭 Wi-Fi 按此出口上网|家庭设备按出口上网/);
+  assert.match(el("local").textContent, /接管规则不在/);
+  assert.equal(el("local").textContent.includes("已记录套用"), false);
+  assert.equal(el("lan").textContent, "规则未在");
+  assert.equal(el("routerApplied").textContent, "规则未在");
+});
+
 test("overview selected node is the observed exit, not the saved source list", async () => {
   const stopped = routerState({Running:false, Ready:false, Observe:undefined});
   const {el} = await session([stopped]);

@@ -243,6 +243,76 @@ func privateDir(info os.FileInfo) bool {
 	return ok && st.Uid == uint32(os.Geteuid())
 }
 
+// Restore puts owned rules back after a firewall reload removed them.
+// A complete installation is left unchanged. Missing rules are cleaned and installed again.
+func (a *Adapter) Restore(ctx context.Context, spec Spec) error {
+	return a.withLock(func(root *os.Root) error {
+		saved, err := readMarker(root)
+		have := err == nil
+		if err != nil && !errors.Is(err, errNoMarker) {
+			return err
+		}
+		want, err := a.resolve(ctx, spec)
+		if err != nil {
+			return err
+		}
+		if have {
+			view, err := a.probeOwned(ctx, saved)
+			if err != nil {
+				return err
+			}
+			if view.blocked(true) {
+				return fail(ErrForeign, "present")
+			}
+			if saved == want && view.complete() {
+				return nil
+			}
+			for _, argv := range deletes(saved, view, true) {
+				if _, err := a.run(ctx, argv); err != nil {
+					return fail(ErrFailed, "cleanup")
+				}
+			}
+			if removeMarker(root) != nil {
+				return fail(ErrFailed, "marker")
+			}
+		}
+		if err := a.conflicts(ctx); err != nil {
+			return err
+		}
+		weLoaded, err := a.probeApply(ctx, want)
+		if err != nil {
+			return err
+		}
+		if err := publishMarker(root, want); err != nil {
+			if weLoaded {
+				if uerr := a.unloadNewModule(ctx); uerr != nil {
+					return uerr
+				}
+			}
+			return err
+		}
+		var done []action
+		for _, act := range actions(want) {
+			if _, err := a.run(ctx, act.argv); err != nil {
+				if rollback(ctx, a, done) != nil {
+					return fail(ErrFailed, "rollback")
+				}
+				if weLoaded {
+					if uerr := a.unloadNewModule(ctx); uerr != nil {
+						return uerr
+					}
+				}
+				if removeMarker(root) != nil {
+					return fail(ErrFailed, "marker")
+				}
+				return fail(ErrFailed, act.step)
+			}
+			done = append(done, act)
+		}
+		return nil
+	})
+}
+
 // Apply installs owned rules or returns ErrBusy when the lock or marker is already held.
 // A failed step rolls back only the steps this call completed.
 func (a *Adapter) Apply(ctx context.Context, spec Spec) error {

@@ -74,6 +74,19 @@ func bootRestore(f center.Files) bool {
 	return false
 }
 
+// firewallRestore asks the running panel to put takeover rules back.
+// A missing panel is left alone: reboot recovery is services-start, not this hook.
+func firewallRestore(f center.Files) bool {
+	if !panelAlive(f) {
+		return true
+	}
+	switch string(sendPanel(f, []byte("firewall"))) {
+	case "restored", "idle":
+		return true
+	}
+	return false
+}
+
 func panelAlive(f center.Files) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()

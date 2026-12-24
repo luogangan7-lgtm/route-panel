@@ -20,6 +20,53 @@ func bootTree(t *testing.T) (string, string) {
 	return root, filepath.Join(dir, "services-start")
 }
 
+func TestFirewallHookPreservesBytes(t *testing.T) {
+	root, _ := bootTree(t)
+	path := filepath.Join(root, "jffs", "scripts", "firewall-start")
+	original := []byte("echo keep-fw\n")
+	if err := os.WriteFile(path, original, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallFirewallHook(root, false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.HasPrefix(got, original) || bytes.Count(got, []byte(firewallBegin)) != 1 || !bytes.Contains(got, []byte(firewallBlock)) {
+		t.Fatalf("%q %v", got, err)
+	}
+	if err := InstallFirewallHook(root, false); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := os.ReadFile(path); bytes.Count(again, []byte(firewallBegin)) != 1 {
+		t.Fatal("duplicate firewall hook")
+	}
+	if err := UninstallFirewallHook(root, false); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(restored, original) {
+		t.Fatalf("restore %q %v", restored, err)
+	}
+}
+
+func TestFirewallHookCreatesMissingScript(t *testing.T) {
+	root, _ := bootTree(t)
+	path := filepath.Join(root, "jffs", "scripts", "firewall-start")
+	if err := InstallFirewallHook(root, false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(got, []byte(firewallBlock)) {
+		t.Fatalf("%q %v", got, err)
+	}
+	if err := UninstallFirewallHook(root, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("created firewall-start remained", err)
+	}
+}
+
 func TestBootPreservesBytes(t *testing.T) {
 	root, path := bootTree(t)
 	original := []byte("echo keep")

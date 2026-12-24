@@ -49,6 +49,7 @@ def build():
         "bin/routepanel-center.tar.gz": packed,
         "scripts/routepanel_center.sh": (source / "routepanel_center.sh").read_text().replace("@LOADER@", loader).encode(),
         "scripts/routepanel_boot.sh": (source / "routepanel_boot.sh").read_text().replace("@LOADER@", loader).encode(),
+        "scripts/routepanel_firewall.sh": (source / "routepanel_firewall.sh").read_text().replace("@LOADER@", loader).encode(),
         "res/icon-routepanel.png": (source / "icon-routepanel.png").read_bytes(),
         "res/routepanel-notices.txt": notice,
         "webs/Module_routepanel.asp": page(),

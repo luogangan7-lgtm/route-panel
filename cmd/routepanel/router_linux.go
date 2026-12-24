@@ -35,6 +35,8 @@ type networkLifecycle interface {
 	Apply(context.Context, networkPlan) error
 	Cleanup(context.Context) error
 	SetBoot(context.Context, bool) error
+	Restore(context.Context, networkPlan) error
+	Wired(context.Context) bool
 }
 
 // networkPlan is the only data passed across the seam. It has no URL,
@@ -160,7 +162,7 @@ type routerPublic struct {
 	Confirm, Change, Fallback string
 	Expires                   int64 `json:",omitempty"`
 	Checked, Rollback, HTTP   bool
-	Boot, Applied, DNS        bool
+	Boot, Applied, DNS, Wired bool
 	DNSHost                   string `json:",omitempty"`
 	DNSPort                   int    `json:",omitempty"`
 	Rules                     int
@@ -341,6 +343,30 @@ func (p *panel) resumeRouter() string {
 		code = p.execute(panelCommand{Action: "router_start", Revision: r.Revision})
 	}
 	return code
+}
+
+// restoreFirewall reinstalls takeover rules when a firewall reload removed them
+// and the current generation is still applied and running. A stopped service stays stopped.
+func (p *panel) restoreFirewall() string {
+	r, err := p.inspect()
+	if err != nil || !r.Running || r.LastChange == "" {
+		return "idle"
+	}
+	rec, err := p.files.Router(r.LastChange)
+	if err != nil || rec.Change == "" || !rec.Applied {
+		return "idle"
+	}
+	if p.network == nil {
+		return "network_unavailable"
+	}
+	pub, code := summarize(rec.Profile)
+	if code != "" {
+		return code
+	}
+	if err := p.network.Restore(p.ctx, planFrom(pub, r.Revision, rec.Change)); err != nil {
+		return networkCode(err)
+	}
+	return "restored"
 }
 
 func (p *panel) attachRouter(change string) string {
@@ -532,6 +558,9 @@ func (p *panel) decorate(v *panelView, change string) {
 		return
 	}
 	pub.Boot, pub.Applied, pub.Change = rec.Boot, rec.Applied, rec.Change
+	if pub.Applied && p.network != nil {
+		pub.Wired = p.network.Wired(p.ctx)
+	}
 	v.Router = &pub
 }
 

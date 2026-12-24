@@ -42,7 +42,7 @@ def verify_center(blob):
         assert all(m.isfile() and m.name.startswith("routepanel/") for m in members)
         assert len(members) == len(contents)
     assert contents.keys() == {".valid", "install.sh", "bin/routepanel-center.tar.gz", "scripts/routepanel_center.sh",
-                                "scripts/routepanel_boot.sh", "scripts/uninstall_routepanel.sh", "webs/Module_routepanel.asp",
+                                "scripts/routepanel_boot.sh", "scripts/routepanel_firewall.sh", "scripts/uninstall_routepanel.sh", "webs/Module_routepanel.asp",
                                 "res/routepanel.css", "webs/Module_routepanel_parity.js",
                                 "res/icon-routepanel.png", "res/routepanel-notices.txt"}
     assert contents[".valid"] == b"hnd\n" and b"go.yaml.in/yaml/v3" in contents["res/routepanel-notices.txt"]
@@ -77,6 +77,8 @@ def verify_center(blob):
             assert not any(s in code for s in (b"iptables", b"nvram set", b"services-start", b"reboot"))
     boot = contents["scripts/routepanel_boot.sh"]
     assert b"boot-enter" in boot and b"prepare-failed" in boot and b"restore-failed" in boot and b"trap '' HUP" in boot
+    firewall = contents["scripts/routepanel_firewall.sh"]
+    assert b"firewall-restore" in firewall and b"trap '' HUP" in firewall
     method = contents["scripts/routepanel_center.sh"]
     assert b"dbus" not in method and b"nvram" not in method and b"rp2.locked" in method
     print("Paired edition, ARM release, fixed methods and page hashes OK", digest(blob), len(blob))

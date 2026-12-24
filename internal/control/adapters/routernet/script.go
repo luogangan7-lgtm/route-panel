@@ -28,7 +28,25 @@ const (
 	bootBytes  = "services-start.routepanel-bytes"
 	bootMeta   = "services-start.routepanel-meta"
 	maxScript  = 1 << 20
+
+	firewallBegin = "# RP-ROUTEPANEL-FW-BEGIN\n"
+	firewallEnd   = "# RP-ROUTEPANEL-FW-END\n"
+	firewallBlock = "# RP-ROUTEPANEL-FW-BEGIN\n" +
+		"# routepanel firewall hook; Apply does not install this block\n" +
+		"[ -f /jffs/scripts/routepanel.fw ] && [ ! -L /jffs/scripts/routepanel.fw ] && /bin/sh /jffs/scripts/routepanel.fw\n" +
+		"# RP-ROUTEPANEL-FW-END\n"
+	firewallScript = "firewall-start"
+	firewallNew    = "firewall-start.new"
+	firewallBytes  = "firewall-start.routepanel-bytes"
+	firewallMeta   = "firewall-start.routepanel-meta"
 )
+
+type scriptHook struct {
+	script, neu, bytes, meta, begin, end, block string
+}
+
+var bootHook = scriptHook{bootScript, bootNew, bootBytes, bootMeta, bootBegin, bootEnd, bootBlock}
+var firewallHook = scriptHook{firewallScript, firewallNew, firewallBytes, firewallMeta, firewallBegin, firewallEnd, firewallBlock}
 
 // beforeScriptCommit runs after a replacement file is ready and before it is renamed into place.
 // Tests use it to change the original between the read and the commit.
@@ -43,7 +61,28 @@ func InstallBootHook(root string, live bool) error {
 		return err
 	}
 	defer r.Close()
-	return installBoot(r)
+	return installHook(r, bootHook)
+}
+
+// InstallFirewallHook appends the firewall block under root/jffs/scripts/firewall-start.
+// A missing firewall-start is created and removed again by UninstallFirewallHook.
+func InstallFirewallHook(root string, live bool) error {
+	r, err := openScripts(root, live)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	return installHook(r, firewallHook)
+}
+
+// UninstallFirewallHook restores the bytes saved by InstallFirewallHook.
+func UninstallFirewallHook(root string, live bool) error {
+	r, err := openScripts(root, live)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	return uninstallHook(r, firewallHook)
 }
 
 // UninstallBootHook restores the bytes saved by InstallBootHook.
@@ -54,7 +93,7 @@ func UninstallBootHook(root string, live bool) error {
 		return err
 	}
 	defer r.Close()
-	return uninstallBoot(r)
+	return uninstallHook(r, bootHook)
 }
 
 func openScripts(root string, live bool) (*os.Root, error) {
@@ -91,95 +130,96 @@ func livePath(abs string) bool {
 	if abs == string(filepath.Separator) || abs == "/jffs" || strings.HasPrefix(abs, "/jffs/") {
 		return true
 	}
-	script := filepath.Clean(filepath.Join(abs, bootScript))
-	return script == "/jffs/scripts/services-start"
+	boot := filepath.Clean(filepath.Join(abs, bootScript))
+	fw := filepath.Clean(filepath.Join(abs, firewallScript))
+	return boot == "/jffs/scripts/services-start" || fw == "/jffs/scripts/firewall-start"
 }
 
-func installBoot(r *os.Root) error {
-	if err := bootParents(r); err != nil {
+func installHook(r *os.Root, h scriptHook) error {
+	if err := bootParents(r, h); err != nil {
 		return err
 	}
-	current, exists, err := readScript(r)
+	current, exists, err := readScript(r, h)
 	if err != nil {
 		return err
 	}
-	if err := blockShape(current); err != nil {
+	if err := blockShape(current, h); err != nil {
 		return err
 	}
-	original, existed, mode, haveBackup, err := readBackup(r)
+	original, existed, mode, haveBackup, err := readBackup(r, h)
 	if err != nil {
 		return err
 	}
 	if haveBackup {
-		if exists && bytes.Equal(current, compose(original)) {
+		if exists && bytes.Equal(current, compose(original, h)) {
 			return nil
 		}
 		same := exists && bytes.Equal(current, original) || !exists && !existed && len(original) == 0
 		if !same {
 			return fail(ErrUnknown, "script")
 		}
-		return replaceScript(r, compose(original), modeOrDefault(existed, mode), current, exists)
+		return replaceScript(r, h, compose(original, h), modeOrDefault(existed, mode), current, exists)
 	}
-	if bytes.Contains(current, []byte(bootBegin)) {
+	if bytes.Contains(current, []byte(h.begin)) {
 		return fail(ErrUnknown, "script")
 	}
 	metaMode := os.FileMode(0755)
 	if exists {
-		info, err := r.Lstat(bootScript)
+		info, err := r.Lstat(h.script)
 		if err != nil {
 			return fail(ErrUnknown, "script")
 		}
 		metaMode = info.Mode().Perm()
 	}
-	if err := writeNew(r, bootBytes, current, true); err != nil {
+	if err := writeNew(r, h.bytes, current, true); err != nil {
 		return err
 	}
-	if err := writeNew(r, bootMeta, encodeMeta(exists, metaMode), true); err != nil {
-		_ = r.Remove(bootBytes)
+	if err := writeNew(r, h.meta, encodeMeta(exists, metaMode), true); err != nil {
+		_ = r.Remove(h.bytes)
 		return err
 	}
 	if err := syncDir(r, "."); err != nil {
 		return fail(ErrFailed, "script")
 	}
-	return replaceScript(r, compose(current), metaMode, current, exists)
+	return replaceScript(r, h, compose(current, h), metaMode, current, exists)
 }
 
-func uninstallBoot(r *os.Root) error {
-	if err := bootParents(r); err != nil {
+func uninstallHook(r *os.Root, h scriptHook) error {
+	if err := bootParents(r, h); err != nil {
 		return err
 	}
-	current, exists, err := readScript(r)
+	current, exists, err := readScript(r, h)
 	if err != nil {
 		return err
 	}
-	original, existed, mode, haveBackup, err := readBackup(r)
+	original, existed, mode, haveBackup, err := readBackup(r, h)
 	if err != nil {
 		return err
 	}
 	if !haveBackup {
-		if !exists || !bytes.Contains(current, []byte(bootBegin)) {
+		if !exists || !bytes.Contains(current, []byte(h.begin)) {
 			return nil
 		}
 		return fail(ErrUnknown, "script")
 	}
 	already := (exists && bytes.Equal(current, original)) || (!exists && !existed && len(original) == 0)
 	if already {
-		return removeBackup(r)
+		return removeBackup(r, h)
 	}
-	if !exists || !bytes.Equal(current, compose(original)) {
+	if !exists || !bytes.Equal(current, compose(original, h)) {
 		return fail(ErrConflict, "script")
 	}
-	if err := restoreUninstall(r, original, existed, mode); err != nil {
+	if err := restoreUninstall(r, h, original, existed, mode); err != nil {
 		return err
 	}
-	return removeBackup(r)
+	return removeBackup(r, h)
 }
 
-func removeBackup(r *os.Root) error {
-	if err := r.Remove(bootBytes); err != nil && !errors.Is(err, os.ErrNotExist) {
+func removeBackup(r *os.Root, h scriptHook) error {
+	if err := r.Remove(h.bytes); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fail(ErrFailed, "script")
 	}
-	if err := r.Remove(bootMeta); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := r.Remove(h.meta); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fail(ErrFailed, "script")
 	}
 	if err := syncDir(r, "."); err != nil {
@@ -188,15 +228,15 @@ func removeBackup(r *os.Root) error {
 	return nil
 }
 
-func restoreUninstall(r *os.Root, original []byte, existed bool, mode os.FileMode) error {
+func restoreUninstall(r *os.Root, h scriptHook, original []byte, existed bool, mode os.FileMode) error {
 	if !existed {
-		return removeMatched(r, compose(original))
+		return removeMatched(r, h, compose(original, h))
 	}
-	return replaceScript(r, original, modeOrDefault(true, mode), compose(original), true)
+	return replaceScript(r, h, original, modeOrDefault(true, mode), compose(original, h), true)
 }
 
-func removeMatched(r *os.Root, want []byte) error {
-	f, err := lockScript(r)
+func removeMatched(r *os.Root, h scriptHook, want []byte) error {
+	f, err := lockScript(r, h)
 	if err != nil {
 		return err
 	}
@@ -205,7 +245,7 @@ func removeMatched(r *os.Root, want []byte) error {
 	if err != nil || !bytes.Equal(body, want) {
 		return fail(ErrConflict, "script")
 	}
-	if err := r.Remove(bootScript); err != nil {
+	if err := r.Remove(h.script); err != nil {
 		return fail(ErrFailed, "script")
 	}
 	if err := syncDir(r, "."); err != nil {
@@ -214,12 +254,12 @@ func removeMatched(r *os.Root, want []byte) error {
 	return nil
 }
 
-func replaceScript(r *os.Root, data []byte, mode os.FileMode, prev []byte, had bool) error {
+func replaceScript(r *os.Root, h scriptHook, data []byte, mode os.FileMode, prev []byte, had bool) error {
 	if len(data) > maxScript {
 		return fail(ErrUnknown, "script")
 	}
 	if had {
-		f, err := lockScript(r)
+		f, err := lockScript(r, h)
 		if err != nil {
 			return err
 		}
@@ -228,37 +268,37 @@ func replaceScript(r *os.Root, data []byte, mode os.FileMode, prev []byte, had b
 		if err != nil || !bytes.Equal(body, prev) {
 			return fail(ErrConflict, "script")
 		}
-	} else if _, err := r.Lstat(bootScript); !errors.Is(err, os.ErrNotExist) {
+	} else if _, err := r.Lstat(h.script); !errors.Is(err, os.ErrNotExist) {
 		return fail(ErrUnknown, "script")
 	}
-	if err := writeNew(r, bootNew, data, false); err != nil {
+	if err := writeNew(r, h.neu, data, false); err != nil {
 		return err
 	}
-	if err := r.Chmod(bootNew, mode.Perm()); err != nil {
-		_ = r.Remove(bootNew)
+	if err := r.Chmod(h.neu, mode.Perm()); err != nil {
+		_ = r.Remove(h.neu)
 		return fail(ErrFailed, "script")
 	}
 	if beforeScriptCommit != nil {
 		if err := beforeScriptCommit(r); err != nil {
-			_ = r.Remove(bootNew)
+			_ = r.Remove(h.neu)
 			return err
 		}
 	}
 	if had {
-		body, exists, err := readScript(r)
+		body, exists, err := readScript(r, h)
 		if err != nil || !exists || !bytes.Equal(body, prev) {
-			_ = r.Remove(bootNew)
+			_ = r.Remove(h.neu)
 			if err != nil {
 				return err
 			}
 			return fail(ErrConflict, "script")
 		}
-	} else if _, err := r.Lstat(bootScript); !errors.Is(err, os.ErrNotExist) {
-		_ = r.Remove(bootNew)
+	} else if _, err := r.Lstat(h.script); !errors.Is(err, os.ErrNotExist) {
+		_ = r.Remove(h.neu)
 		return fail(ErrConflict, "script")
 	}
-	if err := r.Rename(bootNew, bootScript); err != nil {
-		_ = r.Remove(bootNew)
+	if err := r.Rename(h.neu, h.script); err != nil {
+		_ = r.Remove(h.neu)
 		return fail(ErrFailed, "script")
 	}
 	if err := syncDir(r, "."); err != nil {
@@ -312,12 +352,12 @@ func rejectPlain(info os.FileInfo) error {
 	return nil
 }
 
-func lockScript(r *os.Root) (*os.File, error) {
-	info, err := r.Lstat(bootScript)
+func lockScript(r *os.Root, h scriptHook) (*os.File, error) {
+	info, err := r.Lstat(h.script)
 	if err != nil || rejectPlain(info) != nil {
 		return nil, fail(ErrUnknown, "script")
 	}
-	f, err := r.OpenFile(bootScript, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := r.OpenFile(h.script, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, fail(ErrUnknown, "script")
 	}
@@ -352,8 +392,8 @@ func readFD(f *os.File) ([]byte, error) {
 	return b, nil
 }
 
-func bootParents(r *os.Root) error {
-	info, err := r.Lstat(bootScript)
+func bootParents(r *os.Root, h scriptHook) error {
+	info, err := r.Lstat(h.script)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -363,25 +403,25 @@ func bootParents(r *os.Root) error {
 	return rejectPlain(info)
 }
 
-func readScript(r *os.Root) ([]byte, bool, error) {
-	info, err := r.Lstat(bootScript)
+func readScript(r *os.Root, h scriptHook) ([]byte, bool, error) {
+	info, err := r.Lstat(h.script)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
 	if err != nil || rejectPlain(info) != nil {
 		return nil, false, fail(ErrUnknown, "script")
 	}
-	b, err := readLimit(r, bootScript, maxScript)
+	b, err := readLimit(r, h.script, maxScript)
 	if err != nil {
 		return nil, false, fail(ErrUnknown, "script")
 	}
 	return b, true, nil
 }
 
-func readBackup(r *os.Root) ([]byte, bool, os.FileMode, bool, error) {
-	_, err := r.Lstat(bootMeta)
+func readBackup(r *os.Root, h scriptHook) ([]byte, bool, os.FileMode, bool, error) {
+	_, err := r.Lstat(h.meta)
 	if errors.Is(err, os.ErrNotExist) {
-		if _, berr := r.Lstat(bootBytes); berr == nil {
+		if _, berr := r.Lstat(h.bytes); berr == nil {
 			return nil, false, 0, false, fail(ErrUnknown, "script")
 		}
 		return nil, false, 0, false, nil
@@ -389,7 +429,7 @@ func readBackup(r *os.Root) ([]byte, bool, os.FileMode, bool, error) {
 	if err != nil {
 		return nil, false, 0, false, fail(ErrUnknown, "script")
 	}
-	meta, err := readLimit(r, bootMeta, 128)
+	meta, err := readLimit(r, h.meta, 128)
 	if err != nil {
 		return nil, false, 0, false, fail(ErrUnknown, "script")
 	}
@@ -397,7 +437,7 @@ func readBackup(r *os.Root) ([]byte, bool, os.FileMode, bool, error) {
 	if err != nil {
 		return nil, false, 0, false, err
 	}
-	body, err := readLimit(r, bootBytes, maxScript)
+	body, err := readLimit(r, h.bytes, maxScript)
 	if err != nil {
 		return nil, false, 0, false, fail(ErrUnknown, "script")
 	}
@@ -435,21 +475,21 @@ func encodeMeta(existed bool, mode os.FileMode) []byte {
 	return []byte(fmt.Sprintf("existed=%s\nmode=%04o\n", flag, mode.Perm()))
 }
 
-func compose(original []byte) []byte {
+func compose(original []byte, h scriptHook) []byte {
 	out := append([]byte(nil), original...)
 	if len(out) > 0 && out[len(out)-1] != '\n' {
 		out = append(out, '\n')
 	}
-	return append(out, bootBlock...)
+	return append(out, h.block...)
 }
 
-func blockShape(b []byte) error {
-	beg := bytes.Count(b, []byte(bootBegin))
-	end := bytes.Count(b, []byte(bootEnd))
+func blockShape(b []byte, h scriptHook) error {
+	beg := bytes.Count(b, []byte(h.begin))
+	end := bytes.Count(b, []byte(h.end))
 	if beg != end || beg > 1 {
 		return fail(ErrUnknown, "script")
 	}
-	if beg == 1 && !bytes.Contains(b, []byte(bootBlock)) {
+	if beg == 1 && !bytes.Contains(b, []byte(h.block)) {
 		return fail(ErrUnknown, "script")
 	}
 	return nil

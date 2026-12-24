@@ -176,6 +176,16 @@ func (n *memNet) Cleanup(context.Context) error {
 	return nil
 }
 
+func (n *memNet) Restore(context.Context, networkPlan) error {
+	n.calls = append(n.calls, "restore")
+	if n.reject("restore") {
+		return fmt.Errorf("iptables: SENTINEL-DO-NOT-USE")
+	}
+	return nil
+}
+
+func (n *memNet) Wired(context.Context) bool { return true }
+
 func (n *memNet) SetBoot(context.Context, bool) error {
 	n.calls = append(n.calls, "boot")
 	if n.reject("boot") {
@@ -320,10 +330,16 @@ func TestRouterLifecycle(t *testing.T) {
 	if strings.Join(net.calls, ",") != "cleanup,apply,boot,cleanup,apply,boot" {
 		t.Fatal("switch network", net.calls)
 	}
+	if code := p.restoreFirewall(); code != "restored" || strings.Join(net.calls[len(net.calls)-1:], ",") != "restore" {
+		t.Fatal("firewall restore", code, net.calls)
+	}
 	if code := p.execute(panelCommand{Action: "router_stop", Revision: 2}); code != "stopped" || eng.running {
 		t.Fatal("stop", code)
 	}
-	if strings.Join(net.calls, ",") != "cleanup,apply,boot,cleanup,apply,boot,cleanup,boot" {
+	if code := p.restoreFirewall(); code != "idle" {
+		t.Fatal("stopped service restored firewall", code)
+	}
+	if strings.Join(net.calls, ",") != "cleanup,apply,boot,cleanup,apply,boot,restore,cleanup,boot" {
 		t.Fatal("stop cleanup", net.calls)
 	}
 	if code := p.execute(panelCommand{Action: "router_start", Revision: 2}); code != "started" || !eng.running {

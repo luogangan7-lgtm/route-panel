@@ -147,6 +147,8 @@ DNS 不改 dnsmasq 配置。原因是版本 2 已经把 DNS 限制在回环、RF
 
 开机脚本只有 `InstallBootHook` / `UninstallBootHook` 会改 `<根>/jffs/scripts/services-start`。`Apply` 不调用它们。写入前把原文件字节和权限存到同目录的 `services-start.routepanel-bytes`。替换使用新建的临时文件再改名，不用 `O_TRUNC`。脚本、临时文件或备份若是硬链接、符号链接或非普通文件，直接拒绝，不改原字节。改名前对原文件加锁并再读一遍；字节已经变了就停下，保留现场。卸载仅在当前内容仍等于原字节加上标记块时按备份恢复。标记块是 `RP-ROUTEPANEL-BEGIN` 到 `RP-ROUTEPANEL-END`，里面只在 `/jffs/scripts/routepanel.boot` 存在且可执行时调用它。未显式允许时拒绝根 `/` 和真实 `/jffs`。测试只使用临时根。
 
+防火墙重载由 `InstallFirewallHook` / `UninstallFirewallHook` 改 `<根>/jffs/scripts/firewall-start`，备份文件是 `firewall-start.routepanel-bytes`。原来没有这份脚本时，安装会新建，卸载在内容仍匹配时删掉。标记块是 `RP-ROUTEPANEL-FW-BEGIN` 到 `RP-ROUTEPANEL-FW-END`，里面只在 `/jffs/scripts/routepanel.fw` 是普通文件且不是符号链接时用 `/bin/sh` 调用它。helper 只调用已安装的 `/koolshare/scripts/routepanel_firewall.sh`。
+
 ### 软件中心接线
 
 状态目录是中心私有目录下的 `net`，在路由器上即 `/jffs/routepanel-center/net`，权限 0700。`routernet.New` 仍拒绝一切 `/jffs` 路径；只有 `NewLive` 接受这一个状态目录。`listenPanel` 注入真实适配器：命令用 `routernet.Exec`，LAN 和冲突位在未注入时用 `nvram get`。测试传入临时目录、假命令和假 NVRAM，不执行本机 iptables、ipset、ip、nvram，也不写真实 `/jffs`。
@@ -166,7 +168,9 @@ LAN 接口、地址和掩码来自 NVRAM，测试可以注入。地址必须是 
 
 `Cleanup` 只走适配器自己的 marker 清理，不用无 marker 的宽删除。失败时留下 marker，返回固定错误，调用方可以重试。
 
-路由服务套用成功后调用 `SetBoot(true)`，停止服务后调用 `SetBoot(false)`。文档里的 `boot` 仍会保存，但开机恢复看的是该代是否仍为已套用，而不是这个开关。`SetBoot(true)` 先写 helper，再 `InstallBootHook`。`SetBoot(false)` 先撤销标记块，再删除本程序写入的 helper。helper 只调用已安装的 `/koolshare/scripts/routepanel_boot.sh`，自己不改 iptables 或 nvram。该脚本核对管理程序摘要后执行 `boot-restore`：已套用的一代会先恢复内存和冲突前置，再放回或下载已固定摘要的内核，并重新套用已保存配置。用户已经停止的服务保持停止。恢复失败时不改成直连。旧的 `exit 1` helper 会被替换。helper 若已是别的内容，关闭时不删除该文件并返回 `network_failed`，避免误删；此时标记块已经撤销，重试仍会因这份外来文件失败，需要人工拿走后再关。
+路由服务套用成功后调用 `SetBoot(true)`，停止服务后调用 `SetBoot(false)`。文档里的 `boot` 仍会保存，但开机恢复看的是该代是否仍为已套用，而不是这个开关。`SetBoot(true)` 先写开机 helper，再 `InstallBootHook`，然后写防火墙 helper，再 `InstallFirewallHook`。`SetBoot(false)` 先撤销防火墙标记并删除防火墙 helper，再撤销开机标记并删除开机 helper。开机 helper 只调用已安装的 `/koolshare/scripts/routepanel_boot.sh`，自己不改 iptables 或 nvram。该脚本核对管理程序摘要后执行 `boot-restore`：已套用的一代会先恢复内存和冲突前置，再放回或下载已固定摘要的内核，并重新套用已保存配置。用户已经停止的服务保持停止。恢复失败时不改成直连。旧的 `exit 1` helper 会被替换。helper 若已是别的内容，关闭时不删除该文件并返回 `network_failed`，避免误删；此时标记块已经撤销，重试仍会因这份外来文件失败，需要人工拿走后再关。
+
+固件重载防火墙时会清掉自有链。`firewall-start` 在面板仍在运行时执行 `firewall-restore`。面板只在当前一代已套用且内核仍在运行时调用 `Restore`：规则完整则不动，缺规则则清掉自有残留再装回去。面板不在时这个钩子直接成功，开机恢复仍走 `services-start`。已停止的服务保持停止。页面上的 `Wired` 只在自有规则完整时为真。`Applied` 只表示套用记录还在；规则不在时页面写规则未在，不写家庭终端已按出口上网。
 
 `remove-center` 先沿用原来的停止确认。确认已经停止之后才 `Cleanup` 和 `SetBoot(false)`。任一步失败就返回失败，不清理临时文件，也不把卸载报成成功。家目录不存在时没有 marker，不能猜删防火墙规则；这时仍撤销开机标记，撤销失败同样不报成功。版本 1 的 `sources` 不在这条路径上删除。
 
@@ -204,7 +208,7 @@ LAN 接口、地址和掩码来自 NVRAM，测试可以注入。地址必须是 
 
 当 `router_start` / `router_preview` / `router_rollback` 的 `holdCore` 失败且 `/proc/sys/vm/overcommit_memory` 是 `2`（严格内存承诺）时，结果码是 `engine_memory` 而不是 `engine_failed`；页面据此提示可用内存前置（将 vm.overcommit_memory 设为 1 后重试）。其它引擎失败仍是 `engine_failed`。过期、冲突、未改变、保存失败和内核失败仍用原来的 `expired`、`conflict`、`unchanged`、`save_failed` 和 `engine_failed`。
 
-`networkLifecycle` 只有 `Apply`、`Cleanup` 和 `SetBoot`。`Apply` 收到的计划有版本号、确认号、固定混合/控制器端口、`allowLan`、绑定地址、redir、tproxy、tun、DNS 开关，以及 DNS 监听主机和端口。空接口的三个方法都返回 `network_unavailable`。路由接管套用成功后调用 `SetBoot(true)`，停止后调用 `SetBoot(false)`。
+`networkLifecycle` 有 `Apply`、`Cleanup`、`SetBoot`、`Restore` 和 `Wired`。`Apply` 收到的计划有版本号、确认号、固定混合/控制器端口、`allowLan`、绑定地址、redir、tproxy、tun、DNS 开关，以及 DNS 监听主机和端口。空接口的写入方法返回 `network_unavailable`，`Wired` 返回假。路由接管套用成功后调用 `SetBoot(true)`，停止后调用 `SetBoot(false)`。`Restore` 只在防火墙重载后、当前一代仍已套用且内核仍在运行时调用。
 
 ## 运行观测
 

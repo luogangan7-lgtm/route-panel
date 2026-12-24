@@ -187,6 +187,14 @@ func TestRouterNetworkBoot(t *testing.T) {
 	if len(run.snapshot()) != 0 {
 		t.Fatal("boot ran a network command")
 	}
+	fw := filepath.Join(net.bootRoot, "jffs", "scripts", "firewall-start")
+	fwHelper := filepath.Join(net.bootRoot, "jffs", "scripts", "routepanel.fw")
+	if body, err := os.ReadFile(fw); err != nil || !bytes.Contains(body, []byte("/jffs/scripts/routepanel.fw")) || bytes.Contains(body, []byte("iptables")) {
+		t.Fatal("firewall hook missing", err)
+	}
+	if body, err := os.ReadFile(fwHelper); err != nil || !bytes.Contains(body, []byte("/koolshare/scripts/routepanel_firewall.sh")) || bytes.Contains(body, []byte("iptables")) {
+		t.Fatal("firewall helper", err)
+	}
 	if err := net.SetBoot(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
@@ -195,6 +203,12 @@ func TestRouterNetworkBoot(t *testing.T) {
 	}
 	if _, err := os.Stat(helper); !os.IsNotExist(err) {
 		t.Fatal("helper remained")
+	}
+	if _, err := os.Stat(fw); !os.IsNotExist(err) {
+		t.Fatal("created firewall-start remained", err)
+	}
+	if _, err := os.Stat(fwHelper); !os.IsNotExist(err) {
+		t.Fatal("firewall helper remained", err)
 	}
 	if err := net.SetBoot(context.Background(), true); err != nil {
 		t.Fatal(err)
