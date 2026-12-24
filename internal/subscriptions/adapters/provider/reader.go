@@ -81,10 +81,11 @@ func (r Reader) consume(id domain.SourceID, online bool) (application.SourceRead
 	if len(disposition) > 1 || len(disposition) == 1 && len(disposition[0]) > 1024 {
 		return empty, nil, FeedFormat
 	}
-	suggested := ""
+	header := ""
 	if len(disposition) == 1 {
-		suggested = SuggestedName(disposition[0], r.Address)
+		header = disposition[0]
 	}
+	suggested := SuggestedName(header, r.Address)
 	raw, err := io.ReadAll(io.LimitReader(res.Body, MaxBytes+1))
 	if len(raw) > MaxBytes {
 		return empty, nil, FeedTooLarge

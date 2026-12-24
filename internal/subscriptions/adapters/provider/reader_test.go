@@ -216,3 +216,12 @@ func TestThreeAuthorizedResponsesKeepMembershipExplicit(t *testing.T) {
 	}
 	t.Logf("TLS catalogs=4+3+2 selected=%d memberships=%d", len(got.Candidates), len(got.Sources))
 }
+
+func TestReaderFallsBackToPublicHostnameWithoutDisposition(t *testing.T) {
+	r := response("travel", 11, 20, single, "upload=0;download=0;total=100;expire=300")
+	r.Address = "https://sub.example.org:8443/link?token=topsecret"
+	got, err := r.ReadSubscription("travel")
+	if err != nil || got.SuggestedName != "sub.example.org" || strings.Contains(fmt.Sprintf("%+v", got), "topsecret") {
+		t.Fatalf("hostname fallback without Content-Disposition: err=%v suggested=%q", err, got.SuggestedName)
+	}
+}
