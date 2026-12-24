@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -622,5 +623,70 @@ func TestCenterLoopbackOnly(t *testing.T) {
 	client.addr = "10.1.2.3:9"
 	if _, why := client.connect(context.Background()); why != "invalid" {
 		t.Fatal(why)
+	}
+}
+
+// TestCenterSubscriptionQuota pins the sanitized quota projection from Mihomo's
+// own subscriptionInfo. Only HTTP providers may report usage/expiry, unknown or
+// invalid fields collapse to absent rather than fabricated zeros, and no raw
+// subscription header, URL, or node name may enter the view.
+func TestCenterSubscriptionQuota(t *testing.T) {
+	const updated = "2026-12-16T00:00:00Z"
+	cases := []struct {
+		name, vehicle, info string
+		wantUsed, wantTotal string
+		wantExpires         int64
+	}{
+		{
+			name: "valid http subscription info", vehicle: "HTTP",
+			info:        `{"Upload":1073741824,"Download":2147483648,"Total":10737418240,"Expire":1893456000}`,
+			wantUsed:    "3221225472",
+			wantTotal:   "10737418240",
+			wantExpires: 1893456000000,
+		},
+		{name: "all zero stays unknown", vehicle: "HTTP", info: `{"Upload":0,"Download":0,"Total":0,"Expire":0}`},
+		{name: "negative rejected", vehicle: "HTTP", info: `{"Upload":-1,"Download":5,"Total":100,"Expire":1893456000}`},
+		{name: "upload addition overflow rejected", vehicle: "HTTP", info: `{"Upload":18446744073709551615,"Download":1,"Total":100,"Expire":1893456000}`},
+		{name: "expire millisecond overflow rejected", vehicle: "HTTP", info: `{"Upload":1,"Download":2,"Total":100,"Expire":9223372036854776}`},
+		{name: "upload without download stays unknown", vehicle: "HTTP", info: `{"Upload":5,"Total":100}`},
+		{name: "inline provider never reports quota", vehicle: "Inline",
+			info: `{"Upload":1073741824,"Download":2147483648,"Total":10737418240,"Expire":1893456000}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := local(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/providers/proxies" && r.Header.Get("Authorization") != "" {
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"providers":{"src:home":{"name":"src:home","type":"Proxy","vehicleType":%q,"updatedAt":%q,"testUrl":%q,"subscriptionInfo":%s,"proxies":[{"name":%q,"type":"ss","password":%q}]}}}`,
+						tc.vehicle, updated, centerSentinel, tc.info, centerNode, centerPassword)
+					return
+				}
+				centerFixture(w, r)
+			})
+			got := client.Center(t.Context())
+			assertPrivate(t, "quota", got)
+			if got.Providers == nil || got.Providers.State != domain.Observed || len(got.Providers.Items) != 1 {
+				t.Fatalf("providers %#v", got.Providers)
+			}
+			home := got.Providers.Items[0]
+			if home.ID != "home" {
+				t.Fatalf("provider id %q", home.ID)
+			}
+			if tc.wantUsed == "" {
+				if home.Usage != nil || home.Expires != 0 {
+					t.Fatalf("unknown quota must stay absent, got usage=%#v expires=%d", home.Usage, home.Expires)
+				}
+				return
+			}
+			if home.Usage == nil || strconv.FormatUint(home.Usage.UsedBytes, 10) != tc.wantUsed || strconv.FormatUint(home.Usage.TotalBytes, 10) != tc.wantTotal || home.Usage.ObservedMS != time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC).UnixMilli() {
+				t.Fatalf("usage %#v", home.Usage)
+			}
+			if wire, err := json.Marshal(home.Usage); err != nil || !strings.Contains(string(wire), `"UsedBytes":"`+tc.wantUsed+`"`) {
+				t.Fatalf("usage wire must encode byte counts as strings: %s %v", wire, err)
+			}
+			if home.Expires != tc.wantExpires {
+				t.Fatalf("expires %d want %d", home.Expires, tc.wantExpires)
+			}
+		})
 	}
 }

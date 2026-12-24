@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"net/url"
@@ -69,6 +70,8 @@ type rawProvider struct {
 	updated       int64
 	listed        bool
 	nodes         []rawNode
+	usage         *domain.CenterUsage
+	expires       int64
 }
 type rawGroup struct {
 	name, kind, now string
@@ -436,8 +439,59 @@ type centerNodeWire struct {
 }
 type centerProviderWire struct {
 	Name, Type, VehicleType string
-	UpdatedAt               time.Time `json:"updatedAt"`
+	UpdatedAt               time.Time       `json:"updatedAt"`
+	SubscriptionInfo        json.RawMessage `json:"subscriptionInfo"`
 	Proxies                 []centerNodeWire
+}
+
+// subscriptionQuota projects Mihomo's own Subscription-Userinfo reading onto
+// the sanitized center quota contract. Only HTTP providers can report a
+// subscription quota; absent, negative, overflowing, or unknown fields collapse
+// to no reading rather than a fabricated zero.
+func subscriptionQuota(raw json.RawMessage, vehicle string, updated int64) (*domain.CenterUsage, int64) {
+	if vehicle != "HTTP" || len(raw) == 0 || len(raw) > 512 {
+		return nil, 0
+	}
+	var info struct {
+		Upload, Download, Total, Expire *int64
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if d.Decode(&info) != nil || d.Decode(new(any)) != io.EOF || info.Upload == nil || info.Download == nil {
+		return nil, 0
+	}
+	up, down := *info.Upload, *info.Download
+	if up < 0 || down < 0 || uint64(up) > math.MaxUint64-uint64(down) {
+		return nil, 0
+	}
+	var total, expire int64
+	if info.Total != nil {
+		total = *info.Total
+		if total < 0 {
+			return nil, 0
+		}
+	}
+	if info.Expire != nil {
+		expire = *info.Expire
+		if expire < 0 || expire > math.MaxInt64/1000 {
+			return nil, 0
+		}
+	}
+	used := uint64(up) + uint64(down)
+	if used == 0 && total == 0 && expire == 0 {
+		return nil, 0
+	}
+	usage := &domain.CenterUsage{ObservedMS: updated}
+	if used > 0 {
+		usage.UsedBytes = used
+	}
+	if total > 0 {
+		usage.TotalBytes = uint64(total)
+	}
+	if usage.UsedBytes == 0 && usage.TotalBytes == 0 {
+		return nil, 0
+	}
+	return usage, expire * 1000
 }
 
 func readProviders(x *exchange) ([]rawProvider, string) {
@@ -470,6 +524,7 @@ func readProviders(x *exchange) ([]rawProvider, string) {
 		if !p.UpdatedAt.IsZero() && p.UpdatedAt.UnixMilli() > 0 {
 			item.updated = p.UpdatedAt.UnixMilli()
 		}
+		item.usage, item.expires = subscriptionQuota(p.SubscriptionInfo, p.VehicleType, item.updated)
 		if p.Proxies != nil {
 			if len(p.Proxies) > 256 {
 				return nil, "too_large"
@@ -661,6 +716,10 @@ func projectCenter(providers []rawProvider, groups []rawGroup, prefer map[string
 		}
 		if p.updated > 0 {
 			item.UpdatedMS = p.updated
+		}
+		if p.usage != nil {
+			item.Usage = p.usage
+			item.Expires = p.expires
 		}
 		if !p.listed {
 			items = append(items, item)

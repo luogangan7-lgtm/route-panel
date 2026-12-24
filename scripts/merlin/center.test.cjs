@@ -2339,3 +2339,51 @@ test("route preview reports the saved boot/wired state, not the preview document
   assert.equal(el("routeDigest").textContent.includes("停止后不恢复"),false);
   assert.equal(el("routeDigest").textContent.includes("未接管"),false);
 });
+
+function quotaState(providers) {
+  const view = routerState();
+  view.Observe = {
+    State:"observed", Version:"v1.19.35", PID:321,
+    Mode:{State:"observed",Value:"rule"},
+    Exit:{State:"observed",Group:"ENTRY",Now:"home:01",Kind:"selector"},
+    Traffic:{State:"observed",UploadBPS:"1024",DownloadBPS:"2048"},
+    Connections:{State:"observed",Total:7},
+    Providers:{State:"observed",Items:providers}
+  };
+  return view;
+}
+
+test("quota renders only observed per-source usage and expiry, never fabricated zeros", async () => {
+  const providers = [
+    {ID:"home",Vehicle:"HTTP",Status:"ready",Nodes:2,UpdatedMS:Date.now()-180000,
+      Usage:{UsedBytes:"3221225472",TotalBytes:"10737418240",ObservedMS:Date.now()-180000},
+      Expires:1893456000000},
+    {ID:"feed",Vehicle:"HTTP",Status:"ready",Nodes:3,UpdatedMS:Date.now()-360000}
+  ];
+  const {el} = await session([quotaState(providers)]);
+  const subs = flat(el("moreBody"));
+  assert.match(el("usageFacts").textContent,/本期用量3\.0 GiB \/ 10\.0 GiB/);
+  assert.match(el("usageFacts").textContent,/订阅到期2030-01-01/);
+  await el("subs").onclick();
+  const text = flat(el("moreBody"));
+  assert.match(text,/3\.0 GiB \/ 10\.0 GiB/,"已观测来源应显示用量");
+  assert.match(text,/2030-01-01/,"已观测来源应显示到期");
+  assert.equal(text.includes("用量未采集"),true,"未观测来源仍保持未采集");
+  assert.equal(text.includes("token-value"),false);
+});
+
+test("quota rejects malformed or cross-source values and keeps unknown labels", async () => {
+  const providers = [
+    {ID:"home",Vehicle:"HTTP",Status:"ready",Nodes:2,
+      Usage:{UsedBytes:"-1",TotalBytes:"10",ObservedMS:Date.now()},Expires:"2030-01-01"},
+    {ID:"feed",Vehicle:"HTTP",Status:"ready",Nodes:3,
+      Usage:{UsedBytes:"999999999999999999999",TotalBytes:"100",ObservedMS:Date.now()},Expires:"2030-01-01"}
+  ];
+  const {el} = await session([quotaState(providers)]);
+  assert.match(flat(el("usageFacts")),/本期用量未采集/);
+  assert.match(flat(el("usageFacts")),/订阅到期未采集/);
+  await el("subs").onclick();
+  const text = flat(el("moreBody"));
+  assert.equal(text.includes("999999999999999999999"),false,"非法数值不得回显");
+  assert.equal(text.includes("2030-01-01"),false,"非法数值的来源不得串到当前订阅");
+});

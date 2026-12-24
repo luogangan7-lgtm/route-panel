@@ -63,7 +63,18 @@ type CenterProvider struct {
 	Status    string         `json:"Status"`
 	Nodes     *int           `json:"Nodes,omitempty"`
 	UpdatedMS int64          `json:"UpdatedMS,omitempty"`
+	Usage     *CenterUsage   `json:"Usage,omitempty"`
+	Expires   int64          `json:"Expires,omitempty"`
 	Health    []CenterHealth `json:"Health,omitempty"`
+}
+
+// CenterUsage is the sanitized subscription quota projected from the core's
+// HTTP provider. Both byte counts are optional: an omitted field means unknown,
+// never zero. It never carries a URL, node name, or credential.
+type CenterUsage struct {
+	UsedBytes  uint64 `json:"UsedBytes,string,omitempty"`
+	TotalBytes uint64 `json:"TotalBytes,string,omitempty"`
+	ObservedMS int64  `json:"ObservedMS,omitempty"`
 }
 
 type CenterHealth struct {

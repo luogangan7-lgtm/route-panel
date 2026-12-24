@@ -23,6 +23,7 @@
 
 ### 新增
 
+- **本期用量与订阅到期读数（RP-P2-01，本地 gate 通过，真机待复验）**：一手核对 Mihomo v1.19.35 `adapter/provider/subscription_info.go` 与 `/providers/proxies` 的 `subscriptionInfo`（`Upload`/`Download`/`Total`/`Expire`），确认内核已自行解析 `Subscription-Userinfo` 且覆盖 proxy-provider 自动更新路径；据此以严格投影替代 §25 草案的落盘 `QuotaRecord` 方案。`domain.CenterProvider` 增可空 `Usage *CenterUsage`（`UsedBytes`/`TotalBytes` 十进制字符串、`ObservedMS`）与 `Expires`（Unix 毫秒，0 未知）；`mihomo/center.go` 仅对 HTTP provider 严格解码（≤512 B、禁止未知字段、Upload/Download 同时存在、非负且防溢出、Expire 防毫秒溢出），全零或非法值保持缺失，不补造零值、不跨源相加、不推算本地流量。`center-parity.js` 总览「本期用量/订阅到期」与订阅页逐行按 sourceID 渲染已观测值，无记录保持「未采集」。Go 红测 `TestCenterSubscriptionQuota` 7 例、前端 2 例先红后绿，权威 `scripts/dev/verify` EXIT=0、Node 101/101、配对包 `82e3fa36…` / 2719070 B（含 P1 `aec725c` 修复）；真机复验待 coord `d24b1ff3` 释放。详见 [PROJECT-GAP-INVENTORY §26](docs/engineering/PROJECT-GAP-INVENTORY-2026-12-22.md)。
 - **MC2 逆向能力对照与系统不足清单**：docs/engineering/MC2-REVERSE-AND-GAP.md（M1–M9 能力对照、一手来源与日期、原件丢失边界、本轮补齐理由、通道恢复后复核清单）；GAP-REGISTER 的 A7/A8/B1/B2 状态同步更新。
 - **六页 UI 按 Figma 对标实现**：总览/订阅池/订阅管理/分流规则/带宽实测/隐私检查补信息层级与控件；新增 `webs/Module_routepanel_parity.js` 承载渲染逻辑以守住 65536 B 页面预算；CSP script-src 放开 `'self'`；Node 131/131、gate EXIT=0（见 docs/design/UI-PARITY-IMPLEMENTATION.md）。
 - **全项目缺口收口报告**：docs/engineering/GAP-CLOSURE-2026-12-21.md（退出条件核对表 + 已完成/未实现清单）。

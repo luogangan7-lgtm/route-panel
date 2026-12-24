@@ -545,3 +545,15 @@ cn.workbuddy.rp-diag-min : ProgramArguments=[/usr/bin/true], RunAtLoad=true
 **gate（实现时）**：先红测（无记录时不带值且页面仍「未采集」；重复/溢出/未知字段拒绝；跨源不串值）再绿测，权威 `scripts/dev/verify` EXIT=0 + Node 全绿 + Docker Linux Go；真机需新包部署与 E2E，不能外推本地测试。
 
 **局限与当前处置**：Mihomo proxy-provider 自动更新不经本仓 `reader.go`，续订/自动刷新后的额度同步需另定读取路径；本轮不改码以免作废 `cfe9d56d` 这个待复验包，任务卡 `c8f489c9` 已交接并保留契约决策项。
+
+## 26 · RP-P2-01 用量/到期契约升级与实现（本地 gate 通过，真机待复验）
+
+**一手修正（supersedes §25 的落盘 `QuotaRecord` 写入路径）**：§25 草案假设需要新增可信 HTTP 入口把 `Subscription-Userinfo` 落盘，并指出「Mihomo proxy-provider 自动更新不经本仓 `reader.go`」。穿透到内核现行版本后确认：Mihomo v1.19.35 [`adapter/provider/subscription_info.go`](https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.35/adapter/provider/subscription_info.go)（2026-12-24 UTC 核对）已把 `Subscription-Userinfo` 解析为 `SubscriptionInfo{Upload, Download, Total, Expire int64}`，并通过 `/providers/proxies` 的 `subscriptionInfo` 对象暴露；本仓 `mihomo/center.go:readProviders` 已在拉取该端点，`center_test.go` 的 fixture 早已包含该字段但原实现将其丢弃。因此直接投影内核读数即可覆盖自动刷新路径，无需新增出网请求或私有密封文件。
+
+**决策（已落码）**：`domain.CenterProvider` 增 `Usage *CenterUsage` 与 `Expires int64`；`CenterUsage{UsedBytes, TotalBytes uint64 json:",string,omitempty", ObservedMS int64}`。`mihomo.readProviders` 用 `subscriptionQuota` 严格解析：仅 `VehicleType=="HTTP"`，载荷 ≤512 B、`DisallowUnknownFields`、要求 `Upload`/`Download` 同时为非负整数且 `uint64` 相加不溢出、`Total`/`Expire` 非负、`Expire <= math.MaxInt64/1000`（转毫秒）；全零或 `UsedBytes`/`TotalBytes` 均未知则不挂载 `Usage`。`projectCenter` 按不透明 sourceID 投影，不输出 URL、节点名、凭据或原始头。
+
+**边界契约**：无记录/非法值不输出伪造零值；不跨源相加、不推算本地流量；`Expires=0` 表示未知，不据此自动拒订或删除订阅；来源删除与自动刷新由内核 provider 生命周期自然回收，无额外文件残留。前端 `center-parity.js` 的 `quotaOf` 再以纯数字字符串、`≤1e15` 与合理毫秒范围校验，总览只取当前订阅来源，订阅管理页逐行按 sourceID 取数，无记录时保持「未采集」。
+
+**红绿测与权威 gate（E1/E3）**：Go `TestCenterSubscriptionQuota` 7 例（有效、全零、负值、加法溢出、Expire 毫秒溢出、缺 Download、Inline 来源）先编译红后全绿，并断言 JSON 字节数按字符串编码与隐私 needle 不泄漏；Node 新增 2 例先断言红后转绿，覆盖已观测用量/到期、跨源不串值与非法值拒绝。`scripts/dev/verify` `EXIT=0`、Node **101/101**、配对包 `82e3fa361badb86ec03f3a2090d38716a5d84c8daf9f7fd9b3dca4107204b310` / 2719070 B（含 P1 `aec725c` 修复，故原 `cfe9d56d…` 不再为 HEAD 包）。
+
+**局限与真机边界**：Mihomo `SubscriptionInfo` 四个 `int64` 字段默认 0 无法区分「真实零用量」与「未报」，零值一律按未知处理；仅 HTTP provider 投影，Inline/File/Compatible 不输出；到期按 UTC `YYYY-MM-DD` 展示。coord `d24b1ff3` 仍由 `grok-route-panel` 持 `working` 锁（`claim` 返回 `No claimable task`），按归属避让未部署新包；本地测试不外推真机，RP-P1-01（预览页口径）与 RP-P2-01 的真机 E2E 待释放后以新包 `82e3fa36…` 一并复验。
