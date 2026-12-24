@@ -2962,8 +2962,18 @@ test("RP-USE-C: node page shows sanitized health labels and protocols", async ()
   assert.doesNotMatch(rows[2], /0 ms/);
 });
 
+test("RP follow-up: backend-accepted punctuation and Unicode labels stay visible on node rows", async () => {
+  const accepted = ["Tokyo + west!", "Cafe\u0301", "heart\ufe0f", "family 👩‍👩‍👧‍👦", "Ⅻ node"];
+  const health = accepted.map((Label, i) => ({ID:"feed:"+i, Label, Protocol:"vless", DelayMS:30+i, CheckedMS:1}));
+  const {el} = await session([nodeHealthFixture(health, health.length)]);
+  await el("pool").onclick();
+  const rows = nodePageRows(el);
+  assert.equal(rows.length, accepted.length);
+  accepted.forEach((label, i) => assert.equal(rows[i].startsWith(label), true));
+});
+
 test("RP-USE-C: rejected health labels fall back to 节点 NN", async () => {
-  const rejected = ["rejected://value", "user@host", "my-token-word", "www.example.org", "长".repeat(49)];
+  const rejected = ["", "rejected://value", "user@host", "my-token-word", "password", "passwd", "secret", "uuid", "www.example.org", "node.example.org", "192.0.2.1", "550e8400-e29b-41d4-a716-446655440000", "long".repeat(13), "bad\u202evalue", "bad\u2066value", "长".repeat(49)];
   const health = [
     {ID:"feed:0", Label:"", Protocol:"trojan", DelayMS:20, CheckedMS:1},
     ...rejected.map((label, i) => ({ID:"feed:"+(i+1), Label:label, Protocol:"vless", DelayMS:30, CheckedMS:1}))
@@ -2974,7 +2984,7 @@ test("RP-USE-C: rejected health labels fall back to 节点 NN", async () => {
   assert.equal(rows.length, health.length);
   rows.forEach((row, i) => assert.equal(new RegExp("^节点 " + String(i + 1).padStart(2, "0")).test(row), true, "row " + (i + 1) + " should use the fallback label"));
   const text = flat(el("moreBody"));
-  for (const label of rejected) assert.equal(text.includes(label), false);
+  for (const label of rejected.filter(Boolean)) assert.equal(text.includes(label), false);
 });
 
 test("RP-USE-C: overview current exit uses the sanitized health label", async () => {
