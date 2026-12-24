@@ -2947,3 +2947,51 @@ test("RP-USE-C: privacy assertions keep subscription URLs, tokens and rejected l
   assert.equal(leaked().includes("secret.example"), false);
   assert.equal(leaked().includes("rejected://value"), false);
 });
+
+test("RP-USE-C P1: dotted region fragment with extra text stays as node row label", async () => {
+  const health = [
+    {ID:"feed:0", Label:"Region.West extra", Protocol:"trojan", DelayMS:38, CheckedMS:1},
+    {ID:"feed:1", Label:"", Protocol:"vless", DelayMS:140, CheckedMS:1}
+  ];
+  const {el} = await session([nodeHealthFixture(health)]);
+  await el("pool").onclick();
+  const rows = nodePageRows(el);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].startsWith("Region.West extra"), true, "dotted region label with extra text should render");
+  assert.equal(/^节点 01/.test(rows[0]), false, "dotted region label should not fall back");
+  assert.equal(rows[1].startsWith("节点 02"), true);
+});
+
+test("RP-USE-C P1: 16-character ASCII alphanumeric label stays as node row label", async () => {
+  const health = [
+    {ID:"feed:0", Label:"Abcdefghijklmnop", Protocol:"vless", DelayMS:45, CheckedMS:1}
+  ];
+  const {el} = await session([nodeHealthFixture(health)]);
+  await el("pool").onclick();
+  const rows = nodePageRows(el);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].startsWith("Abcdefghijklmnop"), true, "16-character alphanumeric label should render");
+  assert.equal(/^节点 01/.test(rows[0]), false, "16-character label should not fall back");
+});
+
+test("RP-USE-C P1: overview live and active show a dotted current-exit label", async () => {
+  const observed = observeState();
+  observed.Observe.Exit = {State:"observed", Group:"ENTRY", Now:"feed:0", Kind:"node"};
+  observed.Observe.Providers.Items = [
+    {ID:"feed", Vehicle:"http", Status:"ready", Nodes:1, Health:[
+      {ID:"feed:0", Label:"Region.West extra", Protocol:"trojan", DelayMS:35, CheckedMS:1}
+    ]}
+  ];
+  const state = {...routerState({
+    Router:{
+      Sources:[{ID:"feed", Label:"极速机场", Type:"http", Nodes:1}],
+      Pools:[{ID:"manual", Type:"select", Sources:["feed"]}],
+      Fallback:"manual"
+    }
+  }), Observe:observed.Observe};
+  const {el} = await session([state]);
+  assert.equal(el("live").textContent, "Region.West extra");
+  assert.equal(el("active").textContent, "Region.West extra");
+  assert.match(el("exitName").textContent, /极速机场/);
+  assert.match(flat(el("flowStrip")), /Region\.West extra/);
+});
