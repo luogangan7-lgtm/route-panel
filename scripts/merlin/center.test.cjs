@@ -2387,3 +2387,14 @@ test("quota rejects malformed or cross-source values and keeps unknown labels", 
   assert.equal(text.includes("999999999999999999999"),false,"非法数值不得回显");
   assert.equal(text.includes("2030-01-01"),false,"非法数值的来源不得串到当前订阅");
 });
+
+test("overview sampling reuses a recently verified ASP instead of refetching every 2s", async () => {
+  const {el} = await session([trafficView(2048, 1024), trafficView(4096, 2048)]);
+  const asp = () => el.urls.filter(u => u === path).length;
+  assert.equal(asp(), 1, "initial status verifies ASP once");
+  await new Promise(resolve => setTimeout(resolve, 2300));
+  assert.equal(asp(), 1, "background 2s sample must not refetch the full ASP page");
+  assert.equal(el("note").textContent.includes("正在核对"), false);
+  await el("read").onclick();
+  assert.equal(asp(), 2, "explicit manual recheck still verifies ASP before decrypting");
+});

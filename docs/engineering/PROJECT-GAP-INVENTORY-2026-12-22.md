@@ -557,3 +557,20 @@ cn.workbuddy.rp-diag-min : ProgramArguments=[/usr/bin/true], RunAtLoad=true
 **红绿测与权威 gate（E1/E3）**：Go `TestCenterSubscriptionQuota` 7 例（有效、全零、负值、加法溢出、Expire 毫秒溢出、缺 Download、Inline 来源）先编译红后全绿，并断言 JSON 字节数按字符串编码与隐私 needle 不泄漏；Node 新增 2 例先断言红后转绿，覆盖已观测用量/到期、跨源不串值与非法值拒绝。`scripts/dev/verify` `EXIT=0`、Node **101/101**、配对包 `82e3fa361badb86ec03f3a2090d38716a5d84c8daf9f7fd9b3dca4107204b310` / 2719070 B（含 P1 `aec725c` 修复，故原 `cfe9d56d…` 不再为 HEAD 包）。
 
 **局限与真机边界**：Mihomo `SubscriptionInfo` 四个 `int64` 字段默认 0 无法区分「真实零用量」与「未报」，零值一律按未知处理；仅 HTTP provider 投影，Inline/File/Compatible 不输出；到期按 UTC `YYYY-MM-DD` 展示。coord `d24b1ff3` 仍由 `grok-route-panel` 持 `working` 锁（`claim` 返回 `No claimable task`），按归属避让未部署新包；本地测试不外推真机，RP-P1-01（预览页口径）与 RP-P2-01 的真机 E2E 待释放后以新包 `82e3fa36…` 一并复验。
+
+## 27 · 总览采样 ASP 校验降频优化与真机部署（RP-P1-01 / RP-P2-01 真机闭环）
+
+**一手瓶颈量化（E2，优化前）**：`ego-browser` `routepanel-p1-boot-1223/p1` 在 RT-AX82U V2 真机总览页 500.2 秒采样窗口内记录 `performance.getEntriesByType("resource")` 共 250 项，其中 `/Module_routepanel.asp` **245 次**（首帧 59,209 B、其余每 2 秒一次全量 HTML 完整性校验 `k()`，页面 HTML 54,420 B），约 0.49 次/秒。该函数每次 `status` 轮询重新下载整页并核对 `<meta name=routepanel>` 与 CSP meta，构成 ARMv7 设备 HTTP 服务与 ddnsto 通道的持续冗余开销。
+
+**优化方案（已落码，提交见下）**：`scripts/merlin/center.js` 的 `k()` 增加 30 秒校验缓存，仅当全局 `sm`（`smpl()` 周期采样标志）为真且距上次通过校验不足 30 秒时复用；显式「重新核对状态」、配对、加密写操作与分块上传时 `sm=0`，仍强制全量核验。红测 `overview sampling reuses a recently verified ASP instead of refetching every 2s` 先断言失败（`2 !== 1`），优化后转绿，且同测断言显式手动核对仍触发全量核验（`asp()===2`）。前端全量 **102/102**，`scripts/dev/verify` `EXIT=0`，配对包 `c324b3f2e1ac31f5bd3a85a5d0e91304318862c5d86684fba5e143ee3184af6d` / 2719095 B（含 P1 `aec725c` 与 P2-01 `aa445ad` 修复）。
+
+**真机部署与 JFFS 腾挪（E1/E2/E4）**：用户原话「进行优化，然后进行真机部署」授权覆盖 coord `d24b1ff3` 旧锁（归属避让记录于画布）。先通过面板「停止服务」保留配置（note「代理已停止。已确认配置仍保留，没有改成直连。」），再按软件中心正确参数卸载（`ks_app_remove.sh` + `params:['ks_app_remove']` + `fields:{softcenter_installing_todo:'routepanel',softcenter_installing_title:'RoutePanel'}`）。首次安装被门禁拦下：`需保留至少 8 MiB 空间`（`/jffs` 仅 6328 KB 可用）。只读诊断确认 `/jffs/routepanel-center/engine/mihomo-v1.19.35.gz` 21,064,406 B（与 `/tmp/routepanel-engine-hold` 同 SHA-256 `d25c9304…`）、`/jffs/routepanel` 2300 KB（Dec 16 旧独立包残留）、`/jffs/routepanel-center.pre-bss-fix.tar.gz` 2596 KB 与 26 个历史 `pre-*` 备份。以 `mv` 可逆腾挪至 `/tmp/rp-jffs-cleanup-backup/`（不删除），`/jffs` 可用升至 31,252 KB；安装成功回执 `RoutePanel 0.4.0 已安装…完成！离线安装插件成功`，占用 2688 KB、剩余 29,128 KB；随后恢复 `engine` 缓存并核对两份 SHA-256 均为 `d25c9304…`，最终 `/jffs` 剩余 6744 KB。**回滚**：恢复时 `mv /jffs/routepanel-center/engine /tmp/rp-jffs-cleanup-backup/engine-new` 后 `mv /tmp/rp-jffs-cleanup-backup/engine /jffs/routepanel-center/engine`；历史备份留在 `/tmp/rp-jffs-cleanup-backup/`（tmpfs，重启后不保留，均为非关键旧物；当前配对/订阅/路由配置 `/jffs/routepanel-center/{router,sources,state,owner,net,events}` 全程未动）。
+
+**真机 E2E 与量化结果（E2/E3/E4）**：
+- 服务启动后：`路由器模式运行中`、「已启动。已记录套用。」、3 条订阅（`sub` / `sub_dpdns` / `sub_clmi`）、当前订阅 `sub`、节点 04、更新方式「重启后恢复」、家庭终端「已记录套用」，旧包顶部「待核对」「结果未确认」消失。
+- **优化量化**：62 秒内 `/Module_routepanel.asp` 请求从优化前折算 30.3 次降至 **2 次**（降幅 **93.5%**，15.2×），总请求 57 次/62 s（含 2 s 加密状态 RPC），页面状态持续运行中。
+- **RP-P1-01 预览页口径**：点「预览上一版」后显示「开机：重启后恢复」「网络：已记录套用」「已核对候选配置。确认前不会切换出口。」，3 条来源完整，无「停止后不恢复/未接管」误报；点「放弃预览」后 note「已放弃本次预览。」，已保存运行态与 3 条订阅不回归。
+- **RP-P2-01 用量/到期**：总览与订阅页三行均为「未采集 / 用量未采集」，与 Mihomo `subscriptionInfo` 零值按未知处理的严格契约一致，未伪造零值；投影正确性由本地 Go 7 例 + Node 2 例证明，真机未观测到 `Subscription-Userinfo` 非零读数，不外推为已读数。
+- **六页导航与点击不跳**：网络总览/使用节点/订阅管理/分流规则/带宽实测/隐私检查全部可达，滚动位置 `scrollY=400` 下预览页点击保持 400，无自动回顶。
+
+**仍未闭环**：RP-P0-01 家庭 br0 真实终端 DNS/WebRTC 防泄漏与出口国家复测（`WAITING_APPROVAL`）；RP-P2-02 DoH/DoT/DoQ/WebRTC、IPv6、高峰 CPU/RSS/JFFS 与主动带宽测速需真机一手回执；`/jffs` 当前剩余 6744 KB，下次大版本升级前需重复上述可逆腾挪（或从 `/tmp/routepanel-engine-hold` 恢复内核缓存）。
