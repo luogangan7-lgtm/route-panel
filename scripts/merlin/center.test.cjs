@@ -2751,3 +2751,49 @@ test("background status sampling keeps subscription add and rename drafts", asyn
   assert.equal(el("subAllowHTTP").checked, true);
   assert.equal(el("subs-rename-input").value, "改到一半的名称");
 });
+
+test("failed background sample keeps the add draft and a manual recheck keeps it too", async () => {
+  const {el, calls} = await session([
+    routerState(),
+    () => { throw new Error("sample offline"); },
+    routerState()
+  ]);
+  await el("subs").onclick();
+  await el("subsAddLink").onclick();
+  el("subName").value = "草稿名称";
+  el("subUrl").value = "https://draft.example/sub";
+  el("subInterval").value = "120";
+  el("subAllowHTTP").checked = true;
+  const statuses = () => calls.filter(call => call.Action === "status").length;
+  for (let i = 0; i < 160 && statuses() < 2; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  for (let i = 0; i < 100 && el("read").hidden; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(el("read").hidden, false, "failed background sample must show recheck");
+  assert.equal(el("subName").value, "草稿名称");
+  assert.equal(el("subUrl").value, "https://draft.example/sub");
+  await el("read").onclick();
+  assert.equal(statuses() >= 3, true, "manual status recheck should have run");
+  assert.equal(el("subName").value, "草稿名称", "manual recheck must keep add draft name");
+  assert.equal(el("subUrl").value, "https://draft.example/sub", "manual recheck must keep add draft link");
+  assert.equal(el("subInterval").value, "120");
+  assert.equal(el("subAllowHTTP").checked, true);
+});
+
+test("manual status recheck keeps unsaved add and rename drafts", async () => {
+  const {el, calls} = await session([routerState(), routerState()]);
+  await el("subs").onclick();
+  await el("subsAddLink").onclick();
+  await el("subs-rename-0").onclick();
+  el("subName").value = "草稿名称";
+  el("subUrl").value = "https://draft.example/sub";
+  el("subs-rename-input").value = "改到一半的名称";
+  const before = calls.filter(call => call.Action === "status").length;
+  await el("read").onclick();
+  assert.equal(calls.filter(call => call.Action === "status").length, before + 1);
+  assert.equal(el("subName").value, "草稿名称");
+  assert.equal(el("subUrl").value, "https://draft.example/sub");
+  assert.equal(el("subs-rename-input").value, "改到一半的名称");
+});
