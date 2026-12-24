@@ -516,3 +516,20 @@ cn.workbuddy.rp-diag-min : ProgramArguments=[/usr/bin/true], RunAtLoad=true
 3. **P2 §2 `L2-2` 用量/到期**：`CenterProvider` 仍无该字段，页面显示「未采集」，不得补造零值。
 4. **P2 §4 `L4-3`/`L4-4` 与高峰量测**：DoH/DoT/DoQ/WebRTC、IPv6、多终端高峰 CPU/RSS/JFFS 与主动带宽测速仍 UNKNOWN。
 5. **§1/§2/§3 其余契约与授权边界项**：按原分层处置，不越界自行实现。
+
+## 24 · 2026-12-23 深夜任务卡编排与用量/到期一手数据源核查
+
+用户原话「梳理一下，制定任务卡，继续推进吧」。当前 HEAD `ea4189d`，权威 `scripts/dev/verify` `EXIT=0`、Node **168/168**、配对包 `cfe9d56d83218bf9b73bc7641e6b46e10fdfe5dc5adf167b0fd924628f52e59c` / 2717265 B（E1/E3 本轮复核，码未变）。
+
+**任务卡（Humaux coord，进度认画布、归属认 coord）**：
+
+| 卡 ID | 优先级 | 范围与验收 | 当前状态 |
+| --- | --- | --- | --- |
+| `9fc60094` RP-P1-01 | P1 | 安装 `cfe9d56d` 复验预览页「开机：重启后恢复」与已接管口径；订阅/运行态不回归 | 待 `d24b1ff3` 释放（本轮 `claim` 返回 `No claimable task`，按归属避让不重装） |
+| `64e4323f` RP-P0-01 | P0 | 家庭 br0 终端 DNS/WebRTC 防泄漏与出口国家复测 | `WAITING_APPROVAL`（本机 Mac 走 utun1，不是 br0 终端） |
+| `c8f489c9` RP-P2-01 | P2 | 用量/到期数据源核查与契约实现 | 核查已完并交接；实现需新契约（见下） |
+| `c145388d` RP-P2-02 | P2 | DoH/DoT/DoQ/WebRTC、IPv6、高峰 CPU/RSS/JFFS 与主动带宽测速 | 待契约与真机一手回执，保持 UNKNOWN |
+
+**§2 `L2-2` 的一手修正（穿透到根）**：「本期用量 / 订阅到期」并非全无数据来源。[`reader.go:75,104`](../../internal/subscriptions/adapters/provider/reader.go) 严格解析 `Subscription-Userinfo`（`upload`/`download`/`total`/`expire`）为 [`SourceReading.Provider.UsedBytes/TotalBytes`](../../internal/subscriptions/application/observation.go) 与 `ExpiresUnixMilli`；[`panel_linux.go:258-263`](../../cmd/routepanel/panel_linux.go) 在 `router_source_add` 预览时确实取得 `receipt.ExpiresUnixMilli`，但仅用于 `pendingFeed` 审批超时，未持久化、未进入 [`CenterProvider`](../../internal/telemetry/domain/center.go)。因此页面显示「未采集」是**读模型缺契约**，不是上游完全没有读数；实现需新增跨上下文契约（落盘 + `CenterProvider` 暴露 + parity 渲染 + 红绿测），在契约确定前保持 `未采集`，禁止补造零值或伪造到期时间。
+
+**真机只读直证（E2/E4）**：`ego-browser` `routepanel-p1-boot-1223/p1` 实读 `https://luolimo.gd.ddnsto.com/Module_routepanel.asp`，`title=RoutePanel · 路由器管理`、ASP 54420 B、`RPParity` 六页齐备；设备仍为已装 `faf3ba8`「待核对」、总览「重启后恢复」「已记录套用」，3 条订阅、当前订阅 `sub`、节点 03、延迟 913 ms、下行 4.0 KiB/s、上行 772 B/s、活跃连接 4、本期用量/订阅到期均为 `未采集`、最近同步 17 分钟前。控制面 `DEVICE_PRESENCE verdict=DEVICE_ONLINE`（`relay=lax`、`tsIp=100.111.223.62`）。
