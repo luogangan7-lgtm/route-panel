@@ -591,3 +591,21 @@ cn.workbuddy.rp-diag-min : ProgramArguments=[/usr/bin/true], RunAtLoad=true
 **门禁证据（E1/E3/E4，绑定本地 HEAD）**：修复本地 `/private/tmp/routepanel-go/go/src` 被清空问题（从 `golang:1.26.11` 恢复 151M 标准库源码）并带 `GOPROXY` 后单命令 `scripts/dev/verify` **EXIT=0**（gofmt / go mod verify / go vet / go test 全量 / ARMv7 打包 / 页面 hash 与 CSP 校验），Node **179/179**，真机包 `af1bfe18a53264af68e69dd2ff05e3b65b88401bd7552fe57aa7c380ab2998a6` / **2715316 B**。
 
 **边界与未闭环（不宣称完成）**：本轮为本地开发与门禁闭环，未做真机安装/E2E/重启演练（生产上线属 L3 红线，挂 `WAITING_APPROVAL`）；`/jffs` 剩余约 9008 KB 低于 13312 KB 安装门禁，升级前须按 §27 可逆腾挪；`window===top` 顶层约束待真机确认；`RP-P0-01` 家庭 br0 隐私复测、`RP-P2-02` 量测与用量/到期真机读数仍开放。
+
+## 29 · d779552 真机部署与 E2E（订阅自动命名、默认 AUTO、会话过期恢复；留空命名反馈不可达记 P2）
+
+**授权与包**：用户原话「做真机吧。」授权在 RT-AX82U V2（固件 `3004.388.10_2`、软件中心 `1.9.67`）安装 `d779552` 真机包 `a4c72451d1b455beb01f384f03d7f29d71ad3a88ee558a7eaf2af8cadb3823ab` / 2715350 B（构建自 `d779552`，同 §28 包）。**回滚**：`router_stop` 保留配置，卸载当前插件后按 §27 同法重装旧 tar（`/tmp/rp-jffs-cleanup-d779552/engine` 为 tmpfs 副本，重启即失；`/jffs` 的 `router/sources/state/owner/net/events` 全程未动）。
+
+**真机部署步骤与回执（E1/E2）**：LAN `https://192.168.50.1:8443` `login_v2` + `get_Nonce` 登录（发现 ASUS 会话绑定 User-Agent：Python 登录 UA 与浏览器 UA 不同时导出的 `asus_s_token` 在浏览器侧返回登录跳转页，改以同 UA 登录即可复现/恢复）→ `router_stop`（Rev 31，回执 `stopped`，配置保留）→ `mv /jffs/routepanel-center/engine /tmp/rp-jffs-cleanup-d779552/engine`（可用 8988 → 28644 KB，可逆）→ `ks_app_remove.sh` 卸载旧插件（`Module_routepanel.asp` 变 0 字节）→ `/_upload`（带 `Referer: /Module_Softcenter.asp` 预热）+ `ks_tar_install.sh` → 日志「RoutePanel 0.4.0 已安装…离线安装插件成功」，占用 2680 KB、剩余 28988 KB → 诊断包执行 `diag_restore_engine.sh` 恢复 engine 并核对 SHA-256 `d25c93042cbb908e84b48a02eb048fd134954d275b79fbe60d1da726614c8a68`（与 §27 一致）→ `router_start` → `started` / Rev 31 / Running true / 2 条订阅。诊断包（`python3 /private/tmp/rp-device-tools/build_diag.py`，`.valid` + `install.sh` 末尾 `exit 1`）用后即被软件中心判失败回滚，不留插件。
+
+**E2E 结果（按用户五类诉求逐项，E2/E4）**：
+- ① UI 可操作性与第 7 项 UI：六页均可达且无异常文案——网络总览（`路由器模式运行中`、`已启动。已记录套用。`、`当前出口 订阅 us1 · 节点 04`、四步链路「订阅链接 2 条 / 已保存未使用 1 条 → 当前订阅 us1 → 当前出口 → Wi-Fi 终端 已记录套用」）、使用节点、订阅链接、分流规则（route-kit `v2026.12.13.1`、8 组已加载、9 条规则、兜底 entry）、带宽实测、隐私检查；侧栏分「日常使用 / 检查与工具」；同页刷新 `scrollY 49 → 49` 不跳。
+- ② 订阅管理：订阅页 us1 当前使用 5 节点、sub_dpdns 已保存 40 节点（重启后首轮抓取曾显示 0 节点/同步失败，经 `observe_refresh`（`ObserveProvider: sub_dpdns`，无 Operation）恢复 ready/40，两个 NodeGroups「🇯🇵 日本节点」10、「🇺🇲 美国节点」10 恢复；推断为重启后首轮临时网络失败，非本次代码回归，保留观察）。
+- ③ 默认 AUTO/自动最快：设备原有 `pool(select, us1)` 与 `auto(url-test, 300/0/5000)` 未被覆盖；`Observe.Exit = {State: observed, Group: auto, Now: us1:3, Kind: node}`，出口由 `auto` url-test 池选出；代理页出现「全部测速」「取消固定（恢复自动最快）」；点击「全部测速」在真机串行发出 5 次 `observe_delay`（约每 2.4 s 一次，覆盖当前订阅 5 个节点），节点延迟由 715/974/2459/1933 ms 刷新为 483/4863/900/696/917 ms，页面显示「可用」。
+- ④ 自动命名：URL 输入实时预填清洗 host（`httpbin.org`，可改）；订阅名称清空后提交，后端经公网源 `https://httpbin.org/base64/<无填充 base64 的 Clash YAML>`（1 个 trojan 节点）在真机返回 `preview`、`Router.SuggestedName = httpbin.org`（无 `Content-Disposition` 的 hostname 兜底分支在真机生效）、自动来源 ID `sub-4abf7484`、Rev 仍 31；点击「放弃预览」后预览清空、来源恢复 `sub_dpdns` + `us1` 两条。指向 Mac 内网 `http://192.168.51.73:18080/…`（带 `Content-Disposition filename*=UTF-8''…`）被 `feed_address` 拒绝，SSRF 私网拦截至真机生效。
+- ④ 遗留 P2（`review/p2`）：「添加订阅」后页面跳「路由预览」并隐藏侧栏，`已自动识别订阅名称：httpbin.org。` 只在「订阅链接」视图的待确认卡片内（需非正常导航才可见），路由预览摘要只列 `sub-4abf7484` 哈希来源 ID；取消后该名称不落库。默认路径（名称框预填 host）不受影响，建议后续在路由预览摘要展示 `SuggestedName` 或来源行显示识别名。
+- ⑤ 会话过期与恢复：清空浏览器 cookie 后点「重新核对状态」→ badge「会话过期」、note「路由器管理登录已过期，请重新登录路由器后台后刷新本页。」，仍停留当前「使用节点」视图（未误报 HTTPS 地址）；同 UA 重新登录并注入 cookie 后点「重新核对状态」→ 恢复「路由器模式运行中」。
+
+**最终运维状态（E1/E2）**：`Code started` 对应状态 `Revision 31 / Running true / Ready true / Known true / Count 2`，`Preview` 空、`Router.Sources` 2 条、`Pools` 原样；`Providers`：`us1` 5 ready、`sub_dpdns` 40 ready（另两内部 provider 3/2 ready）；`NodeGroups` 恢复两组；`/jffs` 45528 KB 总、34196 KB 用、**8972 KB 可用（79%）**；`mihomo-v1.19.35.gz` 21,064,406 B SHA-256 `d25c9304…`。真机 `/tmp/rp-jffs-cleanup-d779552/engine` 副本仍在 tmpfs（重启自清），未删除。
+
+**仍未闭环**：`RP-P0-01` 家庭 br0 隐私复测（`WAITING_APPROVAL`）；`RP-P2-02` DoH/DoT/DoQ/WebRTC、IPv6、高峰量测；真机重启演练本轮未做；`review/p2` 缓冲池两项——「全部测速」无取消路径、留空自动命名反馈在路由预览不可达。
