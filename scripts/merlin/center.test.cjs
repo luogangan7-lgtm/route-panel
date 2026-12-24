@@ -49,7 +49,7 @@ function element(tag, attributes, parentNode) {
     files: [],
     outerHTML: "",
     content: "",
-    focus() {},
+    focus() { focusedNode = this; },
     click() {},
     replaceChildren() {},
     classList: {toggle() {}},
@@ -121,7 +121,10 @@ function findAll(node, selector, found = []) {
   return found;
 }
 
+let focusedNode = null;
+
 function page(_saved, fetch, where) {
+  focusedNode = null;
   const nodes = new Map();
   const root = parsePage(pageHtml);
   (function index(node) {
@@ -164,7 +167,7 @@ function page(_saved, fetch, where) {
     for (const child of [...node.children]) walk(child);
   })(root);
   const pageListeners = [];
-  const document = {hidden:true, querySelector: selector => findAll(root, selector)[0] ?? null, getElementById:el, addEventListener(type, fn) { if (type === "visibilitychange") pageListeners.push(fn); },
+  const document = {hidden:true, querySelector: selector => findAll(root, selector)[0] ?? null, getElementById:el, get activeElement() { return focusedNode; }, addEventListener(type, fn) { if (type === "visibilitychange") pageListeners.push(fn); },
     createElement(tag) { const node = element(tag, new Map(), null); node.namespaceURI = "http://www.w3.org/1999/xhtml"; arm(node); return node; },
     createElementNS(ns, tag) { const node = element(tag, new Map(), null); node.namespaceURI = ns; arm(node); return node; }};
   const window = {};
@@ -186,6 +189,7 @@ function page(_saved, fetch, where) {
   el.replaced = replaced;
   el.pause = () => { document.hidden = true; for (const fn of pageListeners) fn(); };
   el.nav = document.querySelector("nav");
+  el.focused = () => focusedNode;
   opened.push(el);
   return el;
 }
@@ -3105,4 +3109,147 @@ test("RP-USE-C P1: overview live and active show a dotted current-exit label", a
   assert.equal(el("active").textContent, "Region.West extra");
   assert.match(el("exitName").textContent, /极速机场/);
   assert.match(flat(el("flowStrip")), /Region\.West extra/);
+});
+
+function groupCardTexts(el) {
+  const cards = [];
+  const walk = node => {
+    const cls = node.getAttribute && node.getAttribute("class") || "";
+    if (cls.split(/\s+/).includes("groupCard")) cards.push(node.textContent);
+    for (const child of node.children || []) walk(child);
+  };
+  walk(el("moreBody"));
+  return cards;
+}
+
+test("RP-OPT-E: rules refresh updates the current http subscription, not the first http source", async () => {
+  const observed = observeState();
+  observed.Observe.Exit = {State:"observed", Group:"manual", Now:"second:0", Kind:"node"};
+  const state = {...routerState({
+    Router:{
+      Sources:[
+        {ID:"first", Label:"第一条订阅", Type:"http", Nodes:2},
+        {ID:"second", Label:"当前订阅", Type:"http", Nodes:2}
+      ],
+      Pools:[{ID:"manual", Type:"select", Sources:["second"]}],
+      Fallback:"manual"
+    }
+  }), Observe:observed.Observe};
+  const {el, calls} = await session([state]);
+  await el("rules").onclick();
+  await el("rulesRefresh").onclick();
+  assert.equal(calls.at(-1).Action, "observe_refresh");
+  assert.equal(calls.at(-1).ObserveProvider, "second", "rules refresh must target the current subscription");
+  assert.notEqual(calls.at(-1).ObserveProvider, "first");
+});
+
+test("RP-OPT-E: node search keeps focus while typing", async () => {
+  const health = [
+    {ID:"feed:0", Label:"东京 01", Protocol:"trojan", DelayMS:38, CheckedMS:1},
+    {ID:"feed:1", Label:"洛杉矶 02", Protocol:"vless", DelayMS:140, CheckedMS:1}
+  ];
+  const {el} = await session([nodeHealthFixture(health)]);
+  await el("pool").onclick();
+  const input = el("nodeSearch");
+  input.focus();
+  input.value = "洛";
+  input.oninput();
+  assert.equal(el("nodeSearch").value, "洛");
+  assert.equal(el.focused(), el("nodeSearch"), "node search must keep focus after the filtered re-render");
+  el("nodeSearch").value = "洛杉矶";
+  el("nodeSearch").oninput();
+  assert.equal(el.focused(), el("nodeSearch"), "node search must keep focus while typing more characters");
+  assert.equal(nodePageRows(el).length, 1);
+});
+
+test("RP-OPT-E: subscription draft re-render restores focus", async () => {
+  const {el, calls} = await session([routerState(), routerState()]);
+  await el("subs").onclick();
+  await el("subsAddLink").onclick();
+  el("subUrl").value = "https://draft.example/sub";
+  el("subUrl").focus();
+  const statuses = () => calls.filter(call => call.Action === "status").length;
+  for (let i = 0; i < 160 && statuses() < 2; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(statuses() >= 2, true, "background sample should have run");
+  assert.equal(el("subUrl").value, "https://draft.example/sub");
+  assert.equal(el.focused(), el("subUrl"), "subscription draft re-render must restore focus to the live input");
+});
+
+test("RP-OPT-E: select group cards do not say 自动选最快", async () => {
+  const health = [
+    {ID:"feed:0", Label:"东京 01", Protocol:"trojan", DelayMS:38, CheckedMS:1},
+    {ID:"feed:1", Label:"洛杉矶 02", Protocol:"vless", DelayMS:140, CheckedMS:1}
+  ];
+  const state = nodeHealthFixture(health);
+  state.Router.NodeGroups = [
+    {Index:0, Label:"日本竞速", Kind:"url-test", Source:"feed", Members:[0,1]},
+    {Index:1, Label:"港区 节点", Kind:"select", Source:"feed", Members:[0]}
+  ];
+  const {el} = await session([state]);
+  await el("pool").onclick();
+  const cards = groupCardTexts(el);
+  const auto = cards.find(text => text.includes("日本竞速"));
+  const select = cards.find(text => text.includes("港区 节点"));
+  assert.ok(auto, "url-test group card should render");
+  assert.ok(select, "select group card should render");
+  assert.match(auto, /自动选最快/);
+  assert.equal(select.includes("自动选最快"), false, "select group card must not say 自动选最快");
+});
+
+test("RP-OPT-E: route preview summary shows the sanitized source label", async () => {
+  const confirm = "c".repeat(32);
+  const preview = routerState({
+    Code:"preview",
+    Preview:{Confirm:confirm, Expires:Date.now()+120000, Checked:true},
+    Router:{
+      Confirm:confirm, Expires:Date.now()+120000, Checked:true,
+      Sources:[
+        {ID:"home", Label:"家里节点", Type:"inline", Nodes:1},
+        {ID:"feed", Label:"极速机场", Type:"http", URL:"http://secret.example/token-value"}
+      ]
+    }
+  });
+  const {el} = await session([preview]);
+  assert.equal(el("routeReview").hidden, false);
+  const digest = el("routeDigest").textContent;
+  assert.match(digest, /极速机场/);
+  assert.match(digest, /家里节点/);
+  assert.equal(digest.includes("token-value"), false);
+  assert.equal(digest.includes("secret.example"), false);
+  assert.equal(digest.includes("http://"), false);
+});
+
+test("RP-OPT-E: bandwidth page does not say 家中已配对浏览器", async () => {
+  const {el} = await session([observeState()]);
+  await el("bandwidth").onclick();
+  const text = flat(el("moreBody")) + "\n" + el("intro").textContent;
+  assert.equal(text.includes("家中已配对浏览器"), false);
+  assert.match(text, /执行端/);
+});
+
+test("RP-OPT-E: page safeProtocol matches backend displayNodeProtocol", async () => {
+  const longOk = "abcdefghijklmnopqrstuvwxy";
+  const maxOk = "a".repeat(32);
+  const tooLong = "a".repeat(33);
+  const health = [
+    {ID:"feed:0", Label:"东京 01", Protocol:longOk, DelayMS:38, CheckedMS:1},
+    {ID:"feed:1", Label:"洛杉矶 02", Protocol:"ss+obfs", DelayMS:40, CheckedMS:1},
+    {ID:"feed:2", Label:"大阪 03", Protocol:"hy2_test", DelayMS:41, CheckedMS:1},
+    {ID:"feed:3", Label:"名古屋 04", Protocol:maxOk, DelayMS:42, CheckedMS:1},
+    {ID:"feed:4", Label:"神户 05", Protocol:tooLong, DelayMS:43, CheckedMS:1},
+    {ID:"feed:5", Label:"横滨 06", Protocol:"VLESS", DelayMS:44, CheckedMS:1}
+  ];
+  const {el} = await session([nodeHealthFixture(health, health.length)]);
+  await el("pool").onclick();
+  const rows = nodePageRows(el);
+  assert.equal(rows.length, 6);
+  assert.match(rows[0], new RegExp(longOk));
+  assert.equal(rows[1].includes("ss+obfs"), false);
+  assert.equal(rows[2].includes("hy2_test"), false);
+  assert.match(rows[3], new RegExp(maxOk));
+  assert.equal(rows[4].includes(tooLong), false);
+  assert.match(rows[5], /vless/);
 });
