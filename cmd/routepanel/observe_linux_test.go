@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -331,6 +332,42 @@ func TestPanelEventFileDropsSecrets(t *testing.T) {
 		if len(loaded.events) != 0 {
 			t.Fatalf("kept poisoned event file %q", poisoned)
 		}
+	}
+}
+
+func TestPanelObserveDelayCoalescesDiskWritesAndFlushesActions(t *testing.T) {
+	home := t.TempDir()
+	p := &panel{ctx: context.Background(), files: center.Files{Home: home, Run: t.TempDir()}}
+	for i := 0; i < 40; i++ {
+		p.remember("observe_delay", "delay_ok")
+	}
+	if len(p.events) != 40 {
+		t.Fatalf("ring did not immediately retain every delay: %d", len(p.events))
+	}
+	path := filepath.Join(home, "events")
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeID := before.Sys().(*syscall.Stat_t).Ino
+	p.remember("start", "started")
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Sys().(*syscall.Stat_t).Ino == beforeID {
+		t.Fatal("non-delay event did not flush immediately")
+	}
+	if len(p.events) != 41 {
+		t.Fatalf("ring lost events: %d", len(p.events))
+	}
+	if err := os.WriteFile(path, []byte(`[{"At":1,"Code":"name@fixture"}]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	poisoned := &panel{ctx: context.Background(), files: center.Files{Home: home, Run: t.TempDir()}}
+	poisoned.attachEvents(&panelView{})
+	if len(poisoned.events) != 0 {
+		t.Fatal("secret-bearing event file was accepted")
 	}
 }
 

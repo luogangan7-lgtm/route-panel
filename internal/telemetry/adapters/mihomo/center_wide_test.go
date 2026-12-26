@@ -34,6 +34,26 @@ func TestCenterTrafficStreamFrame(t *testing.T) {
 	}
 }
 
+func TestCenterActDelayCoversTrafficStreamFrame(t *testing.T) {
+	client := local(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/traffic" && r.Header.Get("Authorization") != "" {
+			time.Sleep(1100 * time.Millisecond)
+		}
+		if r.URL.Path == "/proxies/jp-private/delay" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"delay":42}`))
+			return
+		}
+		centerFixture(w, r)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	got := client.CenterAct(ctx, domain.CenterOp{Kind: "delay", Node: "home:0"})
+	if got.Code != "ok" || got.DelayMS == nil || *got.DelayMS != 42 {
+		t.Fatalf("CenterAct missed 1.1s traffic frame: %#v", got)
+	}
+}
+
 // TestCenterWideParallelConnections proves the slow traffic frame does not
 // consume the budget needed by the independent connections read. A real core
 // pushes one traffic frame per second and answers connections in parallel; a

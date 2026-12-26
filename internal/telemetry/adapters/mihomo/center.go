@@ -29,8 +29,15 @@ type centerMemo struct {
 	busy bool
 	seen time.Time
 	last domain.CenterStatus
+	bind centerBind
 	now  func() time.Time
 	hold time.Duration
+}
+
+var centerActionRead = func(c *Client, ctx context.Context) (domain.CenterStatus, centerBind) {
+	readCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	return c.readCenter(readCtx)
 }
 
 var centerMemos sync.Map
@@ -118,10 +125,11 @@ func (c *Client) Center(ctx context.Context) domain.CenterStatus {
 	m.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
 	defer cancel()
-	view, _ := c.readCenter(ctx)
+	view, bind := c.readCenter(ctx)
 	m.mu.Lock()
 	m.busy = false
 	m.last = view
+	m.bind = bind
 	m.seen = m.clock()
 	m.mu.Unlock()
 	return view
@@ -143,6 +151,18 @@ func (c *Client) CenterAct(ctx context.Context, op domain.CenterOp) domain.Cente
 		m.mu.Unlock()
 		return domain.CenterResult{Code: "unavailable", Reason: "busy"}
 	}
+	if m.last.State == domain.Observed && m.fresh() {
+		bind := m.bind
+		m.busy = true
+		m.mu.Unlock()
+		defer func() {
+			m.mu.Lock()
+			m.busy = false
+			m.seen = time.Time{}
+			m.mu.Unlock()
+		}()
+		return c.perform(ctx, op, bind)
+	}
 	m.busy = true
 	m.mu.Unlock()
 	defer func() {
@@ -151,11 +171,10 @@ func (c *Client) CenterAct(ctx context.Context, op domain.CenterOp) domain.Cente
 		m.seen = time.Time{}
 		m.mu.Unlock()
 	}()
-	readCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
-	view, bind := c.readCenter(readCtx)
-	cancel()
+	view, bind := centerActionRead(c, ctx)
 	m.mu.Lock()
 	m.last = view
+	m.bind = bind
 	m.mu.Unlock()
 	if view.State != domain.Observed {
 		reason := view.Reason

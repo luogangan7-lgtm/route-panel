@@ -19,6 +19,14 @@ import (
 // total time, and missing readings remain unknown rather than fabricated.
 const centerWideBudget = 1500 * time.Millisecond
 
+func init() {
+	centerActionRead = func(c *Client, ctx context.Context) (domain.CenterStatus, centerBind) {
+		readCtx, cancel := context.WithTimeout(ctx, centerWideBudget)
+		defer cancel()
+		return c.readCenterWide(readCtx)
+	}
+}
+
 // centerMemoIdleTTL bounds the shared memo map. The base memo uses a finalizer
 // to drop entries, but the sync.Map key is a strong reference, so that
 // finalizer never runs for clients replaced after a secret change. The
@@ -96,11 +104,12 @@ func (c *Client) CenterWide(ctx context.Context) domain.CenterStatus {
 	m.mu.Unlock()
 	readCtx, cancel := context.WithTimeout(ctx, centerWideBudget)
 	defer cancel()
-	view, _ := c.readCenterWide(readCtx)
+	view, bind := c.readCenterWide(readCtx)
 	m.mu.Lock()
 	m.busy = false
 	if view.State == domain.Observed {
 		m.last = view
+		m.bind = bind
 		m.seen = m.clock()
 	} else {
 		// Keep the last good frame for the busy path but force a retry now.

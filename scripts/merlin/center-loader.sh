@@ -49,6 +49,27 @@ prepare_center() (
         rm -f "$hash_tmp"
         [ -n "$value" ] && [ "$value" = "$2" ]
     }
+    manager_digest_is() {
+        stamp=$work/manager.ok
+        current=$(stat -c '%i %s %Y' "$manager" 2>/dev/null) || current=
+        if [ -n "$current" ] && [ -f "$stamp" ] && [ ! -L "$stamp" ] && owned "$stamp" -rw-------; then
+            IFS=' ' read -r saved_inode saved_size saved_mtime saved_digest < "$stamp" || :
+            if [ "$current" = "$saved_inode $saved_size $saved_mtime" ] && [ "$saved_digest" = '@MANAGER@' ]; then
+                return 0
+            fi
+        fi
+        digest_is "$manager" @MANAGER@ || return 1
+        if [ -n "$current" ]; then
+            stamp_tmp=$work/.manager.ok-$$
+            rm -f "$stamp_tmp"
+            if (umask 077; printf '%s %s\n' "$current" '@MANAGER@' > "$stamp_tmp") && chmod 600 "$stamp_tmp" && mv -f "$stamp_tmp" "$stamp"; then
+                :
+            else
+                rm -f "$stamp_tmp"
+            fi
+        fi
+        return 0
+    }
     [ ! -L /tmp ] && [ ! -L /jffs ] && awk '
         $2 == "/tmp" && $3 == "tmpfs" && $4 !~ /(^|,)noexec(,|$)/ { ram++ }
         $2 == "/jffs" && $4 ~ /(^|,)rw(,|$)/ { disk++ }
@@ -70,6 +91,6 @@ prepare_center() (
         rm -f "$part" && rmdir "$stage/routepanel-center" "$stage" || exit 1
         trap - 0 1 2 15
     fi
-    owned manager -r-x------ && digest_is manager @MANAGER@ && [ "$(pwd -P)" = "$work" ]
+    owned manager -r-x------ && manager_digest_is && [ "$(pwd -P)" = "$work" ]
 )
 export GOMAXPROCS=2 GODEBUG=disablethp=1

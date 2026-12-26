@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -19,6 +20,11 @@ import (
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/mihomo"
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
+
+const observeEventFlushInterval = 5 * time.Second
+
+var observeEventFlushMu sync.Mutex
+var observeEventFlushAt = map[*panel]time.Time{}
 
 // centerAPI is the loopback controller seam. Tests substitute it; production
 // builds it from the private core config and never puts the secret on the view.
@@ -240,7 +246,7 @@ func observeCode(kind, result string) string {
 
 func (p *panel) remember(action, result string) {
 	code, ok := domain.EventCode(action, result)
-	if !ok || p.files.Home == "" {
+	if !ok {
 		return
 	}
 	p.eventMu.Lock()
@@ -250,7 +256,27 @@ func (p *panel) remember(action, result string) {
 	if len(p.events) > domain.EventLimit {
 		p.events = append([]domain.CenterEvent(nil), p.events[len(p.events)-domain.EventLimit:]...)
 	}
+	if action == "observe_delay" {
+		observeEventFlushMu.Lock()
+		last := observeEventFlushAt[p]
+		if !last.IsZero() && time.Since(last) < observeEventFlushInterval {
+			observeEventFlushMu.Unlock()
+			return
+		}
+		observeEventFlushAt[p] = time.Now()
+		observeEventFlushMu.Unlock()
+	}
 	p.saveEvents()
+}
+
+// flushEvents persists the latest in-memory ring at stop boundaries.
+func (p *panel) flushEvents() {
+	p.eventMu.Lock()
+	defer p.eventMu.Unlock()
+	p.saveEvents()
+	observeEventFlushMu.Lock()
+	delete(observeEventFlushAt, p)
+	observeEventFlushMu.Unlock()
 }
 
 func (p *panel) loadEvents() {
