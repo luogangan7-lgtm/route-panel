@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // procRoot is the process table root. It is a package variable so tests can
@@ -17,6 +18,10 @@ var procRoot = "/proc"
 // killProcess signals a process. It is a package variable so tests can observe
 // exactly which pids a reclaim targets without sending real signals.
 var killProcess = syscall.Kill
+
+var orphanManagerGrace = 750 * time.Millisecond
+var orphanManagerPoll = 25 * time.Millisecond
+var waitOrphanManagerExit = waitManagerExit
 
 // coreName is the forwarding kernel binary. Its absence is the safety
 // precondition for reclaiming an orphan manager: never kill a manager while
@@ -85,6 +90,23 @@ func reclaimOrphanManager(runDir string) bool {
 		}
 	})
 	return reclaimed
+}
+
+func waitManagerExit(runDir string) {
+	manager := filepath.Join(runDir, "manager")
+	deadline := time.Now().Add(orphanManagerGrace)
+	for {
+		found := false
+		_ = walkProcesses(func(pid int, argv0 string, uid uint32, known bool, _ string) {
+			if pid != os.Getpid() && argv0 == manager && known && uid == uint32(os.Geteuid()) {
+				found = true
+			}
+		})
+		if !found || !time.Now().Before(deadline) {
+			return
+		}
+		time.Sleep(orphanManagerPoll)
+	}
 }
 
 // walkProcesses enumerates numeric /proc entries and hands each to fn with its

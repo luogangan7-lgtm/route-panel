@@ -78,13 +78,26 @@ func bootRestore(f center.Files) bool {
 // A missing panel is left alone: reboot recovery is services-start, not this hook.
 func firewallRestore(f center.Files) bool {
 	if !panelAlive(f) {
-		return true
+		p := newPanel(context.Background(), f, nil)
+		r, err := p.inspect()
+		return firewallRestoreMissingPanel(f, r, err)
 	}
 	switch string(sendPanel(f, []byte("firewall"))) {
 	case "restored", "idle":
 		return true
 	}
 	return false
+}
+
+func firewallRestoreMissingPanel(f center.Files, r standalone.Reply, inspectErr error) bool {
+	if inspectErr != nil {
+		return false
+	}
+	if r.LastChange == "" {
+		return true
+	}
+	saved, err := f.Router(r.LastChange)
+	return err == nil && !saved.Applied
 }
 
 func panelAlive(f center.Files) bool {

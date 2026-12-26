@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/netip"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -632,5 +633,150 @@ func (p *panel) execute(c panelCommand) (code string) {
 
 func viewBytes(v panelView) []byte {
 	raw, _ := json.Marshal(v)
-	return raw
+	if len(raw) <= 16384 {
+		return raw
+	}
+
+	// The broker has a fixed 16 KiB frame limit. Trim a copy so publishing a
+	// large observation never mutates the view retained by the panel.
+	copyView := v
+	if v.Observe != nil {
+		observe := *v.Observe
+		copyView.Observe = &observe
+		if v.Observe.Providers != nil {
+			providers := *v.Observe.Providers
+			providers.Items = append([]domain.CenterProvider(nil), v.Observe.Providers.Items...)
+			observe.Providers = &providers
+			for i := range providers.Items {
+				providers.Items[i].Health = append([]domain.CenterHealth(nil), providers.Items[i].Health...)
+				for j := range providers.Items[i].Health {
+					providers.Items[i].Health[j].CheckedMS = 0
+				}
+			}
+		}
+	}
+	if copyView.Router != nil {
+		router := *copyView.Router
+		copyView.Router = &router
+		router.NodeGroups = append([]routerNodeGroup(nil), copyView.Router.NodeGroups...)
+		for i := range router.NodeGroups {
+			router.NodeGroups[i].Members = append([]int(nil), router.NodeGroups[i].Members...)
+		}
+	}
+	marshal := func() []byte { b, _ := json.Marshal(copyView); return b }
+	if raw = marshal(); len(raw) <= 16384 {
+		return raw
+	}
+	if len(copyView.Events) > 8 {
+		copyView.Events = append([]domain.CenterEvent(nil), copyView.Events[len(copyView.Events)-8:]...)
+	}
+	if raw = marshal(); len(raw) <= 16384 {
+		return raw
+	}
+	if copyView.Router != nil {
+		for i := range copyView.Router.NodeGroups {
+			copyView.Router.NodeGroups[i].Members = nil
+		}
+	}
+	if raw = marshal(); len(raw) <= 16384 {
+		return raw
+	}
+
+	active := ""
+	if copyView.Observe != nil && copyView.Observe.Exit != nil {
+		active = copyView.Observe.Exit.Now
+	}
+	if copyView.Observe != nil && copyView.Observe.Providers != nil {
+		items := copyView.Observe.Providers.Items
+		activeProvider := false
+		for i := range items {
+			if active != "" && strings.HasPrefix(active, items[i].ID+":") {
+				activeProvider = true
+				break
+			}
+		}
+		if activeProvider {
+			sort.SliceStable(items, func(i, j int) bool {
+				return strings.HasPrefix(active, items[i].ID+":") && !strings.HasPrefix(active, items[j].ID+":")
+			})
+			for i := range items {
+				p := &items[i]
+				if !strings.HasPrefix(active, p.ID+":") {
+					p.Health = nil
+				}
+			}
+		}
+
+		for i := range items {
+			p := &items[i]
+			if p.Health == nil {
+				continue
+			}
+			health := p.Health
+			sort.SliceStable(health, func(a, b int) bool {
+				aActive, bActive := active != "" && health[a].ID == active, active != "" && health[b].ID == active
+				if aActive != bActive {
+					return aActive
+				}
+				aMeasured, bMeasured := health[a].DelayMS != nil, health[b].DelayMS != nil
+				if aMeasured != bMeasured {
+					return aMeasured
+				}
+				return false
+			})
+		}
+		snapshots := make([][]domain.CenterHealth, len(items))
+		for i := range items {
+			snapshots[i] = append([]domain.CenterHealth(nil), items[i].Health...)
+		}
+		total := totalHealth(items)
+		if total > 0 {
+			setHealth(items, snapshots, 0)
+			if raw = marshal(); len(raw) <= 16384 {
+				best, low, high := 0, 1, total
+				for low <= high {
+					keep := low + (high-low)/2
+					setHealth(items, snapshots, keep)
+					if candidate := marshal(); len(candidate) <= 16384 {
+						best, low = keep, keep+1
+					} else {
+						high = keep - 1
+					}
+				}
+				setHealth(items, snapshots, best)
+				return marshal()
+			}
+		}
+	}
+	return marshalPanelFallback(v)
+}
+
+func totalHealth(items []domain.CenterProvider) int {
+	n := 0
+	for _, p := range items {
+		n += len(p.Health)
+	}
+	return n
+}
+func trimHealth(items []domain.CenterProvider, keep int) {
+	for i := range items {
+		if keep <= 0 {
+			items[i].Health = nil
+			continue
+		}
+		if len(items[i].Health) > keep {
+			items[i].Health = items[i].Health[:keep]
+		}
+		keep -= len(items[i].Health)
+	}
+}
+func setHealth(items []domain.CenterProvider, snapshots [][]domain.CenterHealth, keep int) {
+	for i := range items {
+		items[i].Health = append([]domain.CenterHealth(nil), snapshots[i]...)
+	}
+	trimHealth(items, keep)
+}
+func marshalPanelFallback(v panelView) []byte {
+	b, _ := json.Marshal(panelView{Code: "view_too_large", Running: v.Running, Ready: v.Ready, Revision: v.Revision, Operation: v.Operation})
+	return b
 }

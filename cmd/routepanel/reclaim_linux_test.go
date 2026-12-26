@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/center"
 )
@@ -211,6 +212,10 @@ func TestReclaimOrphanManagerSkipsSelf(t *testing.T) {
 }
 
 func TestRemoveCenterWithReclaimRetriesAfterReclaim(t *testing.T) {
+	oldWait := waitOrphanManagerExit
+	waited := false
+	waitOrphanManagerExit = func(string) { waited = true }
+	defer func() { waitOrphanManagerExit = oldWait }()
 	f := privateCenter(t)
 	net := &memNet{}
 	stops := 0
@@ -219,11 +224,43 @@ func TestRemoveCenterWithReclaimRetriesAfterReclaim(t *testing.T) {
 	if !removeCenterWithReclaim(f, net, stopped, func() bool { return false }) {
 		t.Fatal("reclaim retry did not remove")
 	}
+	if !waited {
+		t.Fatal("retry happened without waiting for the orphan manager")
+	}
 	if stops != 2 {
 		t.Fatal("expected exactly two stop attempts, got", stops)
 	}
 	if strings.Join(net.calls, ",") != "cleanup,boot" {
 		t.Fatal("cleanup order", net.calls)
+	}
+}
+
+func TestWaitManagerExitReturnsWhenSignaledProcessExits(t *testing.T) {
+	root, restore := fakeProc(t, map[int][2]string{424243: {"/tmp/routepanel-center/manager", strconv.Itoa(os.Geteuid())}})
+	defer restore()
+	oldGrace, oldPoll := orphanManagerGrace, orphanManagerPoll
+	orphanManagerGrace, orphanManagerPoll = 500*time.Millisecond, 10*time.Millisecond
+	defer func() { orphanManagerGrace, orphanManagerPoll = oldGrace, oldPoll }()
+	process := filepath.Join(root, "424243")
+	go func() { time.Sleep(40 * time.Millisecond); _ = os.RemoveAll(process) }()
+	started := time.Now()
+	waitManagerExit("/tmp/routepanel-center")
+	if elapsed := time.Since(started); elapsed >= orphanManagerGrace {
+		t.Fatalf("wait used the full grace period after manager exit: %s", elapsed)
+	}
+}
+
+func TestWaitManagerExitIgnoresUnownedManager(t *testing.T) {
+	foreignUID := uint32(os.Geteuid()) + 1
+	_, restore := fakeProc(t, map[int][2]string{424244: {"/tmp/routepanel-center/manager", strconv.FormatUint(uint64(foreignUID), 10)}})
+	defer restore()
+	oldGrace, oldPoll := orphanManagerGrace, orphanManagerPoll
+	orphanManagerGrace, orphanManagerPoll = 500*time.Millisecond, 10*time.Millisecond
+	defer func() { orphanManagerGrace, orphanManagerPoll = oldGrace, oldPoll }()
+	started := time.Now()
+	waitManagerExit("/tmp/routepanel-center")
+	if elapsed := time.Since(started); elapsed >= 250*time.Millisecond {
+		t.Fatalf("unowned manager delayed reclaim retry: %s", elapsed)
 	}
 }
 

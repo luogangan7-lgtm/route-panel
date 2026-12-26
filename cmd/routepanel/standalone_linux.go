@@ -13,9 +13,6 @@ import (
 
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/coreproc"
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/standalone"
-	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/merlin"
-	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/mihomo"
-	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
 
 const localUsage = `独立运行  routepanel serve -state <私有目录> (-core <内核绝对路径> | -core-gzip <压缩内核绝对路径>) -sha256 <解压后可信摘要> [-work <临时工作目录绝对路径>] [-resume <核对编号>]
@@ -146,25 +143,4 @@ func local(ctx context.Context, args []string, out, diagnostic io.Writer) int {
 		return 0
 	}
 	return 1
-}
-
-func observeChild(ctx context.Context, p *coreproc.Process, port int, token string, n int, html bool, out io.Writer) int {
-	read, err := merlin.ManagedCollector(p.PID(), port, token, p.Image())
-	if err != nil {
-		return 1
-	}
-	return collectSamples(ctx, func(ctx context.Context) domain.Snapshot {
-		select {
-		case <-p.Done():
-			return mihomo.ProcessChanged()
-		default:
-		}
-		s := read(ctx)
-		select {
-		case <-p.Done():
-			return mihomo.ProcessChanged()
-		default:
-			return s
-		}
-	}, n, html, true, out, io.Discard)
 }
