@@ -74,8 +74,9 @@ func bootRestore(f center.Files) bool {
 		if json.Unmarshal(raw, &view) == nil && view.Code != "working" && view.Code != "busy" {
 			if !view.Running {
 				reason := "restore-failed"
-				if view.Code == "engine_memory" {
-					reason = "engine_memory"
+				switch view.Code {
+				case "engine_memory", "network_failed", "precondition_failed":
+					reason = view.Code
 				}
 				bootNote(f, reason)
 			}
@@ -88,6 +89,9 @@ func bootRestore(f center.Files) bool {
 }
 
 func bootNote(f center.Files, token string) {
+	if f.Home == "" {
+		return
+	}
 	switch token {
 	case "cache-restore-failed", "precondition_failed", "network_failed", "engine_memory", "restore-failed":
 	default:

@@ -54,6 +54,97 @@ func TestCenterActDelayCoversTrafficStreamFrame(t *testing.T) {
 	}
 }
 
+func TestCenterActUsesOnlyCompleteFreshMemoAndInvalidatesAfterAction(t *testing.T) {
+	var providerReads atomic.Int32
+	client := local(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/providers/proxies" && r.Header.Get("Authorization") != "" {
+			providerReads.Add(1)
+		}
+		if r.Method == http.MethodPut {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		centerFixture(w, r)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	if got := client.CenterWide(ctx); got.State != domain.Observed || providerReads.Load() != 1 {
+		t.Fatalf("initial wide read = %#v, provider reads %d", got, providerReads.Load())
+	}
+	if got := client.CenterAct(ctx, domain.CenterOp{Kind: "select", Group: "manual", Node: "home:0"}); got.Code != "ok" {
+		t.Fatalf("memoized select failed: %#v", got)
+	}
+	if providerReads.Load() != 1 {
+		t.Fatalf("select did not reuse complete memo: %d provider reads", providerReads.Load())
+	}
+	if got := client.CenterWide(ctx); got.State != domain.Observed || providerReads.Load() != 2 {
+		t.Fatalf("action did not invalidate memo: %#v, provider reads %d", got, providerReads.Load())
+	}
+	if got := client.CenterAct(ctx, domain.CenterOp{Kind: "auto", Group: "ENTRY"}); got.Code != "ok" {
+		t.Fatalf("memoized auto failed: %#v", got)
+	}
+	if providerReads.Load() != 2 {
+		t.Fatalf("auto did not reuse complete memo: %d provider reads", providerReads.Load())
+	}
+}
+
+func TestCenterActFastMemoPathKeepsActionBudget(t *testing.T) {
+	client := local(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			time.Sleep(3 * time.Second)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		centerFixture(w, r)
+	})
+	if got := client.CenterWide(context.Background()); got.State != domain.Observed {
+		t.Fatalf("could not populate memo: %#v", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	started := time.Now()
+	got := client.CenterAct(ctx, domain.CenterOp{Kind: "select", Group: "manual", Node: "home:0"})
+	if got.Code != "timeout" {
+		t.Fatalf("bounded memo action = %#v, want timeout", got)
+	}
+	if elapsed := time.Since(started); elapsed > 2600*time.Millisecond {
+		t.Fatalf("memo action exceeded 2s budget: %s", elapsed)
+	}
+}
+
+func TestCenterActDoesNotReusePartialObservationMemo(t *testing.T) {
+	var providerReads atomic.Int32
+	var failProviders atomic.Bool
+	failProviders.Store(true)
+	client := local(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/providers/proxies" && r.Header.Get("Authorization") != "" {
+			providerReads.Add(1)
+		}
+		if r.URL.Path == "/providers/proxies" && r.Header.Get("Authorization") != "" && failProviders.Load() {
+			http.Error(w, "temporary", http.StatusInternalServerError)
+			return
+		}
+		if r.Method == http.MethodPut {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		centerFixture(w, r)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	partial := client.CenterWide(ctx)
+	if partial.State != domain.Observed || partial.Providers == nil || partial.Providers.State == domain.Observed {
+		t.Fatalf("fixture did not create a partial observation: %#v", partial)
+	}
+	failProviders.Store(false)
+	if got := client.CenterAct(ctx, domain.CenterOp{Kind: "select", Group: "manual", Node: "home:0"}); got.Code != "ok" {
+		t.Fatalf("action with refreshed complete observation failed: %#v", got)
+	}
+	if providerReads.Load() != 2 {
+		t.Fatalf("action reused partial memo; got %d provider reads, want 2", providerReads.Load())
+	}
+}
+
 // TestCenterWideParallelConnections proves the slow traffic frame does not
 // consume the budget needed by the independent connections read. A real core
 // pushes one traffic frame per second and answers connections in parallel; a

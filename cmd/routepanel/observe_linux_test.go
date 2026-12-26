@@ -337,19 +337,37 @@ func TestPanelEventFileDropsSecrets(t *testing.T) {
 
 func TestPanelObserveDelayCoalescesDiskWritesAndFlushesActions(t *testing.T) {
 	home := t.TempDir()
-	p := &panel{ctx: context.Background(), files: center.Files{Home: home, Run: t.TempDir()}}
-	for i := 0; i < 40; i++ {
-		p.remember("observe_delay", "delay_ok")
-	}
-	if len(p.events) != 40 {
-		t.Fatalf("ring did not immediately retain every delay: %d", len(p.events))
-	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := &panel{ctx: ctx, files: center.Files{Home: home, Run: t.TempDir()}}
+	p.remember("observe_delay", "delay_ok")
 	path := filepath.Join(home, "events")
 	before, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	beforeID := before.Sys().(*syscall.Stat_t).Ino
+	beforeBody, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < 40; i++ {
+		p.remember("observe_delay", "delay_ok")
+	}
+	if len(p.events) != domain.EventLimit {
+		t.Fatalf("ring did not immediately retain the capped delay history: %d", len(p.events))
+	}
+	afterDelays, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterDelayBody, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterDelays.Sys().(*syscall.Stat_t).Ino != beforeID || string(afterDelayBody) != string(beforeBody) {
+		t.Fatal("coalesced delay events changed the on-disk ring before the flush window")
+	}
 	p.remember("start", "started")
 	after, err := os.Stat(path)
 	if err != nil {
@@ -358,9 +376,16 @@ func TestPanelObserveDelayCoalescesDiskWritesAndFlushesActions(t *testing.T) {
 	if after.Sys().(*syscall.Stat_t).Ino == beforeID {
 		t.Fatal("non-delay event did not flush immediately")
 	}
-	if len(p.events) != 41 {
+	if len(p.events) != domain.EventLimit {
 		t.Fatalf("ring lost events: %d", len(p.events))
 	}
+	var saved []domain.CenterEvent
+	body, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(body, &saved) != nil || len(saved) != domain.EventLimit || saved[len(saved)-1].Code != "start" {
+		t.Fatalf("non-delay event did not flush latest ring: %v %v", saved, err)
+	}
+	cancel()
+	waitPanelFlushGone(t, p)
 	if err := os.WriteFile(path, []byte(`[{"At":1,"Code":"name@fixture"}]`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -368,6 +393,58 @@ func TestPanelObserveDelayCoalescesDiskWritesAndFlushesActions(t *testing.T) {
 	poisoned.attachEvents(&panelView{})
 	if len(poisoned.events) != 0 {
 		t.Fatal("secret-bearing event file was accepted")
+	}
+}
+
+func waitPanelFlushGone(t *testing.T, p *panel) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		observeEventFlushMu.Lock()
+		_, exists := observeEventFlushAt[p]
+		observeEventFlushMu.Unlock()
+		if !exists {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("panel flush state was not released")
+}
+
+func TestPanelObserveDelayContextCancellationFlushesAndCleansState(t *testing.T) {
+	home := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &panel{ctx: ctx, files: center.Files{Home: home, Run: t.TempDir()}}
+	p.remember("observe_delay", "delay_ok")
+	path := filepath.Join(home, "events")
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.remember("observe_delay", "delay_ok")
+	if len(p.events) != 2 {
+		t.Fatalf("event ring did not update immediately: %d", len(p.events))
+	}
+	observeEventFlushMu.Lock()
+	state := observeEventFlushAt[p]
+	dirtyAndArmed := state != nil && state.dirty && state.timer != nil && state.stopContext != nil
+	observeEventFlushMu.Unlock()
+	if !dirtyAndArmed {
+		t.Fatal("trailing event was not buffered with a context cleanup hook")
+	}
+	cancel()
+	waitPanelFlushGone(t, p)
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Sys().(*syscall.Stat_t).Ino == before.Sys().(*syscall.Stat_t).Ino {
+		t.Fatal("context cancellation did not flush the trailing event")
+	}
+	body, err := os.ReadFile(path)
+	var events []domain.CenterEvent
+	if err != nil || json.Unmarshal(body, &events) != nil || len(events) != 2 {
+		t.Fatalf("canceled panel lost buffered events: %q %v", body, err)
 	}
 }
 

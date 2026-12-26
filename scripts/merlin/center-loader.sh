@@ -51,21 +51,56 @@ prepare_center() (
     }
     manager_digest_is() {
         stamp=$work/manager.ok
-        current=$(stat -c '%i %s %Y' "$manager" 2>/dev/null) || current=
-        if [ -n "$current" ] && [ -f "$stamp" ] && [ ! -L "$stamp" ] && owned "$stamp" -rw-------; then
-            IFS=' ' read -r saved_inode saved_size saved_mtime saved_digest < "$stamp" || :
-            if [ "$current" = "$saved_inode $saved_size $saved_mtime" ] && [ "$saved_digest" = '@MANAGER@' ]; then
-                return 0
+        before_stat=
+        after_stat=
+        now=
+        mtime=
+        ctime=
+        saved_inode= saved_size= saved_mtime= saved_ctime= saved_digest=
+        stamp_hit=0
+        before_stat=$(stat -c '%i %s %Y %Z' "$manager" 2>/dev/null) || before_stat=
+        now=$(date +%s 2>/dev/null || :)
+        case "$before_stat" in ''|*[!0-9\ ]*) before_stat= ;; esac
+        case "$now" in ''|*[!0-9]*) now= ;; esac
+        if [ -n "$before_stat" ] && [ -n "$now" ]; then
+            mtime=${before_stat% *}
+            mtime=${mtime##* }
+            ctime=${before_stat##* }
+            case "$mtime" in ''|*[!0-9]*) mtime= ;; esac
+            case "$ctime" in ''|*[!0-9]*) ctime= ;; esac
+            if [ -n "$mtime" ] && [ -n "$ctime" ] && [ "$mtime" -lt "$now" ] && [ "$ctime" -lt "$now" ] &&
+                [ -f "$stamp" ] && [ ! -L "$stamp" ] && owned "$stamp" -rw-------; then
+                saved_inode= saved_size= saved_mtime= saved_ctime= saved_digest=
+                if IFS=' ' read -r saved_inode saved_size saved_mtime saved_ctime saved_digest < "$stamp" 2>/dev/null; then
+                    if [ "$saved_inode $saved_size $saved_mtime $saved_ctime" = "$before_stat" ] &&
+                        [ "$saved_digest" = '@MANAGER@' ]; then
+                        stamp_hit=1
+                    fi
+                fi
             fi
         fi
+        if [ "$stamp_hit" = 1 ]; then
+            return 0
+        fi
         digest_is "$manager" @MANAGER@ || return 1
-        if [ -n "$current" ]; then
-            stamp_tmp=$work/.manager.ok-$$
-            rm -f "$stamp_tmp"
-            if (umask 077; printf '%s %s\n' "$current" '@MANAGER@' > "$stamp_tmp") && chmod 600 "$stamp_tmp" && mv -f "$stamp_tmp" "$stamp"; then
-                :
-            else
+        after_stat=$(stat -c '%i %s %Y %Z' "$manager" 2>/dev/null) || after_stat=
+        now=$(date +%s 2>/dev/null || :)
+        case "$after_stat" in ''|*[!0-9\ ]*) after_stat= ;; esac
+        case "$now" in ''|*[!0-9]*) now= ;; esac
+        if [ -n "$before_stat" ] && [ -n "$after_stat" ] && [ "$after_stat" = "$before_stat" ] && [ -n "$now" ]; then
+            mtime=${after_stat% *}
+            mtime=${mtime##* }
+            ctime=${after_stat##* }
+            case "$mtime" in ''|*[!0-9]*) mtime= ;; esac
+            case "$ctime" in ''|*[!0-9]*) ctime= ;; esac
+            if [ -n "$mtime" ] && [ -n "$ctime" ] && [ "$mtime" -lt "$now" ] && [ "$ctime" -lt "$now" ]; then
+                stamp_tmp=$work/.manager.ok-$$
                 rm -f "$stamp_tmp"
+                if (umask 077; printf '%s %s\n' "$after_stat" '@MANAGER@' > "$stamp_tmp") && chmod 600 "$stamp_tmp" && mv -f "$stamp_tmp" "$stamp"; then
+                    :
+                else
+                    rm -f "$stamp_tmp"
+                fi
             fi
         fi
         return 0

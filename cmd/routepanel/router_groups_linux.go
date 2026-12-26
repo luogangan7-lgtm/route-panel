@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -20,9 +21,11 @@ import (
 )
 
 const providerCacheLimit = 256 << 10
+const providerFeedCacheEntries = 32
 
 type providerFeedKey struct {
 	path, expectedSourcesKey string
+	inode                    uint64
 	size                     int64
 	mtime                    int64
 }
@@ -164,7 +167,11 @@ func (p *panel) readProviderCache(source string, rev uint64, pid int) (cachedFee
 		clearProviderFeedPath(path)
 		return cachedFeed{}, false
 	}
-	key := providerFeedKey{path: path, size: info.Size(), mtime: info.ModTime().UnixNano(), expectedSourcesKey: source}
+	var inode uint64
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		inode = st.Ino
+	}
+	key := providerFeedKey{path: path, expectedSourcesKey: source, inode: inode, size: info.Size(), mtime: info.ModTime().UnixNano()}
 	if key.size <= 0 || key.size > providerCacheLimit {
 		clearProviderFeedPath(path)
 		return cachedFeed{}, false
@@ -189,6 +196,17 @@ func (p *panel) readProviderCache(source string, rev uint64, pid int) (cachedFee
 		return cachedFeed{}, false
 	}
 	providerFeedCacheMu.Lock()
+	for old := range providerFeedCache {
+		if old.path == path {
+			delete(providerFeedCache, old)
+		}
+	}
+	for len(providerFeedCache) >= providerFeedCacheEntries {
+		for old := range providerFeedCache {
+			delete(providerFeedCache, old)
+			break
+		}
+	}
 	providerFeedCache[key] = cloneCachedFeed(feed)
 	providerFeedCacheMu.Unlock()
 	return cloneCachedFeed(feed), true

@@ -13,7 +13,7 @@ fw_note() {
     fi
     if [ -f "$log" ] && [ ! -L "$log" ]; then
         size=$(wc -c < "$log") || size=0
-        [ "$size" -le 4096 ] || : > "$log"
+        [ "$size" -lt 4080 ] || : > "$log" 2>/dev/null || true
     fi
     printf '%s\n' "$1" >> "$log" || true
     chmod 600 "$log" 2>/dev/null || true
