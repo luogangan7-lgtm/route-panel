@@ -33,6 +33,10 @@ const (
 	routerController = 28742
 )
 
+// firewallRestoreBudget bounds Restore after a firewall reload so a hung
+// adapter cannot stall the single-threaded listener. Tests may shorten it.
+var firewallRestoreBudget = 35 * time.Second
+
 var routerShareScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 
 // networkLifecycle is the seam for a later routernet adapter. A nil value
@@ -389,7 +393,9 @@ func (p *panel) restoreFirewall() string {
 	if code != "" {
 		return code
 	}
-	if err := p.network.Restore(p.ctx, planFrom(pub, r.Revision, rec.Change)); err != nil {
+	ctx, cancel := context.WithTimeout(p.ctx, firewallRestoreBudget)
+	defer cancel()
+	if err := p.network.Restore(ctx, planFrom(pub, r.Revision, rec.Change)); err != nil {
 		return networkCode(err)
 	}
 	return "restored"
@@ -1165,7 +1171,7 @@ func routerDefaultAuto(prof routerProfile, source string) (routerProfile, bool) 
 		if len(pools) >= 64 {
 			return prof, false
 		}
-		pools = append(pools, map[string]any{"id": id, "type": "url-test", "sources": []any{source}, "interval": 300, "tolerance": 0, "timeout": 5000})
+		pools = append(pools, map[string]any{"id": id, "type": "url-test", "sources": []any{source}, "interval": 300, "tolerance": 50, "timeout": 5000})
 		groups := []map[string]any{}
 		if len(prof.Groups) == 0 || json.Unmarshal(prof.Groups, &groups) != nil {
 			return prof, false
@@ -1269,7 +1275,7 @@ func routerEnsureAuto(prof routerProfile, source string) (routerProfile, string)
 			return prof, "router_pool"
 		}
 		autoID = "auto"
-		pools = append(pools, map[string]any{"id": autoID, "type": "url-test", "sources": []any{source}, "interval": 300, "tolerance": 0, "timeout": 5000})
+		pools = append(pools, map[string]any{"id": autoID, "type": "url-test", "sources": []any{source}, "interval": 300, "tolerance": 50, "timeout": 5000})
 	}
 	rawPools, err := json.Marshal(pools)
 	if err != nil {

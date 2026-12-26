@@ -1618,9 +1618,87 @@ func TestRouterDefaultAutoAddsURLTestOnlyWhenMissing(t *testing.T) {
 	if json.Unmarshal(next.Pools, &pools) != nil || len(pools) != 2 || pools[1]["type"] != "url-test" {
 		t.Fatalf("default auto pool: %s", next.Pools)
 	}
+	if pools[1]["tolerance"] != float64(50) {
+		t.Fatalf("default AUTO tolerance = %v, want 50", pools[1]["tolerance"])
+	}
 	if _, again := routerDefaultAuto(next, "home"); again {
 		t.Fatal("an existing url-test pool must not be replaced")
 	}
+}
+
+func TestRouterDefaultAutoUsesTolerance50(t *testing.T) {
+	doc := []byte(`{"sources":[{"id":"home","type":"http","url":"https://127.0.0.1/sub","interval":3600}],"pools":[{"id":"manual","type":"select","sources":["home"]}],"fallback":"manual"}`)
+	var prof routerProfile
+	if json.Unmarshal(doc, &prof) != nil {
+		t.Fatal("unmarshal")
+	}
+	next, enabled := routerDefaultAuto(prof, "home")
+	if !enabled {
+		t.Fatal("default AUTO missing")
+	}
+	if !bytes.Contains(next.Pools, []byte(`"tolerance":50`)) || bytes.Contains(next.Pools, []byte(`"tolerance":0`)) {
+		t.Fatalf("default AUTO pools = %s", next.Pools)
+	}
+	compiled, err := json.Marshal(struct {
+		Sources  json.RawMessage `json:"sources"`
+		Pools    json.RawMessage `json:"pools"`
+		Groups   json.RawMessage `json:"groups"`
+		Fallback string          `json:"fallback"`
+	}{next.Sources, next.Pools, next.Groups, next.Fallback})
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, _, _, code := prepareRouter(compiled, false)
+	if code != "" {
+		t.Fatalf("default AUTO compile %s", code)
+	}
+	bundle, err := coreconfig.Compile(profile, strings.Repeat("ab", 32))
+	if err != nil || !bytes.Contains(bundle.Config, []byte(`"tolerance":50`)) {
+		t.Fatalf("compiler did not emit tolerance 50: %v %s", err, bundle.Config)
+	}
+	occupied := []byte(`{"sources":[{"id":"home","type":"http","url":"https://127.0.0.1/sub","interval":3600}],"pools":[{"id":"auto","type":"select","sources":["home"]}],"groups":[{"id":"entry","type":"select","proxies":["auto"]}],"fallback":"entry"}`)
+	if json.Unmarshal(occupied, &prof) != nil {
+		t.Fatal("occupied unmarshal")
+	}
+	next, enabled = routerDefaultAuto(prof, "home")
+	if !enabled || !bytes.Contains(next.Pools, []byte(`"id":"auto-home"`)) || !bytes.Contains(next.Pools, []byte(`"tolerance":50`)) {
+		t.Fatalf("source-specific AUTO pools = %s", next.Pools)
+	}
+}
+
+func TestRouterRestoreFirewallHonorsBudget(t *testing.T) {
+	prev := firewallRestoreBudget
+	firewallRestoreBudget = 40 * time.Millisecond
+	t.Cleanup(func() { firewallRestoreBudget = prev })
+	eng := &memEngine{}
+	net := &hangRestoreNet{memNet: memNet{}}
+	p := testPanel(t, eng, net)
+	confirm := previewRouter(t, p, richRouter("https://127.0.0.1/sub?token=SYNTHETIC-URL", false, false), false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	started := time.Now()
+	code := p.restoreFirewall()
+	elapsed := time.Since(started)
+	if elapsed > 2*time.Second {
+		t.Fatalf("restoreFirewall hung for %s", elapsed)
+	}
+	if code != "network_failed" && code != "network_unavailable" {
+		t.Fatalf("timeout code %q, want fail-closed network error", code)
+	}
+	if code == "restored" || strings.Contains(strings.ToLower(code), "direct") {
+		t.Fatalf("timeout fell through to %q", code)
+	}
+}
+
+type hangRestoreNet struct {
+	memNet
+}
+
+func (n *hangRestoreNet) Restore(ctx context.Context, _ networkPlan) error {
+	n.calls = append(n.calls, "restore")
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 func TestRouterShareParserProtocols(t *testing.T) {
@@ -1670,6 +1748,69 @@ func TestRouterShareParserProtocols(t *testing.T) {
 		if err == nil && feed != nil {
 			t.Fatalf("unsupported share fixture %d accepted", i)
 		}
+	}
+}
+
+func TestRouterShareAddProtocolMatrix(t *testing.T) {
+	accepted := []string{
+		"ss://YWVzLTI1Ni1nY206cGFzcw==@8.8.8.8:8388#synthetic",
+		"trojan://pass@8.8.8.8:443?sni=edge.example",
+		"hysteria2://pass@8.8.8.8:443?sni=edge.example",
+		"hy2://pass@8.8.8.8:443?sni=edge.example",
+		"tuic://11111111-2222-3333-4444-555555555555:pass@8.8.8.8:443?sni=edge.example",
+		"vless://11111111-2222-3333-4444-555555555555@8.8.8.8:443?security=tls&type=tcp&sni=edge.example&encryption=none",
+		"vmess://eyJ2IjoiMiIsInBzIjoic3ludGhldGljIiwiYWRkIjoiOC44LjguOCIsInBvcnQiOiI0NDMiLCJpZCI6IjExMTExMTExLTIyMjItMzMzMy00NDQ0LTU1NTU1NTU1NTU1NSIsImFpZCI6IjAiLCJzY3kiOiJhdXRvIiwibmV0Ijoid3MiLCJ0eXBlIjoibm9uZSIsImhvc3QiOiJlZGdlLmV4YW1wbGUiLCJwYXRoIjoiL3dzIiwidGxzIjoidGxzIiwic25pIjoiZWRnZS5leGFtcGxlIn0=",
+		"vmess://11111111-2222-3333-4444-555555555555@8.8.8.8:443?security=tls&type=ws&path=%2Fws",
+		"anytls://pass@8.8.8.8:443?sni=edge.example",
+		"vless://11111111-2222-3333-4444-555555555555@8.8.8.8:443?security=tls&type=ws&path=%2Fws&sni=edge.example&encryption=none",
+	}
+	rejected := []string{
+		"https://feed.example/sub?token=synthetic",
+		"trojan://pass@8.8.8.8:443?insecure=1",
+		"mieru://pass@8.8.8.8:443",
+		"hysteria://pass@8.8.8.8:443",
+		"ssr://synthetic",
+		"http://user:pass@127.0.0.1:8080",
+		"socks5://user:pass@127.0.0.1:1080",
+		"vless://11111111-2222-3333-4444-555555555555@8.8.8.8:443?type=grpc&security=tls",
+		"vless://11111111-2222-3333-4444-555555555555@8.8.8.8:443?type=h2&security=tls",
+		"vless://11111111-2222-3333-4444-555555555555@8.8.8.8:443?type=httpupgrade&security=tls",
+		"vless://11111111-2222-3333-4444-555555555555@8.8.8.8:443?type=xhttp&security=tls",
+		"hysteria2://pass@8.8.8.8:443?ports=20000-30000",
+		"hysteria2://pass@8.8.8.8:443?realm=synthetic",
+		"ss://aes-256-gcm:pass@8.8.8.8:8388?plugin=obfs",
+		"trojan://pass@8.8.8.8:443?unknown=synthetic",
+		"vless://11111111-2222-3333-4444-555555555555@8.8.8.8:443?security=tls&type=ws&sni=edge.example&encryption=none",
+		"vmess://11111111-2222-3333-4444-555555555555@8.8.8.8:443?security=tls&type=ws",
+	}
+	for i, link := range accepted {
+		t.Run(fmt.Sprintf("accept-%d", i), func(t *testing.T) {
+			eng := &memEngine{}
+			p := testPanel(t, eng, &memNet{})
+			confirm := previewRouter(t, p, richRouter("https://127.0.0.1/sub?token=SYNTHETIC-URL", false, false), false, 0)
+			if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+				t.Fatal(code)
+			}
+			if code := p.execute(panelCommand{Action: "router_share_add", ShareLink: link, Revision: 1}); code != "preview" || p.router == nil {
+				t.Fatalf("accepted share %d result %s", i, code)
+			}
+			if bytes.Contains(p.router.profile, []byte(link)) {
+				t.Fatal("share link leaked into preview profile")
+			}
+		})
+	}
+	for i, link := range rejected {
+		t.Run(fmt.Sprintf("reject-%d", i), func(t *testing.T) {
+			eng := &memEngine{}
+			p := testPanel(t, eng, &memNet{})
+			confirm := previewRouter(t, p, richRouter("https://127.0.0.1/sub?token=SYNTHETIC-URL", false, false), false, 0)
+			if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+				t.Fatal(code)
+			}
+			if got := p.execute(panelCommand{Action: "router_share_add", ShareLink: link, Revision: 1}); got != "share_invalid" {
+				t.Fatalf("rejected share %d result %s", i, got)
+			}
+		})
 	}
 }
 

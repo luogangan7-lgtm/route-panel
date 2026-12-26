@@ -79,6 +79,29 @@ func TestEventCodeFiltersRawText(t *testing.T) {
 	}
 }
 
+func TestEventCodeKeepsShareAndSourceFailures(t *testing.T) {
+	if got, ok := EventCode("router_share_add", "share_invalid"); !ok || got != "share_invalid" {
+		t.Fatalf("share_invalid = %q, %v", got, ok)
+	}
+	if got, ok := EventCode("router_source_add", "source_failed"); !ok || got != "source_failed" {
+		t.Fatalf("source_failed = %q, %v", got, ok)
+	}
+	if got, ok := EventCode("router_source_add", "router_source"); !ok || got != "router_source" {
+		t.Fatalf("router_source = %q, %v", got, ok)
+	}
+}
+
+func TestCenterUsageKeepsObservedZeroUsedBytes(t *testing.T) {
+	used, total := uint64(0), uint64(10737418240)
+	usage := CenterUsage{UsedBytes: &used, TotalBytes: &total, ObservedMS: 1}
+	if usage.UsedBytes == nil || *usage.UsedBytes != 0 || usage.TotalBytes == nil || *usage.TotalBytes != 10737418240 {
+		t.Fatalf("observed zero used quota = %#v", usage)
+	}
+	if (CenterProvider{ID: "home", Status: "ready"}).Usage != nil {
+		t.Fatal("absent usage was fabricated")
+	}
+}
+
 func TestEventCodePreservesSpecificSafeSubscriptionFailures(t *testing.T) {
 	codes := []string{"share_invalid", "router_source", "feed_address", "feed_connect", "feed_certificate", "feed_redirect", "feed_denied", "feed_status", "feed_size", "feed_incomplete", "feed_encoding", "feed_usage", "feed_expired", "feed_format", "feed_nodes", "source_failed"}
 	for _, want := range codes {

@@ -37,12 +37,15 @@ external-controller: 192.0.2.99:9090
 		t.Fatal("parseCachedFeed rejected safe YAML")
 	}
 	groups := feed.publicGroups("sub")
-	if len(groups) != 9 {
-		t.Fatalf("groups = %+v, want nine safe projected groups", groups)
+	if len(groups) != 8 {
+		t.Fatalf("groups = %+v, want eight safe projected groups", groups)
 	}
-	want := map[string]string{"Fast": "url-test", "Backup": "fallback", "Manual": "select", "Balanced": "load-balance", "Unknown": "select", "All": "select", "FullBalance": "load-balance", "FullTest": "url-test"}
+	want := map[string]string{"Fast": "url-test", "Backup": "fallback", "Manual": "select", "Balanced": "load-balance", "All": "select", "FullBalance": "load-balance", "FullTest": "url-test"}
 	for _, group := range groups {
-		if group.Label == "分组 9" {
+		if group.Label == "Unknown" || group.Kind == "relay" {
+			t.Fatalf("unknown cached group was projected: %+v", group)
+		}
+		if group.Label == "分组 8" {
 			if group.Kind != "select" {
 				t.Fatalf("sanitized group kind = %q, want select", group.Kind)
 			}
@@ -58,6 +61,45 @@ external-controller: 192.0.2.99:9090
 	encoded, _ := json.Marshal(feed)
 	if strings.Contains(string(encoded), "secret.example") || strings.Contains(string(encoded), "steal") || strings.Contains(string(encoded), "192.0.2.99") || strings.Contains(string(encoded), "secret") {
 		t.Fatalf("subscription-only fields leaked: %s", encoded)
+	}
+}
+
+func TestRouterCachedGroupKindsAllowlistOmitsUnknown(t *testing.T) {
+	cases := []struct {
+		kind string
+		keep bool
+	}{
+		{"select", true},
+		{"url-test", true},
+		{"fallback", true},
+		{"load-balance", true},
+		{"relay", false},
+		{"smart", false},
+		{"custom", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.kind, func(t *testing.T) {
+			raw := []byte("proxies:\n  - {name: Node-A, type: ss}\n  - {name: Node-B, type: ss}\nproxy-groups:\n  - {name: Probe, type: " + tc.kind + ", proxies: [Node-A, Node-B]}\n")
+			feed, ok := parseCachedFeed(raw)
+			if !ok {
+				t.Fatal("parseCachedFeed rejected safe YAML")
+			}
+			groups := feed.publicGroups("sub")
+			if tc.keep {
+				if len(groups) != 1 || groups[0].Kind != tc.kind || groups[0].Label != "Probe" {
+					t.Fatalf("supported kind %q projected as %+v", tc.kind, groups)
+				}
+				return
+			}
+			if len(groups) != 0 {
+				t.Fatalf("unknown kind %q was projected as %+v", tc.kind, groups)
+			}
+			for _, group := range groups {
+				if group.Kind == "select" {
+					t.Fatalf("unknown kind %q was relabeled as select", tc.kind)
+				}
+			}
+		})
 	}
 }
 

@@ -187,10 +187,8 @@ func parseCachedFeed(raw []byte) (cachedFeed, bool) {
 		kind := strings.ToLower(strings.TrimSpace(group.Type))
 		switch kind {
 		case "select", "url-test", "fallback", "load-balance":
-		default:
-			kind = "select"
+			feed.groups = append(feed.groups, cachedGroup{label: group.Name, kind: kind, members: group.Proxies})
 		}
-		feed.groups = append(feed.groups, cachedGroup{label: group.Name, kind: kind, members: group.Proxies})
 	}
 	return feed, true
 }
