@@ -120,6 +120,29 @@ func TestShareTransports(t *testing.T) {
 	}
 }
 
+func TestAnyTLSPasswordUserinfo(t *testing.T) {
+	cases := []struct {
+		name, link, password string
+	}{
+		{"official username", "anytls://fixture-pass@sample.example.org", "fixture-pass"},
+		{"percent-encoded colon", "anytls://fixture%3Apass@sample.example.org", "fixture:pass"},
+		{"userinfo password part", "anytls://fixture-user:fixture-pass@sample.example.org", "fixture-pass"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := parseFeed("home", []byte(tc.link))
+			if f == nil || len(f.nodes) != 1 {
+				t.Fatal("share was not accepted")
+			}
+			node, err := f.node(0, netip.MustParseAddr("8.8.4.4"))
+			var m map[string]any
+			if err != nil || json.Unmarshal(node, &m) != nil || m["password"] != tc.password {
+				t.Fatal("AnyTLS password was not normalized from userinfo")
+			}
+		})
+	}
+}
+
 func TestShareSources(t *testing.T) {
 	doc := "proxies:\n  - {name: one, type: ss, password: test, server: sample.example.org, port: 8080, cipher: chacha20-ietf-poly1305}\n  - {name: two, type: trojan, password: test, server: sample.example.org, port: 443}\n"
 	for _, v := range []string{doc, base64.StdEncoding.EncodeToString([]byte(sampleTrojan + "\n" + sampleSS))} {

@@ -133,7 +133,11 @@ func parseShare(link string) map[string]any {
 		if u.Port() == "" {
 			m["port"] = 443
 		}
-		m["password"] = user
+		password := user
+		if hasPass {
+			password = pass
+		}
+		m["password"] = password
 	case "tuic":
 		m["uuid"], m["password"] = user, pass
 	case "trojan":
