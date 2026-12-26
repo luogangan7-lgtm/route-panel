@@ -5,11 +5,59 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/center"
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
+
+func TestRouterProviderCacheMemoizesAndInvalidates(t *testing.T) {
+	root := t.TempDir()
+	providerDir := filepath.Join(root, "run", "engine", "even", "providers")
+	if err := os.MkdirAll(providerDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "run", "engine", "even", "config.yaml"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(providerDir, "home.yaml")
+	raw := []byte("proxies:\n  - {name: Alpha, type: ss}\nproxy-groups:\n  - {name: Safe, type: url-test, proxies: [Alpha]}\n")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := &panel{files: center.Files{Run: filepath.Join(root, "run")}}
+	oldParser := providerFeedParse
+	parses := 0
+	providerFeedParse = func(b []byte) (cachedFeed, bool) { parses++; return parseCachedFeed(b) }
+	defer func() { providerFeedParse = oldParser; clearProviderFeedPath(path) }()
+	first, ok := p.readProviderCache("home", 0, 0)
+	if !ok || parses != 1 {
+		t.Fatalf("first parse: ok=%v parses=%d", ok, parses)
+	}
+	first.groups[0].members[0] = "mutated"
+	second, ok := p.readProviderCache("home", 0, 0)
+	if !ok || parses != 1 || second.groups[0].members[0] != "Alpha" {
+		t.Fatalf("memoized projection mutated or reparsed: ok=%v parses=%d feed=%+v", ok, parses, second)
+	}
+	changed := []byte("proxies:\n  - {name: Bravo, type: ss}\nproxy-groups:\n  - {name: Safe, type: url-test, proxies: [Bravo]}\n")
+	if len(changed) != len(raw) {
+		t.Fatal("test needs same-size content change")
+	}
+	if err := os.WriteFile(path, changed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, time.Now().Add(time.Second), time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	third, ok := p.readProviderCache("home", 0, 0)
+	if !ok || parses != 2 || third.names[0] != "Bravo" {
+		t.Fatalf("changed provider did not invalidate: ok=%v parses=%d feed=%+v", ok, parses, third)
+	}
+}
 
 func TestRouterParseCachedFeedProjectsSafeGroupKinds(t *testing.T) {
 	raw := []byte(`

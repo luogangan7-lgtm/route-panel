@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -47,6 +48,7 @@ func bootRestore(f center.Files) bool {
 			break
 		}
 		if !time.Now().Before(deadline) {
+			bootNote(f, "precondition_failed")
 			return false
 		}
 		time.Sleep(bootInspectPoll)
@@ -55,8 +57,11 @@ func bootRestore(f center.Files) bool {
 	if !p.needsResume() {
 		return true
 	}
-	_ = standalone.RestoreCache(filepath.Join(f.Home, "engine"), filepath.Join(f.Run, "engine"))
+	if err := standalone.RestoreCache(filepath.Join(f.Home, "engine"), filepath.Join(f.Run, "engine")); err != nil {
+		bootNote(f, "cache-restore-failed")
+	}
 	if !panelAlive(f) && !startPanel(f) {
+		bootNote(f, "restore-failed")
 		return false
 	}
 	readyBy := time.Now().Add(13 * time.Minute)
@@ -67,11 +72,66 @@ func bootRestore(f center.Files) bool {
 		}
 		raw := sendPanel(f, []byte(`{"Action":"status"}`))
 		if json.Unmarshal(raw, &view) == nil && view.Code != "working" && view.Code != "busy" {
+			if !view.Running {
+				reason := "restore-failed"
+				switch view.Code {
+				case "engine_memory", "network_failed", "precondition_failed":
+					reason = view.Code
+				}
+				bootNote(f, reason)
+			}
 			return view.Running
 		}
 		time.Sleep(time.Second)
 	}
+	bootNote(f, "restore-failed")
 	return false
+}
+
+func bootNote(f center.Files, token string) {
+	if f.Home == "" {
+		return
+	}
+	switch token {
+	case "cache-restore-failed", "precondition_failed", "network_failed", "engine_memory", "restore-failed":
+	default:
+		return
+	}
+	path := filepath.Join(f.Home, "boot.log")
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return
+		}
+		if info.Size() > 4096 {
+			if err := os.Truncate(path, 0); err != nil {
+				return
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return
+	}
+	fh, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return
+	}
+	defer fh.Close()
+	if fh.Chmod(0600) != nil {
+		return
+	}
+	if info, err := fh.Stat(); err != nil || !info.Mode().IsRegular() || info.Size()+int64(len(token)+1) > 4096 {
+		if err == nil && info.Size()+int64(len(token)+1) > 4096 {
+			_ = fh.Close()
+			_ = os.Truncate(path, 0)
+			fh, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0600)
+			if err != nil {
+				return
+			}
+			defer fh.Close()
+		} else {
+			return
+		}
+	}
+	_, _ = fh.WriteString(strings.TrimSpace(token) + "\n")
 }
 
 // firewallRestore asks the running panel to put takeover rules back.

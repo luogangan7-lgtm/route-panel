@@ -55,6 +55,30 @@ func TestPanelBootRestoreRejectsUnreadableState(t *testing.T) {
 	}
 }
 
+func TestPanelBootNoteUsesFixedTokensAndCapsLog(t *testing.T) {
+	home := t.TempDir()
+	f := center.Files{Home: home}
+	bootNote(f, "cache-restore-failed")
+	path := filepath.Join(home, "boot.log")
+	body, err := os.ReadFile(path)
+	if err != nil || string(body) != "cache-restore-failed\n" {
+		t.Fatalf("boot note = %q, %v", body, err)
+	}
+	bootNote(f, "https://secret.invalid")
+	body, _ = os.ReadFile(path)
+	if string(body) != "cache-restore-failed\n" {
+		t.Fatalf("unlisted token was logged: %q", body)
+	}
+	if err := os.WriteFile(path, make([]byte, 4097), 0600); err != nil {
+		t.Fatal(err)
+	}
+	bootNote(f, "restore-failed")
+	body, err = os.ReadFile(path)
+	if err != nil || string(body) != "restore-failed\n" {
+		t.Fatalf("oversized boot log was not reset: %d bytes, %v", len(body), err)
+	}
+}
+
 func TestPanelListenPreparesBrokerAfterReboot(t *testing.T) {
 	root := t.TempDir()
 	home, run := filepath.Join(root, "home"), filepath.Join(root, "run")

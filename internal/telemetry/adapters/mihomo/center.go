@@ -29,8 +29,15 @@ type centerMemo struct {
 	busy bool
 	seen time.Time
 	last domain.CenterStatus
+	bind centerBind
 	now  func() time.Time
 	hold time.Duration
+}
+
+var centerActionRead = func(c *Client, ctx context.Context) (domain.CenterStatus, centerBind) {
+	readCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	return c.readCenter(readCtx)
 }
 
 var centerMemos sync.Map
@@ -118,10 +125,11 @@ func (c *Client) Center(ctx context.Context) domain.CenterStatus {
 	m.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
 	defer cancel()
-	view, _ := c.readCenter(ctx)
+	view, bind := c.readCenter(ctx)
 	m.mu.Lock()
 	m.busy = false
 	m.last = view
+	m.bind = bind
 	m.seen = m.clock()
 	m.mu.Unlock()
 	return view
@@ -137,41 +145,45 @@ func (c *Client) CenterAct(ctx context.Context, op domain.CenterOp) domain.Cente
 	if op.Kind == "measure" {
 		return c.measure(ctx)
 	}
+	actBudget := 2 * time.Second
+	if op.Kind == "refresh" {
+		// A provider download on the router outlasts the short action budget.
+		actBudget = 25 * time.Second
+	}
+	actCtx, stop := context.WithTimeout(ctx, actBudget)
 	m := memo(c)
 	m.mu.Lock()
 	if m.busy {
 		m.mu.Unlock()
+		stop()
 		return domain.CenterResult{Code: "unavailable", Reason: "busy"}
 	}
+	useMemo := m.last.State == domain.Observed && m.last.Providers != nil && m.last.Providers.State == domain.Observed &&
+		m.last.Groups != nil && m.last.Groups.State == domain.Observed && m.fresh()
+	view, bind := m.last, m.bind
 	m.busy = true
 	m.mu.Unlock()
 	defer func() {
+		stop()
 		m.mu.Lock()
 		m.busy = false
 		m.seen = time.Time{}
 		m.mu.Unlock()
 	}()
-	readCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
-	view, bind := c.readCenter(readCtx)
-	cancel()
-	m.mu.Lock()
-	m.last = view
-	m.mu.Unlock()
-	if view.State != domain.Observed {
-		reason := view.Reason
-		if reason == "" {
-			reason = "unavailable"
+	if !useMemo {
+		view, bind = centerActionRead(c, actCtx)
+		m.mu.Lock()
+		m.last = view
+		m.bind = bind
+		m.mu.Unlock()
+		if view.State != domain.Observed {
+			reason := view.Reason
+			if reason == "" {
+				reason = "unavailable"
+			}
+			return domain.CenterResult{Code: "unavailable", Reason: reason}
 		}
-		return domain.CenterResult{Code: "unavailable", Reason: reason}
 	}
-	actBudget := 2 * time.Second
-	if op.Kind == "refresh" {
-		// A provider download on the router outlasts the short action budget.
-		// The page otherwise reports a timeout after the subscription has already updated.
-		actBudget = 25 * time.Second
-	}
-	actCtx, stop := context.WithTimeout(ctx, actBudget)
-	defer stop()
 	return c.perform(actCtx, op, bind)
 }
 

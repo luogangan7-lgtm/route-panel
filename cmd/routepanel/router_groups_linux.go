@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -19,6 +21,18 @@ import (
 )
 
 const providerCacheLimit = 256 << 10
+const providerFeedCacheEntries = 32
+
+type providerFeedKey struct {
+	path, expectedSourcesKey string
+	inode                    uint64
+	size                     int64
+	mtime                    int64
+}
+
+var providerFeedCacheMu sync.Mutex
+var providerFeedCache = map[providerFeedKey]cachedFeed{}
+var providerFeedParse = parseCachedFeed
 
 type routerNodeGroup struct {
 	Source  string
@@ -147,11 +161,78 @@ func (p *panel) readProviderCache(source string, rev uint64, pid int) (cachedFee
 	if cfg == "" {
 		return cachedFeed{}, false
 	}
-	raw, err := os.ReadFile(filepath.Join(filepath.Dir(cfg), "providers", source+".yaml"))
-	if err != nil || len(raw) == 0 || len(raw) > providerCacheLimit || !utf8.Valid(raw) {
+	path := filepath.Join(filepath.Dir(cfg), "providers", source+".yaml")
+	info, err := os.Stat(path)
+	if err != nil {
+		clearProviderFeedPath(path)
 		return cachedFeed{}, false
 	}
-	return parseCachedFeed(raw)
+	var inode uint64
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		inode = st.Ino
+	}
+	key := providerFeedKey{path: path, expectedSourcesKey: source, inode: inode, size: info.Size(), mtime: info.ModTime().UnixNano()}
+	if key.size <= 0 || key.size > providerCacheLimit {
+		clearProviderFeedPath(path)
+		return cachedFeed{}, false
+	}
+	providerFeedCacheMu.Lock()
+	if feed, ok := providerFeedCache[key]; ok {
+		providerFeedCacheMu.Unlock()
+		return cloneCachedFeed(feed), true
+	}
+	for old := range providerFeedCache {
+		if old.path == path {
+			delete(providerFeedCache, old)
+		}
+	}
+	providerFeedCacheMu.Unlock()
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) != int(key.size) || !utf8.Valid(raw) {
+		return cachedFeed{}, false
+	}
+	feed, ok := providerFeedParse(raw)
+	if !ok {
+		return cachedFeed{}, false
+	}
+	providerFeedCacheMu.Lock()
+	for old := range providerFeedCache {
+		if old.path == path {
+			delete(providerFeedCache, old)
+		}
+	}
+	for len(providerFeedCache) >= providerFeedCacheEntries {
+		for old := range providerFeedCache {
+			delete(providerFeedCache, old)
+			break
+		}
+	}
+	providerFeedCache[key] = cloneCachedFeed(feed)
+	providerFeedCacheMu.Unlock()
+	return cloneCachedFeed(feed), true
+}
+
+func clearProviderFeedPath(path string) {
+	providerFeedCacheMu.Lock()
+	defer providerFeedCacheMu.Unlock()
+	for key := range providerFeedCache {
+		if key.path == path {
+			delete(providerFeedCache, key)
+		}
+	}
+}
+
+func cloneCachedFeed(feed cachedFeed) cachedFeed {
+	feed.names = append([]string(nil), feed.names...)
+	feed.labels = append([]string(nil), feed.labels...)
+	feed.protocols = append([]string(nil), feed.protocols...)
+	groups := make([]cachedGroup, len(feed.groups))
+	for i, group := range feed.groups {
+		group.members = append([]string(nil), group.members...)
+		groups[i] = group
+	}
+	feed.groups = groups
+	return feed
 }
 
 func parseCachedFeed(raw []byte) (cachedFeed, bool) {

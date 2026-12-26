@@ -49,6 +49,62 @@ prepare_center() (
         rm -f "$hash_tmp"
         [ -n "$value" ] && [ "$value" = "$2" ]
     }
+    manager_digest_is() {
+        stamp=$work/manager.ok
+        before_stat=
+        after_stat=
+        now=
+        mtime=
+        ctime=
+        saved_inode= saved_size= saved_mtime= saved_ctime= saved_digest=
+        stamp_hit=0
+        before_stat=$(stat -c '%i %s %Y %Z' "$manager" 2>/dev/null) || before_stat=
+        now=$(date +%s 2>/dev/null || :)
+        case "$before_stat" in ''|*[!0-9\ ]*) before_stat= ;; esac
+        case "$now" in ''|*[!0-9]*) now= ;; esac
+        if [ -n "$before_stat" ] && [ -n "$now" ]; then
+            mtime=${before_stat% *}
+            mtime=${mtime##* }
+            ctime=${before_stat##* }
+            case "$mtime" in ''|*[!0-9]*) mtime= ;; esac
+            case "$ctime" in ''|*[!0-9]*) ctime= ;; esac
+            if [ -n "$mtime" ] && [ -n "$ctime" ] && [ "$mtime" -lt "$now" ] && [ "$ctime" -lt "$now" ] &&
+                [ -f "$stamp" ] && [ ! -L "$stamp" ] && owned "$stamp" -rw-------; then
+                saved_inode= saved_size= saved_mtime= saved_ctime= saved_digest=
+                if IFS=' ' read -r saved_inode saved_size saved_mtime saved_ctime saved_digest < "$stamp" 2>/dev/null; then
+                    if [ "$saved_inode $saved_size $saved_mtime $saved_ctime" = "$before_stat" ] &&
+                        [ "$saved_digest" = '@MANAGER@' ]; then
+                        stamp_hit=1
+                    fi
+                fi
+            fi
+        fi
+        if [ "$stamp_hit" = 1 ]; then
+            return 0
+        fi
+        digest_is "$manager" @MANAGER@ || return 1
+        after_stat=$(stat -c '%i %s %Y %Z' "$manager" 2>/dev/null) || after_stat=
+        now=$(date +%s 2>/dev/null || :)
+        case "$after_stat" in ''|*[!0-9\ ]*) after_stat= ;; esac
+        case "$now" in ''|*[!0-9]*) now= ;; esac
+        if [ -n "$before_stat" ] && [ -n "$after_stat" ] && [ "$after_stat" = "$before_stat" ] && [ -n "$now" ]; then
+            mtime=${after_stat% *}
+            mtime=${mtime##* }
+            ctime=${after_stat##* }
+            case "$mtime" in ''|*[!0-9]*) mtime= ;; esac
+            case "$ctime" in ''|*[!0-9]*) ctime= ;; esac
+            if [ -n "$mtime" ] && [ -n "$ctime" ] && [ "$mtime" -lt "$now" ] && [ "$ctime" -lt "$now" ]; then
+                stamp_tmp=$work/.manager.ok-$$
+                rm -f "$stamp_tmp"
+                if (umask 077; printf '%s %s\n' "$after_stat" '@MANAGER@' > "$stamp_tmp") && chmod 600 "$stamp_tmp" && mv -f "$stamp_tmp" "$stamp"; then
+                    :
+                else
+                    rm -f "$stamp_tmp"
+                fi
+            fi
+        fi
+        return 0
+    }
     [ ! -L /tmp ] && [ ! -L /jffs ] && awk '
         $2 == "/tmp" && $3 == "tmpfs" && $4 !~ /(^|,)noexec(,|$)/ { ram++ }
         $2 == "/jffs" && $4 ~ /(^|,)rw(,|$)/ { disk++ }
@@ -70,6 +126,6 @@ prepare_center() (
         rm -f "$part" && rmdir "$stage/routepanel-center" "$stage" || exit 1
         trap - 0 1 2 15
     fi
-    owned manager -r-x------ && digest_is manager @MANAGER@ && [ "$(pwd -P)" = "$work" ]
+    owned manager -r-x------ && manager_digest_is && [ "$(pwd -P)" = "$work" ]
 )
 export GOMAXPROCS=2 GODEBUG=disablethp=1

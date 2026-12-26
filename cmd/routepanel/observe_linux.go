@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -19,6 +20,18 @@ import (
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/adapters/mihomo"
 	"github.com/luogangan7-lgtm/route-panel/internal/telemetry/domain"
 )
+
+const observeEventFlushInterval = 5 * time.Second
+
+type observeEventFlushState struct {
+	last        time.Time
+	dirty       bool
+	timer       *time.Timer
+	stopContext func() bool
+}
+
+var observeEventFlushMu sync.Mutex
+var observeEventFlushAt = map[*panel]*observeEventFlushState{}
 
 // centerAPI is the loopback controller seam. Tests substitute it; production
 // builds it from the private core config and never puts the secret on the view.
@@ -240,7 +253,7 @@ func observeCode(kind, result string) string {
 
 func (p *panel) remember(action, result string) {
 	code, ok := domain.EventCode(action, result)
-	if !ok || p.files.Home == "" {
+	if !ok {
 		return
 	}
 	p.eventMu.Lock()
@@ -250,7 +263,91 @@ func (p *panel) remember(action, result string) {
 	if len(p.events) > domain.EventLimit {
 		p.events = append([]domain.CenterEvent(nil), p.events[len(p.events)-domain.EventLimit:]...)
 	}
+	if p.files.Home == "" {
+		return
+	}
+	if action == "observe_delay" {
+		observeEventFlushMu.Lock()
+		state := observeEventFlushAt[p]
+		if state == nil {
+			state = &observeEventFlushState{}
+			observeEventFlushAt[p] = state
+			if p.ctx != nil {
+				state.stopContext = context.AfterFunc(p.ctx, func() { p.flushEvents() })
+			}
+		}
+		now := time.Now()
+		if state.last.IsZero() || now.Sub(state.last) >= observeEventFlushInterval {
+			if state.timer != nil {
+				state.timer.Stop()
+				state.timer = nil
+			}
+			state.last = now
+			state.dirty = false
+			observeEventFlushMu.Unlock()
+			p.saveEvents()
+			return
+		}
+		state.dirty = true
+		if state.timer == nil {
+			wait := observeEventFlushInterval - now.Sub(state.last)
+			state.timer = time.AfterFunc(wait, func() { p.flushBufferedEvents() })
+		}
+		observeEventFlushMu.Unlock()
+		return
+	}
+	observeEventFlushMu.Lock()
+	if state := observeEventFlushAt[p]; state != nil {
+		if state.timer != nil {
+			state.timer.Stop()
+			state.timer = nil
+		}
+		state.dirty = false
+		state.last = time.Now()
+	}
+	observeEventFlushMu.Unlock()
 	p.saveEvents()
+}
+
+// flushEvents persists buffered events and releases the per-panel timer state
+// when the panel context is canceled or a caller stops the panel.
+func (p *panel) flushEvents() {
+	p.eventMu.Lock()
+	observeEventFlushMu.Lock()
+	state := observeEventFlushAt[p]
+	if state != nil {
+		if state.timer != nil {
+			state.timer.Stop()
+		}
+		delete(observeEventFlushAt, p)
+	}
+	observeEventFlushMu.Unlock()
+	if p.files.Home != "" && (state == nil || state.dirty) {
+		p.saveEvents()
+	}
+	p.eventMu.Unlock()
+	if state != nil && state.stopContext != nil {
+		state.stopContext()
+	}
+}
+
+func (p *panel) flushBufferedEvents() {
+	p.eventMu.Lock()
+	defer p.eventMu.Unlock()
+	observeEventFlushMu.Lock()
+	state := observeEventFlushAt[p]
+	if state == nil {
+		observeEventFlushMu.Unlock()
+		return
+	}
+	state.timer = nil
+	dirty := state.dirty
+	state.dirty = false
+	state.last = time.Now()
+	observeEventFlushMu.Unlock()
+	if dirty && p.files.Home != "" {
+		p.saveEvents()
+	}
 }
 
 func (p *panel) loadEvents() {
