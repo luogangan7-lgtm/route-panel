@@ -4004,3 +4004,99 @@ test("UI-26: WCAG AA >= 4.5:1 contrast on all light-surface token pairs, #route 
   assert.ok(barClasses(q98.el("usageCard")).some(c => c.includes("quotaBar") && c.includes("warn")));
   assert.match(q98.el("usageFacts").textContent, /剩 \d+ 天/);
 });
+
+test("SUB-02: HTTP source offers 更换链接 inline card, validates locally, previews without URL echo, and resets on nav/apply/cancel", async () => {
+  const confirm = "u".repeat(32);
+  const preview = routerState({
+    Code: "preview",
+    Preview: {Confirm: confirm, Expires: Date.now() + 120000, Checked: true},
+    Router: {
+      Confirm: confirm, Expires: Date.now() + 120000, Checked: true,
+      Sources: [{ID: "home", Type: "inline", Nodes: 1}, {ID: "feed", Label: "主力线", Type: "http", Nodes: 4}]
+    }
+  });
+  const base = routerState({
+    Router: {
+      Sources: [{ID: "home", Type: "inline", Nodes: 1}, {ID: "feed", Label: "主力线", Type: "http", Nodes: 4}]
+    }
+  });
+  const applied = routerState({Code: "applied", Router: base.Router});
+  const {el, calls} = await session([base, preview, applied, preview, routerState({Code: "canceled", Router: base.Router})]);
+
+  await el("subs").onclick();
+  assert.throws(() => el("subs-url-0"), /has no/, "inline/share source must not show 更换链接");
+  assert.equal(el("subs-url-1").textContent, "更换链接", "HTTP source must show 更换链接");
+
+  el("subs-url-1").onclick();
+  assert.equal(hasIdInTree(el("moreBody"), "subs-url-input"), true);
+  assert.equal(el("subs-url-input").type, "password");
+  assert.equal(el("subs-url-input").autocomplete, "off");
+  assert.equal(el("subs-url-http").type, "checkbox");
+  assert.equal(el("subs-url-submit").textContent, "预览更新");
+  assert.equal(el("subs-url-cancel").textContent, "取消");
+
+  // Local rejections: invalid URL and plain http:// without consent do not call /_api/
+  const before = calls.length;
+  for (const bad of ["", "vless://secret@edge.example:443", "ftp://feed.example/sub", "https://bad host/sub"]) {
+    el("subs-url-input").value = bad;
+    await el("subs-url-submit").onclick();
+    assert.equal(calls.length, before, "invalid URL must be rejected locally: " + bad);
+    assert.equal(el("note").hidden, false);
+    assert.equal(el("note").textContent.includes("secret"), false);
+  }
+  const plainUrl = "http://plain.example/sub?token=SENTINEL-PLAIN-TOKEN";
+  el("subs-url-input").value = plainUrl;
+  el("subs-url-http").checked = false;
+  await el("subs-url-submit").onclick();
+  assert.equal(calls.length, before, "plain http:// without consent must reject locally");
+  assert.match(el("note").textContent, /明文 HTTP/);
+  assert.equal(el("note").textContent.includes("SENTINEL-PLAIN-TOKEN"), false);
+
+  // Valid HTTPS sends router_source_update_url, stays on 订阅管理 with inline previewCard, never echoes URL
+  const httpsUrl = "https://updated.example/sub?token=SENTINEL-HTTPS-TOKEN";
+  el("subs-url-input").value = httpsUrl;
+  await el("subs-url-submit").onclick();
+  assert.equal(calls.at(-1).Action, "router_source_update_url");
+  assert.equal(calls.at(-1).SourceID, "feed");
+  assert.equal(calls.at(-1).SourceURL, httpsUrl);
+  assert.equal(calls.at(-1).AllowHTTP, false);
+  assert.equal(el("morePage").hidden, false);
+  assert.equal(el("routeReview").hidden, true);
+  assert.equal(el("heading").textContent, "订阅管理");
+  assert.equal(el("subs").getAttribute("aria-current"), "page");
+  assert.equal(el("subs-confirm").textContent, "确认并应用");
+  assert.equal(flat(el("moreBody")).includes("SENTINEL-HTTPS-TOKEN"), false);
+  assert.equal(flat(el("moreBody")).includes("updated.example"), false);
+  assert.equal(el("note").textContent.includes("SENTINEL-HTTPS-TOKEN"), false);
+
+  // router_apply clears pendingUrlEdit
+  await el("subs-confirm").onclick();
+  assert.equal(calls.at(-1).Action, "router_apply");
+  assert.equal(hasIdInTree(el("moreBody"), "subs-url-input"), false, "router_apply must clear pendingUrlEdit");
+
+  // Consented plain HTTP sends AllowHTTP: true and router_cancel clears pendingUrlEdit
+  el("subs-url-1").onclick();
+  el("subs-url-input").value = plainUrl;
+  el("subs-url-http").checked = true;
+  await el("subs-url-submit").onclick();
+  assert.equal(calls.at(-1).Action, "router_source_update_url");
+  assert.equal(calls.at(-1).SourceID, "feed");
+  assert.equal(calls.at(-1).SourceURL, plainUrl);
+  assert.equal(calls.at(-1).AllowHTTP, true);
+  assert.equal(flat(el("moreBody")).includes("SENTINEL-PLAIN-TOKEN"), false);
+  await el("subs-discard").onclick();
+  assert.equal(calls.at(-1).Action, "router_cancel");
+  assert.equal(hasIdInTree(el("moreBody"), "subs-url-input"), false, "router_cancel must clear pendingUrlEdit");
+
+  // Cancel button closes card, and tab switch clears pendingUrlEdit
+  el("subs-url-1").onclick();
+  assert.equal(hasIdInTree(el("moreBody"), "subs-url-input"), true);
+  el("subs-url-cancel").onclick();
+  assert.equal(hasIdInTree(el("moreBody"), "subs-url-input"), false);
+
+  el("subs-url-1").onclick();
+  assert.equal(hasIdInTree(el("moreBody"), "subs-url-input"), true);
+  await el("home").onclick();
+  await el("subs").onclick();
+  assert.equal(hasIdInTree(el("moreBody"), "subs-url-input"), false, "navigating away must clear pendingUrlEdit");
+});

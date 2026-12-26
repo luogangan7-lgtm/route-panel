@@ -1862,3 +1862,193 @@ func TestRouterShareAddPreservesOnlyOneNodeAndPreviews(t *testing.T) {
 		}
 	}
 }
+
+func TestRouterSourceUpdateURLPreservesIdentityAndPreviews(t *testing.T) {
+	eng := &memEngine{}
+	net := &memNet{}
+	p := testPanel(t, eng, net)
+	const oldURL = "https://old.example/sub?token=SENTINEL-OLD-URL"
+	doc := richRouter(oldURL, false, false)
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	if code := p.execute(panelCommand{Action: "router_source_rename", SourceID: "feed", SourceName: "Tokyo East", Revision: 1}); code != "preview" {
+		t.Fatalf("rename before update: %s", code)
+	}
+	confirm = p.router.confirm
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 1}); code != "applied" {
+		t.Fatal(code)
+	}
+
+	// Real validation via default routerSourceFetch: unknown/inline sources, SSRF, and unconsented HTTP fail closed.
+	if code := p.execute(panelCommand{Action: "router_source_update_url", SourceID: "missing", SourceURL: "https://8.8.8.8/sub", Revision: 2}); code != "router_source" {
+		t.Fatalf("unknown source: %s", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_source_update_url", SourceID: "home", SourceURL: "https://8.8.8.8/sub", Revision: 2}); code != "router_source" {
+		t.Fatalf("inline source must be rejected: %s", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_source_update_url", SourceID: "feed", SourceURL: "http://8.8.8.8/sub?token=SENTINEL-PLAIN", Revision: 2}); code != "http_denied" {
+		t.Fatalf("plain http without AllowHTTP: %s", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_source_update_url", SourceID: "feed", SourceURL: "http://192.168.1.1/sub?token=SENTINEL-SSRF", AllowHTTP: true, Revision: 2}); code != "feed_address" {
+		t.Fatalf("private IP SSRF check: %s", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_source_update_url", SourceID: "feed", SourceURL: "https://127.0.0.1/sub?token=SENTINEL-LOOPBACK", Revision: 2}); code != "feed_address" {
+		t.Fatalf("loopback SSRF check: %s", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_source_update_url", SourceID: "feed", SourceURL: "ftp://8.8.8.8/sub", Revision: 2}); code != "feed_address" {
+		t.Fatalf("non-http scheme: %s", code)
+	}
+
+	origFetch := routerSourceFetch
+	t.Cleanup(func() { routerSourceFetch = origFetch })
+
+	// Fetch failure returns specific feed_* error and leaves saved URL, active profile, and running core untouched.
+	routerSourceFetch = func(p *panel, c panelCommand) error {
+		p.problem = provider.FeedDenied
+		return application.ErrUnavailableCatalog
+	}
+	if code := p.execute(panelCommand{Action: "router_source_update_url", SourceID: "feed", SourceURL: "https://denied.example/sub?token=SENTINEL-DENIED", Revision: 2}); code != "feed_denied" {
+		t.Fatalf("fetch failure code = %s, want feed_denied", code)
+	}
+	if p.router != nil || !eng.running {
+		t.Fatalf("fetch failure mutated draft or core: router=%v running=%v", p.router != nil, eng.running)
+	}
+	rec, err := p.files.Router(eng.change)
+	if err != nil || !bytes.Contains(rec.Profile, []byte(oldURL)) || bytes.Contains(rec.Profile, []byte("SENTINEL-DENIED")) {
+		t.Fatal("fetch failure altered saved source URL")
+	}
+
+	// Successful HTTPS update preserves id, label, userNamed, interval, pools, groups, and AUTO state, and requires router_apply.
+	const newHTTPS = "https://new.example/sub?token=SENTINEL-NEW&flag=1"
+	var gotFetch panelCommand
+	routerSourceFetch = func(p *panel, c panelCommand) error {
+		gotFetch = c
+		return nil
+	}
+	if code := p.execute(panelCommand{Action: "router_source_update_url", SourceID: "feed", SourceURL: newHTTPS, Revision: 1}); code != "conflict" {
+		t.Fatalf("stale revision must return conflict, got %s", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_source_update_url", SourceID: "feed", SourceURL: newHTTPS, Revision: 2}); code != "preview" || p.router == nil {
+		t.Fatalf("https url update preview: %s", code)
+	}
+	if gotFetch.Link != newHTTPS || gotFetch.AllowHTTP {
+		t.Fatalf("fetch call mismatch: link=%q allowHTTP=%v", gotFetch.Link, gotFetch.AllowHTTP)
+	}
+	if len(p.router.summary.Sources) != 2 || p.router.summary.Sources[1].ID != "feed" || p.router.summary.Sources[1].Label != "Tokyo East" || !p.router.summary.Sources[1].UserNamed {
+		t.Fatalf("preview did not preserve source identity/label: %+v", p.router.summary.Sources)
+	}
+	if len(p.router.summary.Pools) != 2 || len(p.router.summary.Pools[0].Sources) != 2 || p.router.summary.Pools[1].Type != "url-test" || len(p.router.summary.Pools[1].Sources) != 1 || p.router.summary.Pools[1].Sources[0] != "feed" {
+		t.Fatalf("preview altered pools/AUTO membership: %+v", p.router.summary.Pools)
+	}
+	if len(p.router.summary.Groups) != 1 || p.router.summary.Groups[0] != "ENTRY" || p.router.summary.Fallback != "ENTRY" {
+		t.Fatalf("preview altered groups/fallback: %+v", p.router.summary)
+	}
+	// Before router_apply, saved profile still holds old URL.
+	rec, err = p.files.Router(eng.change)
+	if err != nil || !bytes.Contains(rec.Profile, []byte(oldURL)) || bytes.Contains(rec.Profile, []byte("SENTINEL-NEW")) {
+		t.Fatal("saved profile changed before router_apply confirmation")
+	}
+	// Stale/wrong confirm must be rejected without applying.
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: "wrong-confirm", Revision: 2}); code != "expired" {
+		t.Fatalf("wrong confirm must return expired, got %s", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: p.router.confirm, Revision: 2}); code != "applied" {
+		t.Fatalf("apply https url update: %s", code)
+	}
+	rec, err = p.files.Router(eng.change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		AllowInsecureHTTP bool `json:"allowInsecureHTTP"`
+		Sources           []struct {
+			ID        string `json:"id"`
+			Type      string `json:"type"`
+			URL       string `json:"url"`
+			Label     string `json:"label"`
+			UserNamed bool   `json:"userNamed"`
+			Interval  int    `json:"interval"`
+		} `json:"sources"`
+		Pools []struct {
+			ID      string   `json:"id"`
+			Type    string   `json:"type"`
+			Sources []string `json:"sources"`
+		} `json:"pools"`
+		Groups []struct {
+			ID string `json:"id"`
+		} `json:"groups"`
+		Fallback string `json:"fallback"`
+	}
+	if json.Unmarshal(rec.Profile, &saved) != nil {
+		t.Fatal("saved profile unmarshal")
+	}
+	if saved.AllowInsecureHTTP || len(saved.Sources) != 2 || saved.Sources[1].ID != "feed" || saved.Sources[1].URL != newHTTPS || saved.Sources[1].Label != "Tokyo East" || !saved.Sources[1].UserNamed || saved.Sources[1].Interval != 3600 {
+		t.Fatalf("saved source did not preserve fields or update url: %+v", saved)
+	}
+	if len(saved.Pools) != 2 || len(saved.Pools[0].Sources) != 2 || saved.Pools[1].Type != "url-test" || len(saved.Pools[1].Sources) != 1 || saved.Pools[1].Sources[0] != "feed" || len(saved.Groups) != 1 || saved.Groups[0].ID != "ENTRY" || saved.Fallback != "ENTRY" {
+		t.Fatalf("saved pools/groups/fallback changed: %+v", saved)
+	}
+
+	// Plain HTTP update requires AllowHTTP: true, sets allowInsecureHTTP, and keeps identity.
+	const newHTTP = "http://plain.example/sub?token=SENTINEL-HTTP"
+	if code := p.execute(panelCommand{Action: "router_source_update_url", SourceID: "feed", SourceURL: newHTTP, Revision: 3}); code != "http_denied" {
+		t.Fatalf("plain http without consent: %s", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_source_update_url", SourceID: "feed", SourceURL: newHTTP, AllowHTTP: true, Revision: 3}); code != "preview" || p.router == nil {
+		t.Fatalf("plain http with AllowHTTP=true: %s", code)
+	}
+	if !gotFetch.AllowHTTP || !p.router.summary.HTTP {
+		t.Fatalf("plain http flags: fetchAllow=%v summaryHTTP=%v", gotFetch.AllowHTTP, p.router.summary.HTTP)
+	}
+	previewJSON, _ := json.Marshal(p.view("preview"))
+	assertClean(t, "url update preview view", string(previewJSON))
+	for _, secret := range []string{"SENTINEL", "old.example", "new.example", "plain.example", "denied.example", "token="} {
+		if bytes.Contains(previewJSON, []byte(secret)) {
+			t.Fatalf("preview view leaked %q", secret)
+		}
+	}
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: p.router.confirm, Revision: 3}); code != "applied" {
+		t.Fatalf("apply plain http update: %s", code)
+	}
+	statusJSON, _ := json.Marshal(p.view("idle"))
+	assertClean(t, "url update status view", string(statusJSON))
+	for _, secret := range []string{"SENTINEL", "old.example", "new.example", "plain.example", "denied.example", "token="} {
+		if bytes.Contains(statusJSON, []byte(secret)) {
+			t.Fatalf("status/events leaked %q", secret)
+		}
+	}
+
+	// Wire-level allowlist in center_linux.go rejects malformed/extra fields and accepts valid update command.
+	svc := service{p: p, code: "idle"}
+	op := strings.Repeat("a", 32)
+	for i, bad := range []string{
+		fmt.Sprintf(`{"Action":"router_source_update_url","Operation":%q,"SourceURL":"https://a.example/s"}`, op),
+		fmt.Sprintf(`{"Action":"router_source_update_url","Operation":%q,"SourceID":"feed"}`, op),
+		fmt.Sprintf(`{"Action":"router_source_update_url","Operation":%q,"SourceID":"feed","SourceURL":"https://a.example/s","SourceName":"bad"}`, op),
+		fmt.Sprintf(`{"Action":"router_source_update_url","Operation":%q,"SourceID":"feed","SourceURL":"https://a.example/s","ShareLink":"ss://x"}`, op),
+		fmt.Sprintf(`{"Action":"router_source_update_url","Operation":%q,"SourceID":"feed","SourceURL":"https://a.example/s","Link":"https://x.example/s"}`, op),
+		fmt.Sprintf(`{"Action":"router_source_update_url","Operation":%q,"SourceID":"feed","SourceURL":"https://a.example/s","SourceInterval":3600}`, op),
+		fmt.Sprintf(`{"Action":"router_source_update_url","Operation":%q,"SourceID":"feed","SourceURL":"https://a.example/s","SourcePools":["manual"]}`, op),
+		fmt.Sprintf(`{"Action":"router_source_update_url","Operation":%q,"SourceID":"feed","SourceURL":"https://a.example/s","Confirm":"c"}`, op),
+		fmt.Sprintf(`{"Action":"router_source_update_url","Operation":%q,"SourceID":"feed","SourceURL":"https://a.example/s","Index":1}`, op),
+	} {
+		if out, _ := svc.request([]byte(bad)); out != nil {
+			t.Fatalf("wire allowlist case %d accepted: %s", i, out)
+		}
+	}
+	validWire := fmt.Sprintf(`{"Action":"router_source_update_url","Operation":%q,"Revision":4,"SourceID":"feed","SourceURL":"https://wire.example/sub?token=SENTINEL-WIRE","AllowHTTP":true}`, op)
+	out, _ := svc.request([]byte(validWire))
+	if out == nil || !bytes.Contains(out, []byte(`"Code":"working"`)) {
+		t.Fatalf("valid wire request rejected: %s", out)
+	}
+	if svc.job != nil {
+		if code := <-svc.job; code != "preview" {
+			t.Fatalf("wire job result = %s", code)
+		}
+		if p.router == nil || p.router.summary.HTTP {
+			t.Fatalf("upgrading back to https must clear allowInsecureHTTP: %+v", p.router)
+		}
+	}
+}

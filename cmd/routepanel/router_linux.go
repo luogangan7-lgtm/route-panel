@@ -440,7 +440,7 @@ func (p *panel) attachRouter(change string) string {
 func routerRevision(action string, routerDraft bool) bool {
 	switch action {
 	case "router_preview", "router_apply", "router_cancel", "router_rollback", "router_start", "router_stop",
-		"router_source_add", "router_share_add", "router_source_remove", "router_source_rename", "router_pool_set", "router_rule_add", "router_rule_chain", "router_auto_enable", "router_use_source", "router_use_group", "router_memory_fix", "router_conflict_fix":
+		"router_source_add", "router_share_add", "router_source_remove", "router_source_rename", "router_source_update_url", "router_pool_set", "router_rule_add", "router_rule_chain", "router_auto_enable", "router_use_source", "router_use_group", "router_memory_fix", "router_conflict_fix":
 		return true
 	case "apply", "rollback", "cancel", "start", "stop":
 		return routerDraft
@@ -642,6 +642,8 @@ func (p *panel) routerCommand(c panelCommand, prev standalone.Reply) string {
 		return p.routerSourceRemove(c, prev)
 	case "router_source_rename":
 		return p.routerSourceRename(c, prev)
+	case "router_source_update_url":
+		return p.routerSourceUpdateURL(c, prev)
 	case "router_pool_set":
 		return p.routerPoolSet(c, prev)
 	case "router_rule_add":
@@ -951,6 +953,81 @@ func (p *panel) routerSourceRename(c panelCommand, prev standalone.Reply) string
 		p.router.suggestedName = label
 	}
 	return code
+}
+
+// routerSourceFetch validates and fetches a subscription feed via p.load.
+// Tests may replace it to verify in-place URL updates without external network access.
+var routerSourceFetch = func(p *panel, c panelCommand) error {
+	_, err := p.load(c)
+	return err
+}
+
+// routerSourceUpdateURL replaces only the URL of an existing HTTP source in the
+// confirmed router profile after validating and fetching the new feed, keeping
+// source identity, label, userNamed, interval, pools, groups, and AUTO state.
+func (p *panel) routerSourceUpdateURL(c panelCommand, prev standalone.Reply) string {
+	if c.SourceID == "" || c.SourceURL == "" || len(c.SourceURL) > 2048 || c.SourceName != "" || c.ShareLink != "" || c.Link != "" || c.SourceInterval != 0 || len(c.SourcePools) != 0 || c.Confirm != "" || c.Index != 0 {
+		return "router_source"
+	}
+	if prev.Revision > 0 && !prev.Running {
+		return "start_first"
+	}
+	prof, boot, code := p.loadRouterProfile(prev)
+	if code != "" {
+		return code
+	}
+	var sources []map[string]json.RawMessage
+	if json.Unmarshal(prof.Sources, &sources) != nil {
+		return "router_rejected"
+	}
+	idx := -1
+	for i, src := range sources {
+		var id, typ string
+		if json.Unmarshal(src["id"], &id) != nil || id != c.SourceID {
+			continue
+		}
+		if json.Unmarshal(src["type"], &typ) != nil || typ != "http" {
+			return "router_source"
+		}
+		idx = i
+		break
+	}
+	if idx < 0 {
+		return "router_source"
+	}
+	isPlain := strings.HasPrefix(strings.ToLower(c.SourceURL), "http://")
+	if isPlain && !c.AllowHTTP {
+		return "http_denied"
+	}
+	if !isPlain && !strings.HasPrefix(strings.ToLower(c.SourceURL), "https://") {
+		return "feed_address"
+	}
+	if err := routerSourceFetch(p, panelCommand{
+		Action:    "router_source_update_url",
+		Link:      c.SourceURL,
+		AllowHTTP: isPlain && c.AllowHTTP,
+		Revision:  prev.Revision,
+	}); err != nil {
+		return feedFailureCode(p.problem)
+	}
+	var urlBuf bytes.Buffer
+	urlEnc := json.NewEncoder(&urlBuf)
+	urlEnc.SetEscapeHTML(false)
+	if urlEnc.Encode(c.SourceURL) != nil {
+		return "router_rejected"
+	}
+	sources[idx]["url"] = bytes.TrimRight(urlBuf.Bytes(), "\n")
+	var srcBuf bytes.Buffer
+	srcEnc := json.NewEncoder(&srcBuf)
+	srcEnc.SetEscapeHTML(false)
+	if srcEnc.Encode(sources) != nil {
+		return "router_rejected"
+	}
+	prof.Sources = bytes.TrimRight(srcBuf.Bytes(), "\n")
+	if !isPlain && !jsonHasHTTP(prof.Sources) && !jsonHasHTTP(prof.RuleProviders) {
+		prof.AllowInsecureHTTP = false
+	}
+	return p.routerSourcePreview(prof, boot, isPlain && c.AllowHTTP, prev)
 }
 
 // routerSourceClear removes the last subscription, stops the core, releases
