@@ -1349,13 +1349,13 @@ test("six-section nav: 隐私检查 page is honest about checks it cannot perfor
   assert.equal(el("morePage").hidden,false);
   assert.equal(el("navPrivacy").getAttribute("aria-current"),"page");
   const text = flat(el("moreBody"));
-  assert.match(text,/DNS/);
-  assert.match(text,/路由模式 DNS 已启用/);
+  assert.match(text,/路由器防泄露体检表/);
+  assert.match(text,/DNS 解析模式/);
   assert.match(text,/DNS 泄漏/);
   assert.match(text,/待终端复测/);
   assert.match(text,/WebRTC/);
-  assert.match(text,/明文订阅/);
-  assert.match(text,/不允许/);
+  assert.match(text,/浏览器本地网卡枚举/);
+  assert.match(text,/路由器无法改写浏览器本机 mDNS 策略/);
 });
 
 test("six-section nav: 隐私检查 keeps unknown readings unknown when Router is absent", async () => {
@@ -1796,14 +1796,72 @@ test("Figma parity: 隐私检查 shows three evidence layers and terminal retest
   const {el} = await session([routerState()]);
   await el("navPrivacy").onclick();
   const text = flat(el("moreBody"));
-  for (const label of ["需要终端复测","查看分流规则","分别核对三类证据","策略配置","已读取","实际命中","证据不足","终端复测","怎样复测？"]) {
-    assert.match(text,new RegExp(label));
+  for (const label of ["路由器防泄露体检表","DNS 解析模式","上游 DNS 加密与跟随规则","切节点自动断开旧连接","节点 UDP 转发","WebRTC STUN / DoT / QUIC 防绕过守卫","浏览器本地网卡枚举","怎样复测？"]) {
+    assert.match(text,new RegExp(label.replace(/[.?，、/]/g,"\\$&")));
   }
   assert.match(flat(el("moreActions")),/返回网络总览/);
-  await el("privacyRules").onclick();
-  assert.equal(el("rules").getAttribute("aria-current"),"page");
   await el("privacyHome").onclick();
   assert.equal(el("overview").hidden,false);
+});
+
+test("privacy audit: unhardened router shows warnings and one-click harden stays inline", async () => {
+  const confirm = "c".repeat(32);
+  const unhardened = routerState({Router:{DNSEnhancedMode:"redir-host",DNSEncrypted:false,DNSRespectRules:false,PrivacyGuard:false,Wired:true}});
+  const preview = routerState({
+    Code:"preview",
+    Preview:{Confirm:confirm,Expires:Date.now()+120000,Checked:true},
+    Router:{Confirm:confirm,Expires:Date.now()+120000,Checked:true,DNSEnhancedMode:"fake-ip",DNSEncrypted:true,DNSRespectRules:true,PrivacyGuard:true,Wired:true}
+  });
+  const {el,calls} = await session([unhardened, preview]);
+  await el("navPrivacy").onclick();
+  const text = flat(el("moreBody"));
+  assert.match(text,/redir-host/);
+  assert.match(text,/建议升级为 fake-ip/);
+  assert.match(text,/明文 UDP/);
+  assert.match(text,/未启用/);
+  assert.match(text,/override\.udp: true/);
+  assert.equal(el("privacyHarden").textContent,"一键防泄露加固");
+  assert.equal(el("privacyHarden").getAttribute("class"),"primary");
+  await el("privacyHarden").onclick();
+  assert.equal(calls.at(-1).Action,"router_privacy_harden");
+  assert.deepEqual(Object.keys(calls.at(-1)).filter(k => !["Action","Revision","Operation"].includes(k)),[]);
+  assert.equal(el("morePage").hidden,false);
+  assert.equal(el("navPrivacy").getAttribute("aria-current"),"page");
+  assert.equal(el("routeReview").hidden,true);
+  assert.equal(el("privacy-confirm").textContent,"确认并应用");
+  assert.equal(el("privacy-discard").textContent,"放弃预览");
+  assert.equal(flat(el("moreBody")).includes("防泄露已加固"),false);
+  assert.equal(el("note").textContent.includes("路由预览待处理"),false);
+  assert.equal(flat(el("moreBody")).includes("tls://1.1.1.1"),false);
+  assert.equal(flat(el("moreBody")).includes("1.1.1.1"),false);
+});
+
+test("privacy audit: hardened router shows mint status and hides the harden CTA", async () => {
+  const {el} = await session([routerState({Router:{DNSEnhancedMode:"fake-ip",DNSEncrypted:true,DNSRespectRules:true,PrivacyGuard:true,Wired:true}})]);
+  await el("navPrivacy").onclick();
+  const text = flat(el("moreBody")) + "\n" + flat(el("moreActions"));
+  assert.match(text,/fake-ip（已开启，远端解析无本地泄露）/);
+  assert.match(text,/tls:\/\/ 加密 DoT \+ respect-rules（已加固）/);
+  assert.match(text,/已启用：阻断局域网 STUN/);
+  assert.match(text,/防泄露已加固/);
+  assert.doesNotMatch(flat(el("moreActions")),/一键防泄露加固/);
+  assert.throws(() => el("privacyHarden"));
+});
+
+test("privacy audit: preview keeps saved wired state and does not claim already hardened", async () => {
+  const confirm = "c".repeat(32);
+  const preview = routerState({
+    Code:"preview",
+    SavedWired:true,
+    Preview:{Confirm:confirm,Expires:Date.now()+120000,Checked:true},
+    Router:{Confirm:confirm,Expires:Date.now()+120000,Checked:true,DNSEnhancedMode:"fake-ip",DNSEncrypted:true,DNSRespectRules:true,PrivacyGuard:true,Wired:false}
+  });
+  const {el} = await session([preview]);
+  await el("navPrivacy").onclick();
+  const text = flat(el("moreBody"));
+  assert.equal(text.includes("防泄露已加固"),false);
+  assert.match(text,/已记录套用/);
+  assert.equal(text.includes("未接线或未采集"),false);
 });
 
 test("Figma parity: 网络总览 adds usage, switch history and cross-page links", async () => {

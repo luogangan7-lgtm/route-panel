@@ -2052,3 +2052,199 @@ func TestRouterSourceUpdateURLPreservesIdentityAndPreviews(t *testing.T) {
 		}
 	}
 }
+
+func TestRouterPrivacyHardenUpgradesDNSAndGuardPreservingSources(t *testing.T) {
+	eng := &memEngine{}
+	p := testPanel(t, eng, &memNet{})
+	const feedURL = "https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE"
+	doc := richRouter(feedURL, false, true)
+	oldDNS := []byte(`"dns":{"enable":true,"listen":"127.0.0.1:23453","defaultNameserver":["203.0.113.50"],"nameserver":["203.0.113.50"]}`)
+	newDNS := []byte(`"dns":{"enable":true,"listen":"192.168.50.1:23453","enhancedMode":"redir-host","respectRules":false,"defaultNameserver":["udp://1.1.1.1:53"],"nameserver":["udp://1.1.1.1:53"],"directNameserver":["udp://9.9.9.9:53"]}`)
+	if !bytes.Contains(doc, oldDNS) {
+		t.Fatal("richRouter dns fixture changed")
+	}
+	doc = bytes.Replace(doc, oldDNS, newDNS, 1)
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	saved, err := p.files.Router(eng.change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, code := summarize(saved.Profile)
+	if code != "" || before.DNSEnhancedMode != "redir-host" || before.DNSEncrypted || before.DNSRespectRules || before.PrivacyGuard {
+		t.Fatalf("starting summary %+v %s", before, code)
+	}
+
+	for _, extra := range []panelCommand{
+		{Action: "router_privacy_harden", SourceID: "feed", Revision: 1},
+		{Action: "router_privacy_harden", SourceURL: "https://example.invalid/sub", Revision: 1},
+		{Action: "router_privacy_harden", SourceName: "bad", Revision: 1},
+		{Action: "router_privacy_harden", ShareLink: "ss://x", Revision: 1},
+		{Action: "router_privacy_harden", Link: "https://example.invalid/sub", Revision: 1},
+		{Action: "router_privacy_harden", AllowHTTP: true, Revision: 1},
+		{Action: "router_privacy_harden", SourceInterval: 3600, Revision: 1},
+		{Action: "router_privacy_harden", SourcePools: []string{"manual"}, Revision: 1},
+		{Action: "router_privacy_harden", Confirm: "c", Revision: 1},
+		{Action: "router_privacy_harden", Index: 1, Revision: 1},
+		{Action: "router_privacy_harden", ObserveGroup: "ENTRY", Revision: 1},
+		{Action: "router_privacy_harden", Data: []byte(`{}`), Revision: 1},
+	} {
+		if got := p.execute(extra); got != "router_rejected" {
+			t.Fatalf("extra field accepted: %+v -> %s", extra, got)
+		}
+	}
+
+	if code := p.execute(panelCommand{Action: "router_privacy_harden", Revision: 1}); code != "preview" || p.router == nil {
+		t.Fatalf("harden preview: %s", code)
+	}
+	sum := p.router.summary
+	if sum.DNSEnhancedMode != "fake-ip" || !sum.DNSEncrypted || !sum.DNSRespectRules || !sum.PrivacyGuard {
+		t.Fatalf("harden summary %+v", sum)
+	}
+	if sum.DNSHost != "192.168.50.1" || sum.DNSPort != 23453 {
+		t.Fatalf("listen not preserved: %s:%d", sum.DNSHost, sum.DNSPort)
+	}
+	previewJSON, _ := json.Marshal(p.view("preview"))
+	assertClean(t, "harden preview", string(previewJSON))
+	for _, secret := range []string{"tls://", "udp://", "1.1.1.1", "8.8.8.8", "9.9.9.9", "SENTINEL", feedURL} {
+		if bytes.Contains(previewJSON, []byte(secret)) {
+			t.Fatalf("preview leaked %q", secret)
+		}
+	}
+
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: p.router.confirm, Revision: 1}); code != "applied" {
+		t.Fatal(code)
+	}
+	rec, err := p.files.Router(eng.change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var savedProf routerProfile
+	if json.Unmarshal(rec.Profile, &savedProf) != nil || !savedProf.PrivacyGuard {
+		t.Fatal("saved profile dropped privacyGuard")
+	}
+	if !bytes.Contains(rec.Profile, []byte(`"id":"home"`)) || !bytes.Contains(rec.Profile, []byte(`"id":"feed"`)) || !bytes.Contains(rec.Profile, []byte(`"id":"manual"`)) || !bytes.Contains(rec.Profile, []byte(`"id":"ENTRY"`)) || !bytes.Contains(rec.Profile, []byte(`"fallback":"ENTRY"`)) || !bytes.Contains(rec.Profile, []byte(`"redirPort":17990`)) || !bytes.Contains(rec.Profile, []byte(`"listen":"192.168.50.1:23453"`)) || !bytes.Contains(rec.Profile, []byte(`"directNameserver":["udp://9.9.9.9:53"]`)) || !bytes.Contains(rec.Profile, []byte(`"enhancedMode":"fake-ip"`)) || !bytes.Contains(rec.Profile, []byte(`"tls://1.1.1.1:853"`)) {
+		t.Fatalf("saved profile lost sources, pools, groups, rules, listen, or hardened dns: %s", rec.Profile)
+	}
+	statusJSON, _ := json.Marshal(p.view("idle"))
+	assertClean(t, "harden status", string(statusJSON))
+	for _, secret := range []string{"tls://", "udp://", "1.1.1.1", "8.8.8.8", "9.9.9.9", "SENTINEL", feedURL} {
+		if bytes.Contains(statusJSON, []byte(secret)) {
+			t.Fatalf("status/events leaked %q", secret)
+		}
+	}
+	after, code := summarize(rec.Profile)
+	if code != "" || after.DNSEnhancedMode != "fake-ip" || !after.DNSEncrypted || !after.DNSRespectRules || !after.PrivacyGuard {
+		t.Fatalf("applied summary %+v %s", after, code)
+	}
+
+	if code := p.execute(panelCommand{Action: "router_source_rename", SourceID: "feed", SourceName: "Tokyo East", Revision: 2}); code != "preview" || p.router == nil || !p.router.summary.PrivacyGuard {
+		t.Fatalf("rename dropped privacyGuard: %s %+v", code, p.router)
+	}
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: p.router.confirm, Revision: 2}); code != "applied" {
+		t.Fatal(code)
+	}
+	rec, err = p.files.Router(eng.change)
+	if err != nil || !bytes.Contains(rec.Profile, []byte(`"privacyGuard":true`)) {
+		t.Fatal("rename apply dropped privacyGuard")
+	}
+
+	if code := p.execute(panelCommand{Action: "router_use_source", SourceID: "home", SourcePools: []string{"feed"}, Revision: 3}); code != "preview" || p.router == nil || !p.router.summary.PrivacyGuard {
+		t.Fatalf("use source dropped privacyGuard: %s %+v", code, p.router)
+	}
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: p.router.confirm, Revision: 3}); code != "applied" {
+		t.Fatal(code)
+	}
+	rec, err = p.files.Router(eng.change)
+	if err != nil || !bytes.Contains(rec.Profile, []byte(`"privacyGuard":true`)) {
+		t.Fatal("use source apply dropped privacyGuard")
+	}
+
+	var stripped map[string]json.RawMessage
+	if json.Unmarshal(rec.Profile, &stripped) != nil {
+		t.Fatal("saved profile")
+	}
+	delete(stripped, "privacyGuard")
+	delete(stripped, "version")
+	delete(stripped, "mode")
+	delete(stripped, "mixedPort")
+	delete(stripped, "controllerPort")
+	form, err := json.Marshal(stripped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := p.execute(panelCommand{Action: "router_preview", Data: form, Revision: 4}); code == "unchanged" {
+		rec, err = p.files.Router(eng.change)
+		if err != nil || !bytes.Contains(rec.Profile, []byte(`"privacyGuard":true`)) {
+			t.Fatal("form preview dropped privacyGuard")
+		}
+	} else if code != "preview" || p.router == nil || !p.router.summary.PrivacyGuard {
+		t.Fatalf("form preview dropped privacyGuard: %s", code)
+	}
+
+	svc := service{p: p, code: "idle"}
+	op := strings.Repeat("b", 32)
+	for i, bad := range []string{
+		fmt.Sprintf(`{"Action":"router_privacy_harden","Operation":%q,"SourceID":"feed"}`, op),
+		fmt.Sprintf(`{"Action":"router_privacy_harden","Operation":%q,"SourceURL":"https://a.example/s"}`, op),
+		fmt.Sprintf(`{"Action":"router_privacy_harden","Operation":%q,"AllowHTTP":true}`, op),
+		fmt.Sprintf(`{"Action":"router_privacy_harden","Operation":%q,"Confirm":"c"}`, op),
+		fmt.Sprintf(`{"Action":"router_privacy_harden","Operation":%q,"Index":1}`, op),
+	} {
+		if out, _ := svc.request([]byte(bad)); out != nil {
+			t.Fatalf("wire allowlist case %d accepted: %s", i, out)
+		}
+	}
+}
+
+func TestRouterPreviewNullDataAfterPrivacyHardenRejected(t *testing.T) {
+	eng := &memEngine{}
+	p := testPanel(t, eng, &memNet{})
+	doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, true)
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	if code := p.execute(panelCommand{Action: "router_privacy_harden", Revision: 1}); code != "preview" || p.router == nil {
+		t.Fatalf("harden preview: %s", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: p.router.confirm, Revision: 1}); code != "applied" {
+		t.Fatal(code)
+	}
+	if code := p.execute(panelCommand{Action: "router_preview", Data: []byte("null"), Revision: 2}); code != "router_rejected" {
+		t.Fatalf("null preview after harden: %s", code)
+	}
+}
+
+func TestRouterPrivacyHardenLoopbackDisabledDNSKeepsLoopbackListen(t *testing.T) {
+	oldDNS := []byte(`"dns":{"enable":true,"listen":"127.0.0.1:23453","defaultNameserver":["203.0.113.50"],"nameserver":["203.0.113.50"]}`)
+	for _, tc := range []struct {
+		name string
+		dns  []byte
+	}{
+		{name: "disabled", dns: []byte(`"dns":{"enable":false}`)},
+		{name: "enabled-omitted-listen", dns: []byte(`"dns":{"enable":true,"defaultNameserver":["203.0.113.50"],"nameserver":["203.0.113.50"]}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := &memEngine{}
+			p := testPanel(t, eng, &memNet{})
+			doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, true)
+			if !bytes.Contains(doc, oldDNS) {
+				t.Fatal("richRouter dns fixture changed")
+			}
+			doc = bytes.Replace(doc, oldDNS, tc.dns, 1)
+			confirm := previewRouter(t, p, doc, false, 0)
+			if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+				t.Fatal(code)
+			}
+			if code := p.execute(panelCommand{Action: "router_privacy_harden", Revision: 1}); code != "preview" || p.router == nil {
+				t.Fatalf("harden preview: %s", code)
+			}
+			if p.router.summary.DNSHost != "127.0.0.1" || p.router.summary.DNSPort != 23453 {
+				t.Fatalf("loopback listen = %s:%d", p.router.summary.DNSHost, p.router.summary.DNSPort)
+			}
+		})
+	}
+}

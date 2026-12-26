@@ -51,7 +51,9 @@
 
 版本 2 编译器由软件中心版构建启用（Go 标签 `routepanel_router`），独立 ARM 包默认仍只编译版本 1，以保留冷启动 5 MiB 与 8 MiB 升级余量门槛；版本 2 测试同样用 `-tags=routepanel_router` 运行（见 `scripts/dev/verify`）。
 
-version 2 使用与 version 1 相同的 JSON 限制、体积上限和节点字段。唯一例外是 `router` 模式下的回环 `socks5` 节点可显式写 `"udp": true`（只接受布尔 `true`，输出 `udp: true`），让 UDP 经该节点转发；Mihomo 对 SOCKS5 默认关闭 UDP。`loopback` 与 version 1 仍拒绝该字段。根上必须有 `mode`：`loopback` 或 `router`。省略 `mode`、拼错，或在 `loopback` 中写入 `listen` / `dns`，都会拒绝。控制器始终是 `127.0.0.1:<controllerPort>`，没有字段能改成其他地址。全局 `ipv6` 固定为 `false`。`external-controller` 不随 `allow-lan` 或 `bind-address` 改变。
+version 2 使用与 version 1 相同的 JSON 限制、体积上限和节点字段。`router` 模式下，`ss`、`trojan`、`vless`、`vmess` 和 `anytls` 节点默认输出 `udp: true`，让 UDP 经该节点转发；调用方仍可显式写布尔 `udp` 覆盖。回环 `socks5` 仍须显式写 `"udp": true` 才开启 UDP，不会默认打开。Mihomo 对这些类型默认关闭 UDP。`loopback` 与 version 1 仍只允许回环 `socks5` 显式写 `"udp": true`。根上必须有 `mode`：`loopback` 或 `router`。省略 `mode`、拼错，或在 `loopback` 中写入 `listen` / `dns` / `privacyGuard`，都会拒绝。控制器始终是 `127.0.0.1:<controllerPort>`，没有字段能改成其他地址。全局 `ipv6` 固定为 `false`。`external-controller` 不随 `allow-lan` 或 `bind-address` 改变。
+
+`privacyGuard` 只在 `router` 下接受，必须是布尔。省略或 `false` 时不改规则。`true` 时编译器在用户规则之前插入局域网防绕过拒绝：TPROXY 上的 STUN `3478`/`3479`/`5349`/`19302-19309`、DoT `853` 与 UDP QUIC `443`，以及 REDIR 上的 DoT `853`。HTTP 来源在 `privacyGuard: true` 时额外写出 `override.udp: true`。日常改订阅、改池、改规则和一键加固都必须保留已保存的 `privacyGuard`，不能在重建文档时丢掉。
 
 `loopback` 保持 version 1 的监听默认：`allow-lan` 为假，`bind-address` 为 `127.0.0.1`，`redir-port` 和 `tproxy-port` 为 0，`tun.enable` 为假，DNS 关闭。来源健康检查也关闭。`router` 才允许 `listen` 和 `dns`；两者都可省略，省略时监听和 DNS 仍与回环相同。健康检查只在 `router` 下由编译器写死，不是配置字段。
 
@@ -113,7 +115,7 @@ version 2 使用与 version 1 相同的 JSON 限制、体积上限和节点字�
 |---|---|
 | `listen` | 可省略，默认 `127.0.0.1:23453`。主机必须是回环、RFC 1918、IPv6 ULA 或链路本地地址，例如 `192.168.50.1:23453` 或 `[fc00::1]:23453`。拒绝 `0.0.0.0`、`::`、空主机、公网地址、组播和未指定地址，避免把 DNS 绑到 WAN。端口 1–65535，且不得与 mixed、controller、redir、tproxy 或节点端口相同 |
 | `ipv6` | 布尔，默认 `false`。这只影响 DNS 记录，不打开全局 `ipv6` |
-| `enhancedMode` | `redir-host`（默认）或 `fake-ip`。`fake-ip` 额外写死内核所需的 `fake-ip-range: 198.18.0.1/16`，不能自选网段 |
+| `enhancedMode` | `redir-host`（默认）或 `fake-ip`。`fake-ip` 额外写死内核所需的 `fake-ip-range: 198.18.0.1/16`，不能自选网段，并写入固定 `fake-ip-filter` 黑名单（含 `*.lan`、`localhost.ptlogin2.qq.com` 等），避免这些名字被 fake-ip 接管 |
 | `respectRules` | 布尔，默认 `true`。省略时编译器打开 `respect-rules`，并把 `proxy-server-nameserver` 写成与 `defaultNameserver` 相同的引导解析，使名称服务器连接跟随分流规则。显式 `true` 时仍必须提供 `proxyServerNameserver`。显式 `false` 时名称服务器仍直连 |
 | `defaultNameserver` | 1 到 4 个，必填。只接受 IPv4 字面量或指向 IP 的 `udp://` / `tcp://`，端口必须显式写出；用于解析 DoT 域名，不能再是 DoT |
 | `nameserver` | 1 到 4 个，必填 |
@@ -182,7 +184,7 @@ LAN 接口、地址和掩码来自 NVRAM，测试可以注入。地址必须是 
 
 明文 `http://` 订阅或规则地址必须同时满足文档里的 `allowInsecureHTTP: true` 和本次命令的 `AllowHTTP: true`。少一个都返回 `http_denied`，不保存、不访问该地址。视图、错误和日志只带固定分类，不回显 URL、请求头、节点名、密码或原始系统输出。私有文件 `router` 与版本 1 的 `sources` 分开，权限 0600，带校验和。`Rename` 之前的失败保留旧文件并返回 `save_failed`；`Rename` 成功即提交，之后的目录同步失败不再把这份新文件报成失败。回读与新内容不一致时写回旧字节再报错。旧的一代仍留在文件里，可以回退。版本 1 来源记录仍可读取。路由器一代在 `sources` 里只追加一条本地标记（协议名 `router`），用来维持原有的版本链。得到已核对的管理程序读回结果后，`sources` 收敛为当前代与其回退来源；候选、当前、回退三条只在交接前暂存。
 
-动作沿用现有操作号、版本号和单任务队列。预览确认号、两分钟过期、重复确认和冲突语义与回环订阅相同。确认时命令的版本号还必须等于预览创建时的版本号和当前状态，否则返回 `expired` 或 `conflict`。进程重启后内存里的确认草稿消失，旧确认号不能再生效。`status` 在当前一代是路由器配置，或有未过期的路由器预览时，增加 `Router`。预览期间同时填原来的 `Preview.Confirm` 和 `Preview.Expires`，方便沿用确认按钮。`Router` 只含来源 ID 与类型、节点个数、池 ID/类型/成员/url-test 的 interval、tolerance、timeout、策略组 ID、规则条数、规则集 ID、fallback、是否允许明文、listen 摘要、DNS 是否启用、DNS 监听主机和端口、boot、applied 和已保存的 `Change`。
+动作沿用现有操作号、版本号和单任务队列。预览确认号、两分钟过期、重复确认和冲突语义与回环订阅相同。确认时命令的版本号还必须等于预览创建时的版本号和当前状态，否则返回 `expired` 或 `conflict`。进程重启后内存里的确认草稿消失，旧确认号不能再生效。`status` 在当前一代是路由器配置，或有未过期的路由器预览时，增加 `Router`。预览期间同时填原来的 `Preview.Confirm` 和 `Preview.Expires`，方便沿用确认按钮。`Router` 只含来源 ID 与类型、节点个数、池 ID/类型/成员/url-test 的 interval、tolerance、timeout、策略组 ID、规则条数、规则集 ID、fallback、是否允许明文、listen 摘要、DNS 是否启用、DNS 监听主机和端口、boot、applied 和已保存的 `Change`。DNS 启用时另给净化摘要：`DNSEnhancedMode` 为 `fake-ip` 或 `redir-host`，`DNSEncrypted` 仅在每个 `nameserver` 都以 `tls://` 开头时为真，`DNSRespectRules` 在 `respectRules` 为真或省略时为真，`PrivacyGuard` 镜像已保存的 `privacyGuard`。摘要不包含名称服务器地址、URL 或域名。
 
 | 动作 | 作用 |
 | --- | --- |
@@ -200,11 +202,14 @@ LAN 接口、地址和掩码来自 NVRAM，测试可以注入。地址必须是 
 | `router_rule_add` | 从当前已确认文档追加一个规则集和一条 `RULE-SET`：`SourceID`、`SourceURL`、`SourceInterval`（300–86400），`SourcePools` 恰好三项，依次是 behavior、format 和规则目标，可选 `AllowHTTP`。已有同名规则集返回 `router_provider`。随后走同一个预览确认流程，网址不回显 |
 | `router_auto_enable` | 为 `SourceID` 指定的一条已保存订阅补一个只含该来源的 `url-test` 池，并加上策略组 `entry`（成员依次为该优选池和原来的兜底），再把兜底改成 `entry`。已经指向该优选池时不再改。带上订阅地址或间隔时拒绝。同一订阅里的最快节点由内核 `url-test` 选择，不跨订阅 |
 | `router_use_source` | `SourceID` 是新订阅，`SourcePools` 恰好一项，是当前订阅。把成员恰好等于当前订阅的每个池都改到新订阅；没有这样的池、来源未知或新旧相同则返回 `router_pool`。仍引用其他来源的池不动 |
+| `router_privacy_harden` | 不接受来源、链接、确认号或其它额外字段。读回已保存文档，保留来源、池、策略组、规则、监听、boot 和明文开关；保留已有 `dns.listen`；若 DNS 已启用但省略 `listen`，或监听省略/`allowLan` 为假，则保持 `127.0.0.1:23453`；仅当 `allowLan` 为真且没有已有 `dns.listen` 时才改用局域网地址（读不到 `lan_ipaddr` 时用 `192.168.50.1:23453`），并保留已配置的 `directNameserver` 与 `nameserverPolicy`。然后打开 DNS，设 `ipv6: false`、`enhancedMode: fake-ip`、`respectRules: true`、引导解析 `udp://1.1.1.1:53` 与 `udp://8.8.8.8:53`、上游 `tls://1.1.1.1:853` 与 `tls://8.8.8.8:853`，并设 `privacyGuard: true`。随后走同一个编译校验与预览/确认号流程，确认前不保存 |
 | `router_memory_fix` | 仅在 `engine_memory` 后使用：把 `/proc/sys/vm/overcommit_memory` 写成 `1`（已为 1 时不写）并直接重试 `router_start`；写入失败返回 `precondition_failed` |
 | `router_conflict_fix` | 仅在 `network_conflict` 后使用：把 nvram `wrs_protect_enable=0`、`qos_enable=0`、`bwdpi_enable=0`、`fc_disable=1`（ctf_disable 为 0 时改 1）并 `nvram commit`，然后直接重试 `router_start`；nvram 失败返回 `precondition_failed` |
 | `status` | 原视图；符合条件时带 `Router`。内核在运行且能读到本机控制器时另带 `Observe`，有记录时带 `Events`。页面据此显示模式、来源、池、规则、DNS、监听、版本、boot 和 applied，并保留本机回环与回退入口 |
 
-`router_source_add` / `router_source_rename` / `router_source_update_url` / `router_source_remove` / `router_pool_set` / `router_rule_add` / `router_auto_enable` / `router_use_source` 先读回当前已确认的 `RouterRecord.Profile`（含不回显的 URL），仅在内存里合并这一处变更，再走 `prepareRouter` 的同一套编译校验与预览/确认号/回退语义。`AllowHTTP` 时会把 `allowInsecureHTTP` 设为 true 后一并校验；没有勾选时明文地址返回 `http_denied`。
+`router_source_add` / `router_source_rename` / `router_source_update_url` / `router_source_remove` / `router_pool_set` / `router_rule_add` / `router_auto_enable` / `router_use_source` / `router_privacy_harden` 先读回当前已确认的 `RouterRecord.Profile`（含不回显的 URL），仅在内存里合并这一处变更，再走 `prepareRouter` 的同一套编译校验与预览/确认号/回退语义。合并时保留已保存的 `privacyGuard`。`AllowHTTP` 时会把 `allowInsecureHTTP` 设为 true 后一并校验；没有勾选时明文地址返回 `http_denied`。高级表单预览若省略 `privacyGuard`，后端沿用已保存的值。
+
+切换节点（`observe_select` / `observe_auto`）在 `PUT /proxies/:group` 成功后自动执行 `DELETE /connections`，避免旧 WebRTC、QUIC、DoH 会话留在上一节点。
 
 确认顺序是：编译通过，内核预览，用户确认，私有保存，内核切换成功，然后 `Cleanup` + `Apply`。网络、开机、拉起或 `Cleanup` 失败时直接停止本次内核并再 `Cleanup`，不经过 `stop` 的版本号和运行中检查，也不把流量改成直连。若这次切换已经离开上一份已确认的路由器配置或版本 1 来源，会先尝试恢复那一份并重新套上它的网络；恢复成功也不把本次操作报成 `applied` 或 `started`。没有网络适配器时不恢复，只停内核。固定分类还有 `router_rejected`、`router_source`、`router_node`、`router_pool`、`router_group`、`router_provider`、`router_rule`、`router_fallback`、`router_dns`、`router_listen`、`http_denied`、`network_unavailable` 和 `network_failed`。
 
