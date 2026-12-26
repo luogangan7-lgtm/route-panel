@@ -19,7 +19,7 @@ ASP_LIMIT = 65536
 
 
 def assert_page_budget(html):
-    assert len(html) <= ASP_LIMIT, f"ASP page {len(html)} B exceeds {ASP_LIMIT} B (current artifacts are 58,699 B at 8d4f7f2)"
+    assert len(html) <= ASP_LIMIT, f"ASP page {len(html)} B exceeds {ASP_LIMIT} B (target <= 57,127 B)"
 
 
 def verify_size_gates():
@@ -99,6 +99,10 @@ def verify_center(blob):
     packed = contents["bin/routepanel-center.tar.gz"]
     assert len(packed) <= CENTER_ARCHIVE_LIMIT, f"center archive {len(packed)} B exceeds {CENTER_ARCHIVE_LIMIT} B"
     assert len(blob) <= PACKAGE_LIMIT, f"outer package {len(blob)} B exceeds {PACKAGE_LIMIT} B"
+    if CENTER_ARCHIVE_LIMIT - len(packed) < 4096:
+        print(f"WARNING: center archive headroom {CENTER_ARCHIVE_LIMIT - len(packed)} B < 4096 B", file=sys.stderr)
+    if PACKAGE_LIMIT - len(blob) < 4096:
+        print(f"WARNING: outer package headroom {PACKAGE_LIMIT - len(blob)} B < 4096 B", file=sys.stderr)
     with tarfile.open(mode="r:gz", fileobj=io.BytesIO(packed)) as inner:
         assert inner.getnames() == ["routepanel-center/manager"]
         manager = inner.extractfile("routepanel-center/manager").read()
@@ -118,10 +122,15 @@ def verify_center(blob):
     assert b"indexedDB" not in html and b"routepanel-enroll.asp" not in html
     assert b'id="pair"' not in html and b'id="enroll"' not in html
     assert_page_budget(html)
-    assert b'type="file"' not in html
-    assert b'id="loopbackPage"' in html and b'id="edit"' not in html
+    if ASP_LIMIT - len(html) < 2048:
+        print(f"WARNING: ASP headroom {ASP_LIMIT - len(html)} B < 2048 B", file=sys.stderr)
+    parity_js = contents["webs/Module_routepanel_parity.js"]
+    for retired in ("手工导入节点".encode(), b'id="edit"', b'type="file"'):
+        assert retired not in html, f"retired string {retired!r} found in ASP"
+        assert retired not in parity_js, f"retired string {retired!r} found in parity JS"
+    assert b'id="loopbackPage"' in html and b'id="plain"' not in html and b'id="refresh"' not in html
     assert b'routerSourceManager' not in html
-    assert "手工导入节点".encode() not in html and b"Clash/Mihomo" not in html
+    assert b"Clash/Mihomo" not in html
     assert b'content="center-0.4.0"' in html and b"RoutePanel 0.4.0" in contents["install.sh"]
     for code in (b"feed_address", b"feed_connect", b"feed_certificate", b"feed_redirect", b"feed_denied",
                  b"feed_status", b"feed_size", b"feed_incomplete", b"feed_encoding", b"feed_usage",
