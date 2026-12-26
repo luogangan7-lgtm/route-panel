@@ -2198,3 +2198,53 @@ func TestRouterPrivacyHardenUpgradesDNSAndGuardPreservingSources(t *testing.T) {
 		}
 	}
 }
+
+func TestRouterPreviewNullDataAfterPrivacyHardenRejected(t *testing.T) {
+	eng := &memEngine{}
+	p := testPanel(t, eng, &memNet{})
+	doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, true)
+	confirm := previewRouter(t, p, doc, false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	if code := p.execute(panelCommand{Action: "router_privacy_harden", Revision: 1}); code != "preview" || p.router == nil {
+		t.Fatalf("harden preview: %s", code)
+	}
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: p.router.confirm, Revision: 1}); code != "applied" {
+		t.Fatal(code)
+	}
+	if code := p.execute(panelCommand{Action: "router_preview", Data: []byte("null"), Revision: 2}); code != "router_rejected" {
+		t.Fatalf("null preview after harden: %s", code)
+	}
+}
+
+func TestRouterPrivacyHardenLoopbackDisabledDNSKeepsLoopbackListen(t *testing.T) {
+	oldDNS := []byte(`"dns":{"enable":true,"listen":"127.0.0.1:23453","defaultNameserver":["203.0.113.50"],"nameserver":["203.0.113.50"]}`)
+	for _, tc := range []struct {
+		name string
+		dns  []byte
+	}{
+		{name: "disabled", dns: []byte(`"dns":{"enable":false}`)},
+		{name: "enabled-omitted-listen", dns: []byte(`"dns":{"enable":true,"defaultNameserver":["203.0.113.50"],"nameserver":["203.0.113.50"]}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := &memEngine{}
+			p := testPanel(t, eng, &memNet{})
+			doc := richRouter("https://127.0.0.1/sub?token=SENTINEL-URL-DO-NOT-USE", false, true)
+			if !bytes.Contains(doc, oldDNS) {
+				t.Fatal("richRouter dns fixture changed")
+			}
+			doc = bytes.Replace(doc, oldDNS, tc.dns, 1)
+			confirm := previewRouter(t, p, doc, false, 0)
+			if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+				t.Fatal(code)
+			}
+			if code := p.execute(panelCommand{Action: "router_privacy_harden", Revision: 1}); code != "preview" || p.router == nil {
+				t.Fatalf("harden preview: %s", code)
+			}
+			if p.router.summary.DNSHost != "127.0.0.1" || p.router.summary.DNSPort != 23453 {
+				t.Fatalf("loopback listen = %s:%d", p.router.summary.DNSHost, p.router.summary.DNSPort)
+			}
+		})
+	}
+}

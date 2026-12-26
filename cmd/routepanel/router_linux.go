@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1458,38 +1459,55 @@ func (p *panel) withSavedPrivacyGuard(raw []byte, prev standalone.Reply) []byte 
 		return raw
 	}
 	var doc map[string]json.RawMessage
-	if json.Unmarshal(raw, &doc) != nil {
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
 		return raw
 	}
 	doc["privacyGuard"] = json.RawMessage("true")
-	out, err := json.Marshal(doc)
-	if err != nil {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(doc) != nil {
 		return raw
 	}
-	return out
+	return bytes.TrimRight(buf.Bytes(), "\n")
 }
 
-func routerPrivacyListen(prof routerProfile) string {
-	if len(prof.DNS) > 0 {
-		var dns struct {
-			Listen string `json:"listen"`
-		}
-		if json.Unmarshal(prof.DNS, &dns) == nil && strings.TrimSpace(dns.Listen) != "" {
-			return dns.Listen
-		}
-	}
-	if len(prof.Listen) > 0 {
-		var listen struct {
-			BindAddress string `json:"bindAddress"`
-		}
-		if json.Unmarshal(prof.Listen, &listen) == nil {
-			bind := strings.TrimSpace(listen.BindAddress)
-			if bind != "" && bind != "*" && bind != "0.0.0.0" && bind != "127.0.0.1" {
-				return bind + ":23453"
+func routerPrivacyLANListen() string {
+	if ip, err := nvramExec("get", "lan_ipaddr"); err == nil {
+		if addr, parseErr := netip.ParseAddr(strings.TrimSpace(ip)); parseErr == nil {
+			addr = addr.Unmap()
+			if addr.Is4() && addr.IsPrivate() && !addr.IsLoopback() {
+				return addr.String() + ":23453"
 			}
 		}
 	}
 	return "192.168.50.1:23453"
+}
+
+func routerPrivacyListen(prof routerProfile) string {
+	if len(prof.DNS) > 0 && string(bytes.TrimSpace(prof.DNS)) != "null" {
+		var dns struct {
+			Enable bool   `json:"enable"`
+			Listen string `json:"listen"`
+		}
+		if json.Unmarshal(prof.DNS, &dns) == nil {
+			if listen := strings.TrimSpace(dns.Listen); listen != "" {
+				return listen
+			}
+			if dns.Enable {
+				return "127.0.0.1:23453"
+			}
+		}
+	}
+	if len(prof.Listen) > 0 && string(bytes.TrimSpace(prof.Listen)) != "null" {
+		var listen struct {
+			AllowLan bool `json:"allowLan"`
+		}
+		if json.Unmarshal(prof.Listen, &listen) == nil && listen.AllowLan {
+			return routerPrivacyLANListen()
+		}
+	}
+	return "127.0.0.1:23453"
 }
 
 // routerPrivacyHarden upgrades DNS to fake-ip with encrypted nameservers and
@@ -1981,7 +1999,7 @@ func summarize(profile []byte) (routerPublic, string) {
 			pub.DNSEnhancedMode = mode
 			encrypted := len(doc.DNS.Nameserver) > 0
 			for _, server := range doc.DNS.Nameserver {
-				if !strings.HasPrefix(server, "tls://") {
+				if !strings.HasPrefix(strings.ToLower(server), "tls://") {
 					encrypted = false
 					break
 				}

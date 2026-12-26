@@ -1819,6 +1819,7 @@ test("privacy audit: unhardened router shows warnings and one-click harden stays
   assert.match(text,/建议升级为 fake-ip/);
   assert.match(text,/明文 UDP/);
   assert.match(text,/未启用/);
+  assert.match(text,/override\.udp: true/);
   assert.equal(el("privacyHarden").textContent,"一键防泄露加固");
   assert.equal(el("privacyHarden").getAttribute("class"),"primary");
   await el("privacyHarden").onclick();
@@ -1829,6 +1830,7 @@ test("privacy audit: unhardened router shows warnings and one-click harden stays
   assert.equal(el("routeReview").hidden,true);
   assert.equal(el("privacy-confirm").textContent,"确认并应用");
   assert.equal(el("privacy-discard").textContent,"放弃预览");
+  assert.equal(flat(el("moreBody")).includes("防泄露已加固"),false);
   assert.equal(el("note").textContent.includes("路由预览待处理"),false);
   assert.equal(flat(el("moreBody")).includes("tls://1.1.1.1"),false);
   assert.equal(flat(el("moreBody")).includes("1.1.1.1"),false);
@@ -1844,6 +1846,22 @@ test("privacy audit: hardened router shows mint status and hides the harden CTA"
   assert.match(text,/防泄露已加固/);
   assert.doesNotMatch(flat(el("moreActions")),/一键防泄露加固/);
   assert.throws(() => el("privacyHarden"));
+});
+
+test("privacy audit: preview keeps saved wired state and does not claim already hardened", async () => {
+  const confirm = "c".repeat(32);
+  const preview = routerState({
+    Code:"preview",
+    SavedWired:true,
+    Preview:{Confirm:confirm,Expires:Date.now()+120000,Checked:true},
+    Router:{Confirm:confirm,Expires:Date.now()+120000,Checked:true,DNSEnhancedMode:"fake-ip",DNSEncrypted:true,DNSRespectRules:true,PrivacyGuard:true,Wired:false}
+  });
+  const {el} = await session([preview]);
+  await el("navPrivacy").onclick();
+  const text = flat(el("moreBody"));
+  assert.equal(text.includes("防泄露已加固"),false);
+  assert.match(text,/已记录套用/);
+  assert.equal(text.includes("未接线或未采集"),false);
 });
 
 test("Figma parity: 网络总览 adds usage, switch history and cross-page links", async () => {

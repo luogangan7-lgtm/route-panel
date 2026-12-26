@@ -51,7 +51,7 @@
 
 版本 2 编译器由软件中心版构建启用（Go 标签 `routepanel_router`），独立 ARM 包默认仍只编译版本 1，以保留冷启动 5 MiB 与 8 MiB 升级余量门槛；版本 2 测试同样用 `-tags=routepanel_router` 运行（见 `scripts/dev/verify`）。
 
-version 2 使用与 version 1 相同的 JSON 限制、体积上限和节点字段。`router` 模式下，`ss`、`trojan`、`vless`、`vmess`、`anytls` 和回环 `socks5` 节点默认输出 `udp: true`，让 UDP 经该节点转发；调用方仍可显式写布尔 `udp` 覆盖。Mihomo 对这些类型默认关闭 UDP。`loopback` 与 version 1 仍只允许回环 `socks5` 显式写 `"udp": true`。根上必须有 `mode`：`loopback` 或 `router`。省略 `mode`、拼错，或在 `loopback` 中写入 `listen` / `dns` / `privacyGuard`，都会拒绝。控制器始终是 `127.0.0.1:<controllerPort>`，没有字段能改成其他地址。全局 `ipv6` 固定为 `false`。`external-controller` 不随 `allow-lan` 或 `bind-address` 改变。
+version 2 使用与 version 1 相同的 JSON 限制、体积上限和节点字段。`router` 模式下，`ss`、`trojan`、`vless`、`vmess` 和 `anytls` 节点默认输出 `udp: true`，让 UDP 经该节点转发；调用方仍可显式写布尔 `udp` 覆盖。回环 `socks5` 仍须显式写 `"udp": true` 才开启 UDP，不会默认打开。Mihomo 对这些类型默认关闭 UDP。`loopback` 与 version 1 仍只允许回环 `socks5` 显式写 `"udp": true`。根上必须有 `mode`：`loopback` 或 `router`。省略 `mode`、拼错，或在 `loopback` 中写入 `listen` / `dns` / `privacyGuard`，都会拒绝。控制器始终是 `127.0.0.1:<controllerPort>`，没有字段能改成其他地址。全局 `ipv6` 固定为 `false`。`external-controller` 不随 `allow-lan` 或 `bind-address` 改变。
 
 `privacyGuard` 只在 `router` 下接受，必须是布尔。省略或 `false` 时不改规则。`true` 时编译器在用户规则之前插入局域网防绕过拒绝：TPROXY 上的 STUN `3478`/`3479`/`5349`/`19302-19309`、DoT `853` 与 UDP QUIC `443`，以及 REDIR 上的 DoT `853`。HTTP 来源在 `privacyGuard: true` 时额外写出 `override.udp: true`。日常改订阅、改池、改规则和一键加固都必须保留已保存的 `privacyGuard`，不能在重建文档时丢掉。
 
@@ -202,7 +202,7 @@ LAN 接口、地址和掩码来自 NVRAM，测试可以注入。地址必须是 
 | `router_rule_add` | 从当前已确认文档追加一个规则集和一条 `RULE-SET`：`SourceID`、`SourceURL`、`SourceInterval`（300–86400），`SourcePools` 恰好三项，依次是 behavior、format 和规则目标，可选 `AllowHTTP`。已有同名规则集返回 `router_provider`。随后走同一个预览确认流程，网址不回显 |
 | `router_auto_enable` | 为 `SourceID` 指定的一条已保存订阅补一个只含该来源的 `url-test` 池，并加上策略组 `entry`（成员依次为该优选池和原来的兜底），再把兜底改成 `entry`。已经指向该优选池时不再改。带上订阅地址或间隔时拒绝。同一订阅里的最快节点由内核 `url-test` 选择，不跨订阅 |
 | `router_use_source` | `SourceID` 是新订阅，`SourcePools` 恰好一项，是当前订阅。把成员恰好等于当前订阅的每个池都改到新订阅；没有这样的池、来源未知或新旧相同则返回 `router_pool`。仍引用其他来源的池不动 |
-| `router_privacy_harden` | 不接受来源、链接、确认号或其它额外字段。读回已保存文档，保留来源、池、策略组、规则、监听、boot 和明文开关；保留已有 `dns.listen`（没有则从非回环 `listen.bindAddress` 推导，再否则用 `192.168.50.1:23453`），并保留已配置的 `directNameserver` 与 `nameserverPolicy`。然后打开 DNS，设 `ipv6: false`、`enhancedMode: fake-ip`、`respectRules: true`、引导解析 `udp://1.1.1.1:53` 与 `udp://8.8.8.8:53`、上游 `tls://1.1.1.1:853` 与 `tls://8.8.8.8:853`，并设 `privacyGuard: true`。随后走同一个编译校验与预览/确认号流程，确认前不保存 |
+| `router_privacy_harden` | 不接受来源、链接、确认号或其它额外字段。读回已保存文档，保留来源、池、策略组、规则、监听、boot 和明文开关；保留已有 `dns.listen`；若 DNS 已启用但省略 `listen`，或监听省略/`allowLan` 为假，则保持 `127.0.0.1:23453`；仅当 `allowLan` 为真且没有已有 `dns.listen` 时才改用局域网地址（读不到 `lan_ipaddr` 时用 `192.168.50.1:23453`），并保留已配置的 `directNameserver` 与 `nameserverPolicy`。然后打开 DNS，设 `ipv6: false`、`enhancedMode: fake-ip`、`respectRules: true`、引导解析 `udp://1.1.1.1:53` 与 `udp://8.8.8.8:53`、上游 `tls://1.1.1.1:853` 与 `tls://8.8.8.8:853`，并设 `privacyGuard: true`。随后走同一个编译校验与预览/确认号流程，确认前不保存 |
 | `router_memory_fix` | 仅在 `engine_memory` 后使用：把 `/proc/sys/vm/overcommit_memory` 写成 `1`（已为 1 时不写）并直接重试 `router_start`；写入失败返回 `precondition_failed` |
 | `router_conflict_fix` | 仅在 `network_conflict` 后使用：把 nvram `wrs_protect_enable=0`、`qos_enable=0`、`bwdpi_enable=0`、`fc_disable=1`（ctf_disable 为 0 时改 1）并 `nvram commit`，然后直接重试 `router_start`；nvram 失败返回 `precondition_failed` |
 | `status` | 原视图；符合条件时带 `Router`。内核在运行且能读到本机控制器时另带 `Observe`，有记录时带 `Events`。页面据此显示模式、来源、池、规则、DNS、监听、版本、boot 和 applied，并保留本机回环与回退入口 |
