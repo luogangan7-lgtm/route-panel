@@ -313,6 +313,25 @@ func TestPanelEventFileDropsSecrets(t *testing.T) {
 	if err != nil || strings.Contains(string(body), "secret.invalid") || !strings.Contains(string(body), `"Code":"start"`) {
 		t.Fatal("rewritten ring", string(body), err)
 	}
+	p.events = []domain.CenterEvent{{At: 3, Code: "unsafe@fixture"}}
+	p.saveEvents()
+	body, err = os.ReadFile(filepath.Join(home, "events"))
+	if err != nil || strings.Contains(string(body), "unsafe@fixture") {
+		t.Fatal("saved event containing @", string(body), err)
+	}
+	for _, poisoned := range [][]byte{
+		[]byte(`[{"At":1,"Code":"https://fixture.invalid"}]`),
+		[]byte(`[{"At":1,"Code":"name@fixture"}]`),
+	} {
+		if err := os.WriteFile(filepath.Join(home, "events"), poisoned, 0600); err != nil {
+			t.Fatal(err)
+		}
+		loaded := &panel{ctx: context.Background(), files: center.Files{Home: home, Run: t.TempDir()}}
+		loaded.attachEvents(&panelView{})
+		if len(loaded.events) != 0 {
+			t.Fatalf("kept poisoned event file %q", poisoned)
+		}
+	}
 }
 
 func assertNoSecret(t *testing.T, text string) {

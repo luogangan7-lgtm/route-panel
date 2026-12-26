@@ -219,88 +219,31 @@ test("http admin page stays put when https management is off", async () => {
   assert.match(el("note").textContent, /请使用受信任的 HTTPS/);
 });
 
-test("plain HTTP requires explicit consent before every read", async () => {
-  const paths = [];
-  const el = page(null, url => {paths.push(url);return url===path?valid():encodeReply({Code:"idle",Revision:1,Running:true,Known:true,Count:1,Selected:0,Protocol:"vless",Local:false,HTTP:true});});
-  for (let i = 0; i < 2; i++) {
-    el("link").value = "http://feed.example.org/path";
-    await el("preview").onclick();
-    assert.equal(el("plain").hidden,false);
-    assert.deepEqual(paths,[]);
-    if (!i) {
-      el("decline").onclick();
-      assert.equal(el("plain").hidden,true);
-    }
-  }
-  await el("allow").onclick();
-  assert.equal(el("link").value,"");
-  assert.deepEqual(paths,[path,"/_api/"]);
+test("loopback import rejects HTTP URLs and keeps them on subscription links", async () => {
+  const {el} = await session([paired]);
+  el("loopback").onclick();
+  el("link").value = "http://feed.example.org/path";
+  await el("preview").onclick();
+  assert.equal(el("plain").hidden,true);
+  assert.match(el("note").textContent,/只接受单个受支持的节点链接/);
 });
 
-test("oversized local file stays on this browser", () => {
-  const el = page(null, () => assert.fail("no request"));
-  el("file").files = [new Blob([new Uint8Array(262145)])];
-  el("file").onchange();
-  assert.match(el("note").textContent,/256 KiB/);
-  assert.equal(el("file").value,"");
-});
-
-test("file and long URL fit the software center and a bad first reply stops the upload", async () => {
-  for (const local of [true,false]) {
-    const sizes = [];
-    const el = page(null, async (url,options) => {
-      if (url===path) return valid();
-      const [verb,packet] = JSON.parse(options.body).params;
-      assert.equal(verb,"direct");
-      sizes.push(packet.length);
-      return Response.json({result:-1});
-    });
-    if (local) {
-      el("file").files = [new Blob([new Uint8Array(262144)])];
-      el("file").onchange();
-    } else {
-      el("link").value = "https://example.invalid/"+"x".repeat(8000);
-    }
+test("retired loopback form rejects YAML and pasted node lists without echo", async () => {
+  const {el} = await session([paired]);
+  el("loopback").onclick();
+  for (const input of ["proxies:\n  - name: secret", "vless://fixture\nss://fixture"]) {
+    el("link").value = input;
     await el("preview").onclick();
-    assert.equal(sizes.length,1);
-    assert.ok(sizes[0]<=1800, "direct payload too large");
-    assert.equal(el("link").value,"");
-    assert.equal(el("heading").textContent,"待核对");
+    assert.match(el("note").textContent,/只接受单个受支持的节点链接/);
+    assert.equal(el("note").textContent.includes("secret"),false);
   }
+  assert.doesNotMatch(pageHtml,/id="file"/);
 });
 
 const valid = () => new Response("<!doctype html>marker policy");
 
 const encodeReply = view => Response.json({result:"rp2."+Buffer.from(JSON.stringify(view)).toString("base64url")});
 const decodeRequest = packet => JSON.parse(Buffer.from(packet,"base64url").toString("utf8"));
-
-test("fixed subscription failures keep the form and never echo input", async () => {
-  const codes = ["feed_address","feed_connect","feed_certificate","feed_redirect","feed_denied","feed_status",
-    "feed_size","feed_incomplete","feed_encoding","feed_usage","feed_expired","feed_format","feed_nodes"];
-  for (const code of codes) {
-    let calls = 0;
-    const base = {Code:"idle",Revision:1,Running:true,Known:true,Count:1,Selected:0,Protocol:"vless",Local:false,HTTP:false};
-    const el = page(null, async (url,options) => {
-      if (url===path) return valid();
-      const [verb,packet] = JSON.parse(options.body).params;
-      assert.equal(verb,"direct");
-      const request = decodeRequest(packet);
-      return encodeReply(calls++ ? {...base,Code:code,Operation:request.Operation} : base);
-    });
-    await el("read").onclick();
-    el("loopback").onclick();
-    el("link").value = "https://fixture.invalid/private?token=do-not-echo";
-    await el("preview").onclick();
-    assert.equal(el("edit").hidden,false,code);
-    assert.equal(el("overview").hidden,true,code);
-    assert.equal(el("existing").hidden,false,code);
-    assert.match(el("details").textContent,/1 个候选/,code);
-    assert.ok(el("note").textContent.length>0,code);
-    assert.ok(!el("note").textContent.includes("fixture.invalid"),code);
-    assert.ok(!el("note").textContent.includes("do-not-echo"),code);
-    assert.equal(el("link").value,"",code);
-  }
-});
 
 test("failed refresh keeps the saved source, form and HTTP confirmation", async () => {
   let calls = 0;
@@ -497,10 +440,9 @@ test("router status shows a safe summary and keeps loopback and rollback", async
   assert.equal(visible(el).includes("change-secret"),false);
   el("loopback").onclick();
   assert.equal(el("edit").hidden,false);
+  assert.equal(el("overview").hidden,true);
   assert.equal(el("router").hidden,true);
-  assert.equal(el("loopHint").hidden,false);
-  assert.equal(el("source").textContent,"路由器模式");
-  assert.match(el("details").textContent,/2 个来源/);
+  assert.equal(el("heading").textContent,"本机回环订阅");
 });
 
 test("a loopback view keeps the original overview", async () => {
@@ -515,6 +457,32 @@ test("a loopback view keeps the original overview", async () => {
   assert.equal(el("active").textContent,"节点 01 · VLESS");
   assert.equal(el("lan").textContent,"未接管");
   assert.equal(el("routeEdit").hidden,true);
+});
+
+test("RP-INT-D: empty overview toggle and loopback action never open the retired editor", async () => {
+  const empty = await session([routerState({Revision: 0, Ready: false, Running: false})]);
+  await empty.el("toggle").onclick();
+  assert.equal(empty.el("overview").hidden, false);
+  assert.equal(empty.el("edit").hidden, true);
+  assert.notEqual(empty.el("heading").textContent, "订阅管理");
+
+  const router = await session([routerState()]);
+  await router.el("loopback").onclick();
+  assert.equal(router.el("overview").hidden, true);
+  assert.equal(router.el("edit").hidden, false);
+  assert.equal(router.el("heading").textContent, "本机回环订阅");
+});
+
+test("RP-INT-D: event ring shows fixed specific labels without event payloads", async () => {
+  const s = await session([routerState({Observe:{State:"observed"}, Events:[
+    {Code:"share_invalid", At:1700000000000}, {Code:"router_source", At:1700000000001},
+    {Code:"feed_address", At:1700000000002}, {Code:"source_failed", At:1700000000003},
+    {Code:"https://fixture.invalid/?token=hidden", At:1700000000004}
+  ]})]);
+  const events = flat(s.el("observeEvents"));
+  for (const label of ["分享链接无效", "来源无效", "订阅地址无效", "订阅读取失败"]) assert.match(events, new RegExp(label));
+  assert.equal(events.includes("fixture.invalid"), false);
+  assert.equal(events.includes("token=hidden"), false);
 });
 
 test("sources can be added, disabled and removed without mixing nodes", async () => {
@@ -1658,7 +1626,7 @@ test("rechecking status keeps subscription form input on the edit page", async (
   el("link").value = "https://draft.example/sub";
   await el("read").onclick();
   assert.equal(el("edit").hidden,false);
-  assert.equal(el("heading").textContent,"订阅管理");
+  assert.equal(el("heading").textContent,"本机回环订阅");
   assert.equal(el("link").value,"https://draft.example/sub");
 });
 

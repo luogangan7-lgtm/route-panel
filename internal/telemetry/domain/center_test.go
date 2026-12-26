@@ -79,6 +79,23 @@ func TestEventCodeFiltersRawText(t *testing.T) {
 	}
 }
 
+func TestEventCodePreservesSpecificSafeSubscriptionFailures(t *testing.T) {
+	codes := []string{"share_invalid", "router_source", "feed_address", "feed_connect", "feed_certificate", "feed_redirect", "feed_denied", "feed_status", "feed_size", "feed_incomplete", "feed_encoding", "feed_usage", "feed_expired", "feed_format", "feed_nodes", "source_failed"}
+	for _, want := range codes {
+		if got, ok := EventCode("router_source_add", want); !ok || got != want {
+			t.Errorf("EventCode(%q) = %q, %v; want same code", want, got, ok)
+		}
+		if !KnownEvent(want) {
+			t.Errorf("KnownEvent(%q) = false", want)
+		}
+	}
+	for _, raw := range []string{"https://fixture.invalid/?token=x", "node@fixture.invalid"} {
+		if got, ok := EventCode("router_source_add", raw); ok || got != "" {
+			t.Errorf("EventCode stored raw value %q as %q", raw, got)
+		}
+	}
+}
+
 func TestMeasuredBounds(t *testing.T) {
 	delay := 42
 	got := Measured(25000, 1000, &delay, MeasureSource, 1700000000000)
