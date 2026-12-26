@@ -288,7 +288,7 @@ test("fixed subscription failures keep the form and never echo input", async () 
       return encodeReply(calls++ ? {...base,Code:code,Operation:request.Operation} : base);
     });
     await el("read").onclick();
-    el("manage").onclick();
+    el("loopback").onclick();
     el("link").value = "https://fixture.invalid/private?token=do-not-echo";
     await el("preview").onclick();
     assert.equal(el("edit").hidden,false,code);
@@ -317,7 +317,7 @@ test("failed refresh keeps the saved source, form and HTTP confirmation", async 
     return encodeReply(calls++ ? {...base,Code:"feed_expired",Operation:request.Operation} : base);
   });
   await el("read").onclick();
-  el("manage").onclick();
+  el("loopback").onclick();
   el("refresh").onclick();
   assert.equal(el("plain").hidden,false);
   assert.equal(paths.filter(p => p==="/_api/").length,1);
@@ -1274,7 +1274,7 @@ test("network_conflict explains conflicting router settings without claiming tak
 
 test("router mode subscription links list/add/remove from subscription management", async () => {
   const {el,calls} = await session([routerState({})]);
-  await el("manage").onclick();
+  await el("loopback").onclick();
   assert.equal(el("routerSourceManager").hidden,false);
   const list = flat(el("rsList"));
   assert.match(list,/home · inline · 1 个节点/);
@@ -1293,7 +1293,7 @@ test("router mode subscription links list/add/remove from subscription managemen
   assert.deepEqual(call.SourcePools,["manual","auto"]);
   assert.equal(call.AllowHTTP,false);
   assert.equal(visible(el).includes("SECRET-X"),false);
-  await el("manage").onclick();
+  await el("loopback").onclick();
   await el("rs-del-feed").onclick();
   assert.equal(calls.at(-1).Action,"router_source_remove");
   assert.equal(calls.at(-1).SourceID,"feed");
@@ -1423,7 +1423,10 @@ test("Figma EMPTY parity: no-router pages show designed steps, CTAs and scope no
   assert.equal(el("router").hidden,false);
   await el("navPrivacy").onclick();
   await el("emptySubs").onclick();
-  assert.equal(el("edit").hidden,false);
+  assert.equal(el("morePage").hidden,false);
+  assert.equal(el("edit").hidden,true);
+  assert.equal(el("heading").textContent,"订阅链接");
+  assert.equal(el("subs").getAttribute("aria-current"),"page");
   assert.equal(el("routerSourceManager").hidden,true,"无路由器配置时不暴露订阅链接管理");
 });
 
@@ -1651,7 +1654,7 @@ test("rechecking status keeps the current section open", async () => {
 
 test("rechecking status keeps subscription form input on the edit page", async () => {
   const {el} = await session([paired, paired]);
-  await el("manage").onclick();
+  await el("loopback").onclick();
   el("link").value = "https://draft.example/sub";
   await el("read").onclick();
   assert.equal(el("edit").hidden,false);
@@ -1769,8 +1772,10 @@ test("Figma parity: 订阅管理 presents a source overview before the editor", 
   assert.equal(text.includes("token-value"),false);
   assert.equal(text.includes("secret.example"),false);
   await el("subsAdd").onclick();
-  assert.equal(el("routerSourceManager").hidden,false);
-  assert.equal(el("edit").hidden,false);
+  assert.equal(el("morePage").hidden,false);
+  assert.equal(el("edit").hidden,true);
+  assert.equal(el("heading").textContent,"订阅链接");
+  assert.equal(el("subs").getAttribute("aria-current"),"page");
 });
 
 test("Figma parity: 分流规则 presents a rule-set table with update and edit actions", async () => {
@@ -3262,4 +3267,180 @@ test("RP-OPT-E: page safeProtocol matches backend displayNodeProtocol", async ()
   assert.match(rows[3], new RegExp(maxOk));
   assert.equal(rows[4].includes(tooLong), false);
   assert.match(rows[5], /vless/);
+});
+
+test("RP-INT-A: daily invalid add does not send router_source and shows mapped local message", async () => {
+  const {el, calls} = await session([routerState()]);
+  await el("subs").onclick();
+  await el("subsAddLink").onclick();
+  const cases = [
+    ["", "60", ""],
+    ["vless://11111111-2222-3333-4444-555555555555@node.invalid:443#raw-node-secret", "60", "11111111-2222-3333-4444-555555555555"],
+    ["ftp://fixture.invalid/sub?token=tok-secret", "60", "tok-secret"],
+    ["https://", "60", ""],
+    ["https://fixture.invalid/sub with space", "60", "fixture.invalid"],
+    ["https://fixture.invalid/sub#frag-secret", "60", "frag-secret"],
+    ["https://fixture.invalid/sub?token=ok-url", "", "ok-url"],
+    ["https://fixture.invalid/sub?token=ok-url", "4", "ok-url"],
+    ["https://fixture.invalid/sub?token=ok-url", "1441", "ok-url"],
+    ["https://fixture.invalid/sub?token=ok-url", "abc", "ok-url"],
+    ["https://fixture.invalid/sub?token=ok-url", "60.5", "ok-url"],
+  ];
+  const before = calls.length;
+  for (const [url, iv, secret] of cases) {
+    el("subUrl").value = url;
+    el("subInterval").value = iv;
+    await el("subAddBtn").onclick();
+    assert.equal(calls.length, before, "invalid add must send nothing for " + url + " / " + iv);
+    assert.equal(calls.some(c => c.Action === "router_source"), false);
+    assert.equal(el("morePage").hidden, false);
+    assert.equal(el("edit").hidden, true);
+    assert.equal(el("note").hidden, false);
+    assert.equal(el("note").className, "warn");
+    assert.match(el("note").textContent, /订阅名称或链接无效/);
+    assert.equal(el("note").textContent.includes("结果未确认"), false);
+    if (secret) assert.equal(el("note").textContent.includes(secret), false);
+    assert.equal(el("note").textContent.includes("raw-node-secret"), false);
+    assert.equal(el("note").textContent.includes("node.invalid"), false);
+    assert.equal(el("note").textContent.includes("fixture.invalid"), false);
+  }
+});
+
+test("RP-INT-A: 管理订阅, empty-state 管理订阅, and 高级：手工导入节点 open 订阅链接", async () => {
+  const router = await session([routerState()]);
+  await router.el("manage").onclick();
+  assert.equal(router.el("morePage").hidden, false);
+  assert.equal(router.el("edit").hidden, true);
+  assert.equal(router.el("heading").textContent, "订阅链接");
+  assert.equal(router.el("subs").getAttribute("aria-current"), "page");
+
+  await router.el("subsAdd").onclick();
+  assert.equal(router.el("morePage").hidden, false);
+  assert.equal(router.el("edit").hidden, true);
+  assert.equal(router.el("heading").textContent, "订阅链接");
+  assert.equal(router.el("subs").getAttribute("aria-current"), "page");
+
+  const empty = await session([paired]);
+  await empty.el("manage").onclick();
+  assert.equal(empty.el("morePage").hidden, false);
+  assert.equal(empty.el("edit").hidden, true);
+  assert.equal(empty.el("heading").textContent, "订阅链接");
+  assert.equal(empty.el("subs").getAttribute("aria-current"), "page");
+
+  await empty.el("navPrivacy").onclick();
+  await empty.el("emptySubs").onclick();
+  assert.equal(empty.el("morePage").hidden, false);
+  assert.equal(empty.el("edit").hidden, true);
+  assert.equal(empty.el("heading").textContent, "订阅链接");
+  assert.equal(empty.el("subs").getAttribute("aria-current"), "page");
+});
+
+test("RP-INT-A: daily add and update failures stay on 订阅链接 with mapped non-secret messages", async () => {
+  const codes = [
+    ["source_failed", 3],
+    ["feed_address", 3],
+    ["feed_connect", 3],
+    ["feed_certificate", 3],
+    ["feed_redirect", 3],
+    ["feed_denied", 3],
+    ["feed_status", 3],
+    ["feed_size", 3],
+    ["feed_incomplete", 3],
+    ["feed_encoding", 3],
+    ["feed_usage", 3],
+    ["feed_expired", 3],
+    ["feed_format", 3],
+    ["feed_nodes", 3],
+    ["incomplete", 3],
+    ["source_failed", 0],
+    ["router_source", 0],
+  ];
+  for (const [code, rev] of codes) {
+    const failed = routerState({Code: code, Revision: rev});
+    const addSess = await session([routerState(), failed]);
+    await addSess.el("subs").onclick();
+    await addSess.el("subsAddLink").onclick();
+    addSess.el("subUrl").value = "https://fixture.invalid/sub?token=do-not-echo&uuid=11111111-2222-3333-4444-555555555555";
+    addSess.el("subInterval").value = "60";
+    await addSess.el("subAddBtn").onclick();
+    for (let i = 0; i < 40 && !addSess.calls.some(c => c.Action === "router_source_add"); i++) await new Promise(r => setTimeout(r, 3));
+    await new Promise(r => setTimeout(r, 10));
+    assert.equal(addSess.calls.at(-1).Action, "router_source_add", code + "@" + rev);
+    assert.equal(addSess.el("morePage").hidden, false, code + "@" + rev);
+    assert.equal(addSess.el("edit").hidden, true, code + "@" + rev);
+    assert.equal(addSess.el("routeReview").hidden, true, code + "@" + rev);
+    assert.equal(addSess.el("subs").getAttribute("aria-current"), "page", code + "@" + rev);
+    assert.equal(addSess.el("note").hidden, false, code + "@" + rev);
+    assert.ok(addSess.el("note").textContent.length > 0, code + "@" + rev);
+    for (const secret of ["fixture.invalid", "do-not-echo", "11111111-2222-3333-4444-555555555555"]) {
+      assert.equal(addSess.el("note").textContent.includes(secret), false, code + " leaked " + secret);
+    }
+
+    const updSess = await session([routerState(), failed]);
+    await updSess.el("subs").onclick();
+    await updSess.el("subs-refresh-1").onclick();
+    for (let i = 0; i < 40 && !updSess.calls.some(c => c.Action === "observe_refresh"); i++) await new Promise(r => setTimeout(r, 3));
+    await new Promise(r => setTimeout(r, 10));
+    assert.equal(updSess.calls.at(-1).Action, "observe_refresh", "refresh " + code + "@" + rev);
+    assert.equal(updSess.el("morePage").hidden, false, "refresh " + code + "@" + rev);
+    assert.equal(updSess.el("edit").hidden, true, "refresh " + code + "@" + rev);
+    assert.equal(updSess.el("routeReview").hidden, true, "refresh " + code + "@" + rev);
+    assert.equal(updSess.el("subs").getAttribute("aria-current"), "page", "refresh " + code + "@" + rev);
+    assert.equal(updSess.el("note").hidden, false, "refresh " + code + "@" + rev);
+  }
+});
+
+test("RP-INT-A: successful daily add with router preview stays on 订阅链接 with confirm card", async () => {
+  const confirm = "d".repeat(32);
+  const preview = routerState({
+    Code: "preview",
+    Preview: {Confirm: confirm, Expires: Date.now() + 120000, Checked: true},
+    Router: {Confirm: confirm, Expires: Date.now() + 120000, Checked: true, SuggestedName: "日本专线"}
+  });
+  const {el, calls} = await session([routerState(), preview]);
+  await el("subs").onclick();
+  await el("subsAddLink").onclick();
+  el("subUrl").value = "https://fixture.invalid/feed";
+  el("subInterval").value = "60";
+  await el("subAddBtn").onclick();
+  for (let i = 0; i < 40 && !calls.some(c => c.Action === "router_source_add"); i++) await new Promise(r => setTimeout(r, 3));
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(calls.at(-1).Action, "router_source_add");
+  assert.equal(el("morePage").hidden, false);
+  assert.equal(el("routeReview").hidden, true);
+  assert.equal(el("edit").hidden, true);
+  assert.equal(el("heading").textContent, "订阅链接");
+  assert.equal(el("subs").getAttribute("aria-current"), "page");
+  assert.equal(el("subs-confirm").textContent, "确认并应用");
+  assert.equal(el("subs-discard").textContent, "放弃预览");
+  assert.match(flat(el("moreBody")), /待确认的变更/);
+  assert.match(flat(el("moreBody")), /已自动识别订阅名称：日本专线/);
+  assert.match(el("note").textContent, /已核对候选配置/);
+  assert.equal(el("note").textContent.includes("路由预览待处理"), false);
+});
+
+test("RP-INT-A: route form and route review highlight 路由配置", async () => {
+  const confirm = "e".repeat(32);
+  const preview = routerState({
+    Code: "preview",
+    Preview: {Confirm: confirm, Expires: Date.now() + 120000, Checked: true},
+    Router: {Confirm: confirm, Expires: Date.now() + 120000, Checked: true}
+  });
+  const {el} = await session([routerState(), preview]);
+  await el("route").onclick();
+  assert.equal(el("router").hidden, false);
+  assert.equal(el("route").getAttribute("aria-current"), "page");
+  assert.equal(el("home").getAttribute("aria-current"), null);
+  assert.equal(el("subs").getAttribute("aria-current"), null);
+
+  await el("read").onclick();
+  await el("route").onclick();
+  assert.equal(el("routeReview").hidden, false);
+  assert.equal(el("route").getAttribute("aria-current"), "page");
+  assert.equal(el("home").getAttribute("aria-current"), null);
+  assert.equal(el("subs").getAttribute("aria-current"), null);
+
+  await el("home").onclick();
+  assert.equal(el("route").getAttribute("aria-current"), null);
+  assert.equal(el("home").getAttribute("aria-current"), "page");
 });
