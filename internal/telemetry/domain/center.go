@@ -241,7 +241,8 @@ func memberLabel(s string) bool {
 // KnownEvent reports whether code is one of the stored ring values.
 func KnownEvent(code string) bool {
 	switch code {
-	case "start", "stop", "preview", "apply", "fail", "rollback", "network", "cancel", "delay", "refresh", "select", "auto", "measure":
+	case "start", "stop", "preview", "apply", "fail", "rollback", "network", "cancel", "delay", "refresh", "select", "auto", "measure",
+		"share_invalid", "router_source", "feed_address", "feed_connect", "feed_certificate", "feed_redirect", "feed_denied", "feed_status", "feed_size", "feed_incomplete", "feed_encoding", "feed_usage", "feed_expired", "feed_format", "feed_nodes", "source_failed":
 		return true
 	default:
 		return false
@@ -281,6 +282,10 @@ func EventCode(action, result string) (string, bool) {
 		}
 	}
 	switch result {
+	case "share_invalid", "router_source", "feed_address", "feed_connect", "feed_certificate", "feed_redirect", "feed_denied", "feed_status", "feed_size", "feed_incomplete", "feed_encoding", "feed_usage", "feed_expired", "feed_format", "feed_nodes", "source_failed":
+		return result, true
+	}
+	switch result {
 	case "preview":
 		if action == "rollback" || action == "router_rollback" {
 			return "rollback", true
@@ -303,10 +308,7 @@ func EventCode(action, result string) (string, bool) {
 	case "expired", "conflict", "engine_failed", "engine_memory", "precondition_failed", "save_failed", "source_failed", "check_failed", "unknown",
 		"http_denied", "start_first", "start_failed", "node_failed", "unsupported",
 		"router_rejected", "router_source", "router_node", "router_pool", "router_group",
-		"router_provider", "router_rule", "router_fallback", "router_dns", "router_listen",
-		"feed_address", "feed_connect", "feed_certificate", "feed_redirect", "feed_denied",
-		"feed_status", "feed_size", "feed_incomplete", "feed_encoding", "feed_usage",
-		"feed_expired", "feed_format", "feed_nodes":
+		"router_provider", "router_rule", "router_fallback", "router_dns", "router_listen":
 		return "fail", true
 	default:
 		return "", false

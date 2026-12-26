@@ -279,7 +279,7 @@ func (p *panel) saveEvents() {
 		return
 	}
 	raw, err := json.Marshal(p.events)
-	if err != nil || len(raw) == 0 || len(raw) > 4096 || bytes.Contains(raw, []byte("://")) {
+	if err != nil || len(raw) == 0 || len(raw) > 4096 || bytes.Contains(raw, []byte("://")) || bytes.Contains(raw, []byte("@")) {
 		return
 	}
 	path := filepath.Join(p.files.Home, "events")

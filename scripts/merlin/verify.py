@@ -118,7 +118,10 @@ def verify_center(blob):
     assert b"indexedDB" not in html and b"routepanel-enroll.asp" not in html
     assert b'id="pair"' not in html and b'id="enroll"' not in html
     assert_page_budget(html)
-    assert b'type="file"' in html
+    assert b'type="file"' not in html
+    assert b'id="loopbackPage"' in html and b'id="edit"' not in html
+    assert b'routerSourceManager' not in html
+    assert "手工导入节点".encode() not in html and b"Clash/Mihomo" not in html
     assert b'content="center-0.4.0"' in html and b"RoutePanel 0.4.0" in contents["install.sh"]
     for code in (b"feed_address", b"feed_connect", b"feed_certificate", b"feed_redirect", b"feed_denied",
                  b"feed_status", b"feed_size", b"feed_incomplete", b"feed_encoding", b"feed_usage",
