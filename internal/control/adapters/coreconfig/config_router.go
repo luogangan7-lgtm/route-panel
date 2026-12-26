@@ -48,7 +48,7 @@ var (
 		"AND,((IN-TYPE,TPROXY),(DST-PORT,3479)),REJECT",
 		"AND,((IN-TYPE,TPROXY),(DST-PORT,5349)),REJECT",
 		"AND,((IN-TYPE,TPROXY),(DST-PORT,19302-19309)),REJECT",
-		"AND,((IN-TYPE,REDIRECT),(DST-PORT,853)),REJECT",
+		"AND,((IN-TYPE,REDIR),(DST-PORT,853)),REJECT",
 		"AND,((IN-TYPE,TPROXY),(DST-PORT,853)),REJECT",
 		"AND,((IN-TYPE,TPROXY),(DST-PORT,443)),REJECT",
 	}
@@ -105,7 +105,7 @@ func compileV2(root object, token string) (Bundle, error) {
 	if err != nil {
 		return Bundle{}, err
 	}
-	providers, err := compileSourcesV2(root["sources"], mixed, controller, redir, tproxy, router, allowHTTP)
+	providers, err := compileSourcesV2(root["sources"], mixed, controller, redir, tproxy, router, allowHTTP, privacyGuard)
 	if err != nil {
 		return Bundle{}, err
 	}
@@ -195,7 +195,7 @@ func compileListen(value any, given bool, mixed, controller int) (bool, string, 
 	return allow, bind, redir, tproxy, tunOn, nil
 }
 
-func compileSourcesV2(value any, mixed, controller, redir, tproxy int, router, allowHTTP bool) (object, error) {
+func compileSourcesV2(value any, mixed, controller, redir, tproxy int, router, allowHTTP, privacyGuard bool) (object, error) {
 	sources, _ := value.([]any)
 	if len(sources) == 0 || len(sources) > 64 {
 		return nil, errors.New("invalid source count")
@@ -253,6 +253,9 @@ func compileSourcesV2(value any, mixed, controller, redir, tproxy int, router, a
 			}
 			if len(headers) > 0 {
 				provider["header"] = headers
+			}
+			if router && privacyGuard {
+				provider["override"] = object{"udp": true}
 			}
 			providers[key] = provider
 		default:

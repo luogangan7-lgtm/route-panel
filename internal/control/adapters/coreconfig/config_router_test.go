@@ -435,7 +435,7 @@ func TestRouterPrivacyGuard(t *testing.T) {
 		"AND,((IN-TYPE,TPROXY),(DST-PORT,3479)),REJECT",
 		"AND,((IN-TYPE,TPROXY),(DST-PORT,5349)),REJECT",
 		"AND,((IN-TYPE,TPROXY),(DST-PORT,19302-19309)),REJECT",
-		"AND,((IN-TYPE,REDIRECT),(DST-PORT,853)),REJECT",
+		"AND,((IN-TYPE,REDIR),(DST-PORT,853)),REJECT",
 		"AND,((IN-TYPE,TPROXY),(DST-PORT,853)),REJECT",
 		"AND,((IN-TYPE,TPROXY),(DST-PORT,443)),REJECT",
 	}
@@ -451,6 +451,14 @@ func TestRouterPrivacyGuard(t *testing.T) {
 		}
 		if string(base.Config) != string(off.Config) {
 			t.Fatal("privacyGuard=false altered compiled config")
+		}
+		var baseMap map[string]any
+		if err := json.Unmarshal(base.Config, &baseMap); err != nil {
+			t.Fatal(err)
+		}
+		feed := baseMap["proxy-providers"].(map[string]any)["src:feed"].(map[string]any)
+		if _, exists := feed["override"]; exists {
+			t.Fatalf("http provider unexpectedly emitted override without privacyGuard: %#v", feed["override"])
 		}
 	})
 	t.Run("prepended after leading rk-private and private IP-CIDR DIRECT rules", func(t *testing.T) {
@@ -472,6 +480,15 @@ func TestRouterPrivacyGuard(t *testing.T) {
 		rules := c["rules"].([]any)
 		if len(rules) < len(wantGuards)+1 || !reflect.DeepEqual(rules[:len(wantGuards)], wantGuards) || rules[len(wantGuards)] != "RULE-SET,ads,REJECT" {
 			t.Fatalf("unexpected guard placement: %#v", rules)
+		}
+		providers := c["proxy-providers"].(map[string]any)
+		feed := providers["src:feed"].(map[string]any)
+		if !reflect.DeepEqual(feed["override"], map[string]any{"udp": true}) {
+			t.Fatalf("http provider override = %#v, want udp=true", feed["override"])
+		}
+		home := providers["src:home"].(map[string]any)
+		if _, exists := home["override"]; exists {
+			t.Fatalf("inline provider unexpectedly emitted override: %#v", home["override"])
 		}
 	})
 	t.Run("rejected in loopback mode and for non-bool values", func(t *testing.T) {
