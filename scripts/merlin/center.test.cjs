@@ -3479,3 +3479,22 @@ test("RP-INT-C: daily share path rejects multiline, YAML, and HTTP without echo"
     assert.equal(el("note").textContent.includes(value),false);
   }
 });
+
+test("RP-INT-C follow-up: pasted share draft survives background status polling and manual recheck", async () => {
+  const share = "trojan://synthetic-pass@synthetic.invalid:443?sni=synthetic.invalid";
+  const {el, calls} = await session([routerState(), routerState(), routerState()]);
+  await el("subs").onclick();
+  await el("subsAddLink").onclick();
+  el("subShareLink").value = share;
+  const statuses = () => calls.filter(call => call.Action === "status").length;
+  for (let i = 0; i < 160 && statuses() < 2; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(statuses() >= 2, true, "background status sample should have run");
+  assert.equal(el("subShareLink").value, share, "background sample must preserve the pasted share draft");
+  assert.equal(el("note").textContent.includes(share), false, "share draft must not appear in the status note");
+  const before = statuses();
+  await el("read").onclick();
+  assert.equal(statuses(), before + 1, "manual status recheck should have run");
+  assert.equal(el("subShareLink").value, share, "manual recheck must preserve the pasted share draft");
+  assert.equal(el("note").textContent.includes(share), false, "share draft must not appear in the status note");
+});
