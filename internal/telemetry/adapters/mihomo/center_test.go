@@ -257,6 +257,10 @@ func TestCenterActions(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		if r.Method == http.MethodDelete && r.URL.Path == "/connections" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.Method == http.MethodPut {
 			body, _ := io.ReadAll(io.LimitReader(r.Body, 2048))
 			mu.Lock()
@@ -356,6 +360,283 @@ func TestCenterActions(t *testing.T) {
 	if strings.Contains(joined, "PUT /proxies/"+centerSentinel) {
 		t.Fatal("unlisted target was sent")
 	}
+	if !strings.Contains(joined, "DELETE /connections") {
+		t.Fatalf("switch did not flush connections: %s", joined)
+	}
+}
+
+func TestCenterSwitchFlushesConnections(t *testing.T) {
+	t.Run("select and auto flush on keep-alive", func(t *testing.T) {
+		var mu sync.Mutex
+		var ops []string
+		client := local(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "" && (r.Method == http.MethodPut || r.Method == http.MethodDelete) {
+				mu.Lock()
+				ops = append(ops, r.Method+" "+r.URL.Path)
+				mu.Unlock()
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			centerFixture(w, r)
+		})
+		if res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "select", Group: "manual", Node: "home:0"}); res.Code != "ok" {
+			t.Fatalf("select failed: %#v", res)
+		}
+		if res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "auto", Group: "ENTRY"}); res.Code != "ok" {
+			t.Fatalf("auto failed: %#v", res)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		want := []string{"PUT /proxies/manual", "DELETE /connections", "PUT /proxies/ENTRY", "DELETE /connections"}
+		if strings.Join(ops, ",") != strings.Join(want, ",") {
+			t.Fatalf("ops = %v, want %v", ops, want)
+		}
+	})
+	t.Run("flush opens fresh connection when PUT closes keep-alive", func(t *testing.T) {
+		var mu sync.Mutex
+		var ops []string
+		client := local(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "" && r.Method == http.MethodPut {
+				mu.Lock()
+				ops = append(ops, r.Method+" "+r.URL.Path)
+				mu.Unlock()
+				w.Header().Set("Connection", "close")
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if r.Header.Get("Authorization") != "" && r.Method == http.MethodDelete && r.URL.Path == "/connections" {
+				mu.Lock()
+				ops = append(ops, r.Method+" "+r.URL.Path)
+				mu.Unlock()
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			centerFixture(w, r)
+		})
+		if res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "select", Group: "manual", Node: "home:0"}); res.Code != "ok" {
+			t.Fatalf("select with closed keep-alive failed: %#v", res)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		want := []string{"PUT /proxies/manual", "DELETE /connections"}
+		if strings.Join(ops, ",") != strings.Join(want, ",") {
+			t.Fatalf("ops = %v, want %v", ops, want)
+		}
+	})
+	t.Run("transient DELETE failure keeps switch ok", func(t *testing.T) {
+		var flushed bool
+		client := local(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "" && r.Method == http.MethodPut {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if r.Header.Get("Authorization") != "" && r.Method == http.MethodDelete && r.URL.Path == "/connections" {
+				flushed = true
+				http.Error(w, "busy", http.StatusInternalServerError)
+				return
+			}
+			centerFixture(w, r)
+		})
+		if res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "select", Group: "manual", Node: "home:0"}); res.Code != "ok" {
+			t.Fatalf("switch should stay ok after PUT succeeded: %#v", res)
+		}
+		if !flushed {
+			t.Fatal("DELETE /connections was not attempted")
+		}
+	})
+	t.Run("failed PUT does not flush connections", func(t *testing.T) {
+		var flushed bool
+		client := local(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "" && r.Method == http.MethodPut {
+				http.Error(w, "bad", http.StatusInternalServerError)
+				return
+			}
+			if r.Method == http.MethodDelete {
+				flushed = true
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			centerFixture(w, r)
+		})
+		if res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "select", Group: "manual", Node: "home:0"}); res.Code != "http_status" {
+			t.Fatalf("failed PUT got %#v", res)
+		}
+		if flushed {
+			t.Fatal("DELETE /connections fired despite failed PUT")
+		}
+	})
+}
+
+func TestCenterAutoMultipleURLTestMembers(t *testing.T) {
+	var mu sync.Mutex
+	var ops []string
+	var putBody string
+	client := local(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			centerFixture(w, r)
+			return
+		}
+		if r.Method == http.MethodPut {
+			body, _ := io.ReadAll(io.LimitReader(r.Body, 2048))
+			mu.Lock()
+			ops = append(ops, r.Method+" "+r.URL.Path)
+			putBody = string(body)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method == http.MethodDelete {
+			mu.Lock()
+			ops = append(ops, r.Method+" "+r.URL.Path)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.URL.Path == "/group" {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"proxies":[
+				{"name":"entry","type":"Selector","now":"pool","all":["auto-share","auto","pool"]},
+				{"name":"auto-share","type":"URLTest","now":%q,"all":[%q]},
+				{"name":"auto","type":"URLTest","now":%q,"all":[%q,%q]},
+				{"name":"pool","type":"Selector","now":%q,"all":[%q,%q]}
+			]}`, centerNode, centerNode, centerOther, centerNode, centerOther, centerNode, centerNode, centerOther)
+			return
+		}
+		centerFixture(w, r)
+	})
+	res := client.CenterAct(t.Context(), domain.CenterOp{Kind: "auto", Group: "entry"})
+	if res.Code != "ok" {
+		t.Fatalf("auto with two URLTest members failed: %#v", res)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if putBody != `{"name":"auto-share"}` {
+		t.Fatalf("auto selected %s, want auto-share", putBody)
+	}
+	want := []string{"PUT /proxies/entry", "DELETE /connections"}
+	if strings.Join(ops, ",") != strings.Join(want, ",") {
+		t.Fatalf("ops = %v, want %v", ops, want)
+	}
+}
+
+func TestCenterCompatibleGroupsDoNotHideEntryNow(t *testing.T) {
+	t.Run("compatible group wrappers preserve entry NowState", func(t *testing.T) {
+		client := local(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") == "" {
+				centerFixture(w, r)
+				return
+			}
+			switch r.URL.Path {
+			case "/providers/proxies":
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"providers":{
+					"src:share":{"name":"src:share","type":"Proxy","vehicleType":"Inline","proxies":[{"name":%q,"type":"Vless","provider-name":"src:share","history":[{"time":"2026-12-16T00:00:01Z","delay":80}]}]},
+					"default":{"name":"default","type":"Proxy","vehicleType":"Compatible","proxies":[
+						{"name":"DIRECT","type":"Direct","provider-name":""},
+						{"name":"REJECT","type":"Reject","provider-name":""},
+						{"name":"entry","type":"Selector","provider-name":""},
+						{"name":"auto-share","type":"URLTest","provider-name":""},
+						{"name":"auto","type":"URLTest","provider-name":""},
+						{"name":"pool","type":"Selector","provider-name":""}
+					]},
+					"entry":{"name":"entry","type":"Proxy","vehicleType":"Compatible","proxies":[
+						{"name":"auto-share","type":"URLTest","provider-name":""},
+						{"name":"auto","type":"URLTest","provider-name":""},
+						{"name":"pool","type":"Selector","provider-name":""}
+					]}
+				}}`, centerNode)
+			case "/group":
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"proxies":[
+					{"name":"entry","type":"Selector","now":"auto-share","all":["auto-share","auto","pool"]},
+					{"name":"auto-share","type":"URLTest","now":%q,"all":[%q]},
+					{"name":"auto","type":"URLTest","now":%q,"all":[%q]},
+					{"name":"pool","type":"Selector","now":%q,"all":[%q]}
+				]}`, centerNode, centerNode, centerNode, centerNode, centerNode, centerNode)
+			default:
+				centerFixture(w, r)
+			}
+		})
+		got := client.Center(t.Context())
+		assertPrivate(t, "compatible-entry", got)
+		if got.Groups == nil || got.Groups.State != domain.Observed {
+			t.Fatalf("groups %#v", got.Groups)
+		}
+		var entry *domain.CenterGroup
+		for i := range got.Groups.Items {
+			if got.Groups.Items[i].ID == "entry" {
+				entry = &got.Groups.Items[i]
+			}
+		}
+		if entry == nil || entry.Now != "auto-share" || entry.NowState != domain.Observed {
+			t.Fatalf("entry group lost NowState due to Compatible wrappers: %#v", entry)
+		}
+	})
+	t.Run("real node colliding with group name stays unknown", func(t *testing.T) {
+		client := local(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") == "" {
+				centerFixture(w, r)
+				return
+			}
+			switch r.URL.Path {
+			case "/providers/proxies":
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"providers":{
+					"src:share":{"name":"src:share","type":"Proxy","vehicleType":"Inline","proxies":[{"name":"auto-share","type":"Vless","provider-name":"src:share"}]}
+				}}`)
+			case "/group":
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"proxies":[
+					{"name":"entry","type":"Selector","now":"auto-share","all":["auto-share"]},
+					{"name":"auto-share","type":"URLTest","now":"auto-share","all":["auto-share"]}
+				]}`)
+			default:
+				centerFixture(w, r)
+			}
+		})
+		got := client.Center(t.Context())
+		for _, g := range got.Groups.Items {
+			if g.ID == "entry" && g.NowState != domain.Unknown {
+				t.Fatalf("colliding real node must stay unknown: %#v", g)
+			}
+		}
+	})
+}
+
+func TestCenterExchangeRoundDeleteGuard(t *testing.T) {
+	var mu sync.Mutex
+	var deletes []string
+	client := local(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			mu.Lock()
+			deletes = append(deletes, r.RequestURI)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		centerFixture(w, r)
+	})
+	session, why := client.connect(t.Context())
+	if why != "" {
+		t.Fatal(why)
+	}
+	defer session.close()
+	for _, path := range []string{"/connections/123", "/proxies/manual", "/configs", "/connections?all=1", "/providers/proxies/src:home"} {
+		if got := session.round(http.MethodDelete, path, true, 1024, nil, nil, roundOpts{emptyOK: true}); got != "invalid" {
+			t.Fatalf("DELETE %s got %q, want invalid", path, got)
+		}
+	}
+	if got := session.round(http.MethodPost, "/connections", true, 1024, nil, nil, roundOpts{emptyOK: true}); got != "invalid" {
+		t.Fatalf("POST /connections got %q, want invalid", got)
+	}
+	if got := session.round(http.MethodDelete, "/connections", true, 1024, nil, nil, roundOpts{emptyOK: true}); got != "" {
+		t.Fatalf("DELETE /connections got %q, want ok", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(deletes) != 1 || deletes[0] != "/connections" {
+		t.Fatalf("unexpected DELETE requests: %v", deletes)
+	}
 }
 
 func TestCenterDuplicateNodeNameResolvesInsideGroup(t *testing.T) {
@@ -440,6 +721,10 @@ func TestCenterSpacedNodeNameStaysSelectable(t *testing.T) {
 	client := local(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "" {
 			centerFixture(w, r)
+			return
+		}
+		if r.Method == http.MethodDelete && r.URL.Path == "/connections" {
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		if r.Method == http.MethodPut {

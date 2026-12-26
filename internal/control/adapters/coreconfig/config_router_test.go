@@ -342,3 +342,146 @@ func TestRouterSourceDisplayMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestRouterNodeDefaultUDP(t *testing.T) {
+	const testUUID = "11111111-2222-3333-4444-555555555555"
+	profile := fmt.Sprintf(`{"version":2,"mode":"router","mixedPort":17890,"controllerPort":19090,"sources":[{"id":"home","type":"inline","nodes":[
+		{"name":"ss-default","type":"ss","server":"ss.example","port":8388,"cipher":"aes-256-gcm","password":"p"},
+		{"name":"ss-off","type":"ss","server":"ss.example","port":8389,"cipher":"aes-256-gcm","password":"p","udp":false},
+		{"name":"trojan-default","type":"trojan","server":"tr.example","port":443,"password":"p"},
+		{"name":"vless-default","type":"vless","server":"vl.example","port":443,"uuid":%q,"network":"ws","ws-opts":{"path":"/ws"}},
+		{"name":"vless-off","type":"vless","server":"vl.example","port":8443,"uuid":%q,"udp":false},
+		{"name":"vmess-default","type":"vmess","server":"vm.example","port":443,"uuid":%q},
+		{"name":"anytls-default","type":"anytls","server":"at.example","port":443,"password":"p"},
+		{"name":"anytls-off","type":"anytls","server":"at.example","port":8443,"password":"p","udp":false}
+	]}],"pools":[{"id":"manual","type":"select","sources":["home"]}],"fallback":"manual"}`, testUUID, testUUID, testUUID)
+
+	c := compileFixture(t, profile)
+	payload := c["proxy-providers"].(map[string]any)["src:home"].(map[string]any)["payload"].([]any)
+	gotUDP := map[string]any{}
+	for _, raw := range payload {
+		node := raw.(map[string]any)
+		gotUDP[node["name"].(string)] = node["udp"]
+	}
+	wantUDP := map[string]any{
+		"node:home:ss-default":     true,
+		"node:home:ss-off":         false,
+		"node:home:trojan-default": true,
+		"node:home:vless-default":  true,
+		"node:home:vless-off":      false,
+		"node:home:vmess-default":  true,
+		"node:home:anytls-default": true,
+		"node:home:anytls-off":     false,
+	}
+	if !reflect.DeepEqual(gotUDP, wantUDP) {
+		t.Fatalf("router node udp = %#v, want %#v", gotUDP, wantUDP)
+	}
+	for _, bad := range []string{`"udp":"true"`, `"udp":1`} {
+		for _, node := range []string{
+			fmt.Sprintf(`{"name":"n","type":"ss","server":"ss.example","port":8388,"cipher":"aes-256-gcm","password":"p",%s}`, bad),
+			fmt.Sprintf(`{"name":"n","type":"trojan","server":"tr.example","port":443,"password":"p",%s}`, bad),
+			fmt.Sprintf(`{"name":"n","type":"vless","server":"vl.example","port":443,"uuid":%q,%s}`, testUUID, bad),
+			fmt.Sprintf(`{"name":"n","type":"vmess","server":"vm.example","port":443,"uuid":%q,%s}`, testUUID, bad),
+			fmt.Sprintf(`{"name":"n","type":"anytls","server":"at.example","port":443,"password":"p",%s}`, bad),
+		} {
+			raw := fmt.Sprintf(`{"version":2,"mode":"router","mixedPort":17890,"controllerPort":19090,"sources":[{"id":"home","type":"inline","nodes":[%s]}],"pools":[{"id":"manual","type":"select","sources":["home"]}],"fallback":"manual"}`, node)
+			rejected(t, []byte(raw), token)
+		}
+	}
+	// Loopback mode keeps v1 compileNode untouched (no default udp injected; rejects udp on ss/trojan/vless/vmess).
+	loopDefault := fmt.Sprintf(`{"version":2,"mode":"loopback","mixedPort":17890,"controllerPort":19090,"sources":[{"id":"home","type":"inline","nodes":[
+		{"name":"ss-loop","type":"ss","server":"ss.example","port":8388,"cipher":"aes-256-gcm","password":"p"},
+		{"name":"vless-loop","type":"vless","server":"vl.example","port":443,"uuid":%q},
+		{"name":"anytls-loop","type":"anytls","server":"at.example","port":443,"password":"p"}
+	]}],"pools":[{"id":"manual","type":"select","sources":["home"]}],"fallback":"manual"}`, testUUID)
+	lc := compileFixture(t, loopDefault)
+	for _, raw := range lc["proxy-providers"].(map[string]any)["src:home"].(map[string]any)["payload"].([]any) {
+		node := raw.(map[string]any)
+		if _, exists := node["udp"]; exists {
+			t.Fatalf("loopback mode unexpectedly injected udp on %s", node["name"])
+		}
+	}
+	loopReject := `{"version":2,"mode":"loopback","mixedPort":17890,"controllerPort":19090,"sources":[{"id":"home","type":"inline","nodes":[{"name":"ss-loop","type":"ss","server":"ss.example","port":8388,"cipher":"aes-256-gcm","password":"p","udp":true}]}],"pools":[{"id":"manual","type":"select","sources":["home"]}],"fallback":"manual"}`
+	rejected(t, []byte(loopReject), token)
+}
+
+func TestRouterDNSFakeIPFilter(t *testing.T) {
+	redir := compileFixture(t, routerFixture)["dns"].(map[string]any)
+	for _, key := range []string{"fake-ip-range", "fake-ip-filter-mode", "fake-ip-filter"} {
+		if _, exists := redir[key]; exists {
+			t.Fatalf("redir-host must not emit %s", key)
+		}
+	}
+	fakeProfile := strings.Replace(routerFixture, `"enhancedMode":"redir-host"`, `"enhancedMode":"fake-ip"`, 1)
+	fakeDNS := compileFixture(t, fakeProfile)["dns"].(map[string]any)
+	if fakeDNS["fake-ip-range"] != "198.18.0.1/16" {
+		t.Fatalf("fake-ip-range = %v", fakeDNS["fake-ip-range"])
+	}
+	if fakeDNS["fake-ip-filter-mode"] != "blacklist" {
+		t.Fatalf("fake-ip-filter-mode = %v", fakeDNS["fake-ip-filter-mode"])
+	}
+	wantFilter := []any{
+		"*.lan", "*.local", "localhost.ptlogin2.qq.com", "+.msftconnecttest.com", "+.msftncsi.com",
+		"time.*.com", "time.*.gov", "time.*.edu.cn", "time.*.apple.com", "ntp.*.com", "+.ntp.org.cn",
+	}
+	if !reflect.DeepEqual(fakeDNS["fake-ip-filter"], wantFilter) {
+		t.Fatalf("fake-ip-filter = %#v, want %#v", fakeDNS["fake-ip-filter"], wantFilter)
+	}
+}
+
+func TestRouterPrivacyGuard(t *testing.T) {
+	wantGuards := []any{
+		"AND,((IN-TYPE,TPROXY),(DST-PORT,3478)),REJECT",
+		"AND,((IN-TYPE,TPROXY),(DST-PORT,3479)),REJECT",
+		"AND,((IN-TYPE,TPROXY),(DST-PORT,5349)),REJECT",
+		"AND,((IN-TYPE,TPROXY),(DST-PORT,19302-19309)),REJECT",
+		"AND,((IN-TYPE,REDIRECT),(DST-PORT,853)),REJECT",
+		"AND,((IN-TYPE,TPROXY),(DST-PORT,853)),REJECT",
+		"AND,((IN-TYPE,TPROXY),(DST-PORT,443)),REJECT",
+	}
+	t.Run("omitted and false produce identical bytes", func(t *testing.T) {
+		base, err := Compile([]byte(routerFixture), token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		offRaw := strings.Replace(routerFixture, `"mode":"router"`, `"mode":"router","privacyGuard":false`, 1)
+		off, err := Compile([]byte(offRaw), token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(base.Config) != string(off.Config) {
+			t.Fatal("privacyGuard=false altered compiled config")
+		}
+	})
+	t.Run("prepended after leading rk-private and private IP-CIDR DIRECT rules", func(t *testing.T) {
+		profile := `{"version":2,"mode":"router","privacyGuard":true,"mixedPort":17890,"controllerPort":19090,"sources":[{"id":"home","type":"inline","nodes":[{"name":"n1","type":"socks5","server":"127.0.0.1","port":19191}]}],"pools":[{"id":"manual","type":"select","sources":["home"]}],"ruleProviders":[{"id":"rk-private","behavior":"domain","format":"mrs","url":"https://127.0.0.1/p.mrs","interval":86400},{"id":"rk-direct","behavior":"domain","format":"mrs","url":"https://127.0.0.1/d.mrs","interval":86400},{"id":"rk-cn-ip","behavior":"ipcidr","format":"mrs","url":"https://127.0.0.1/c.mrs","interval":86400}],"rules":[{"type":"RULE-SET","value":"rk-private","target":"DIRECT"},{"type":"IP-CIDR","value":"192.168.0.0/16","target":"DIRECT"},{"type":"RULE-SET","value":"rk-direct","target":"DIRECT"},{"type":"RULE-SET","value":"rk-cn-ip","target":"DIRECT"}],"fallback":"manual"}`
+		c := compileFixture(t, profile)
+		want := []any{
+			"RULE-SET,rk-private,DIRECT",
+			"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+		}
+		want = append(want, wantGuards...)
+		want = append(want, "RULE-SET,rk-direct,DIRECT", "RULE-SET,rk-cn-ip,DIRECT,no-resolve", "MATCH,manual")
+		if !reflect.DeepEqual(c["rules"], want) {
+			t.Fatalf("rules = %#v, want %#v", c["rules"], want)
+		}
+	})
+	t.Run("prepended first when no leading private rules exist", func(t *testing.T) {
+		onRaw := strings.Replace(routerFixture, `"mode":"router"`, `"mode":"router","privacyGuard":true`, 1)
+		c := compileFixture(t, onRaw)
+		rules := c["rules"].([]any)
+		if len(rules) < len(wantGuards)+1 || !reflect.DeepEqual(rules[:len(wantGuards)], wantGuards) || rules[len(wantGuards)] != "RULE-SET,ads,REJECT" {
+			t.Fatalf("unexpected guard placement: %#v", rules)
+		}
+	})
+	t.Run("rejected in loopback mode and for non-bool values", func(t *testing.T) {
+		loopOn := `{"version":2,"mode":"loopback","privacyGuard":true,"mixedPort":17890,"controllerPort":19090,"sources":[{"id":"home","type":"inline","nodes":[{"name":"n1","type":"socks5","server":"127.0.0.1","port":19191}]}],"pools":[{"id":"manual","type":"select","sources":["home"]}],"fallback":"manual"}`
+		rejected(t, []byte(loopOn), token)
+		loopOff := strings.Replace(loopOn, `"privacyGuard":true`, `"privacyGuard":false`, 1)
+		rejected(t, []byte(loopOff), token)
+		for _, bad := range []string{`"privacyGuard":"true"`, `"privacyGuard":1`, `"privacyGuard":null`} {
+			raw := strings.Replace(routerFixture, `"mode":"router"`, `"mode":"router",`+bad, 1)
+			rejected(t, []byte(raw), token)
+		}
+	})
+}
