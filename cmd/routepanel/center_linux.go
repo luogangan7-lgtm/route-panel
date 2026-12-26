@@ -363,6 +363,7 @@ func removeCenterWithReclaim(f center.Files, net networkLifecycle, stopped func(
 	if blocked == nil || blocked() {
 		return false
 	}
+	waitOrphanManagerExit(f.Run)
 	return removeCenter(f, net, stopped)
 }
 

@@ -4,13 +4,45 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/center"
+	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/standalone"
 )
+
+func TestPanelFirewallRestoreRetriesWhenAppliedPanelMissing(t *testing.T) {
+	root := t.TempDir()
+	home, run := filepath.Join(root, "home"), filepath.Join(root, "run")
+	if err := os.Mkdir(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(run, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f := center.Files{Home: home, Run: run}
+	if err := f.StageRouter("", center.RouterRecord{Change: "generation", Applied: true, Profile: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if firewallRestoreMissingPanel(f, standalone.Reply{LastChange: "generation"}, nil) {
+		t.Fatal("applied router with missing panel must retry")
+	}
+	if !firewallRestoreMissingPanel(f, standalone.Reply{}, nil) {
+		t.Fatal("idle service should remain stopped")
+	}
+	if firewallRestoreMissingPanel(f, standalone.Reply{}, os.ErrPermission) {
+		t.Fatal("unreadable status must fail closed")
+	}
+	if err := f.SetRouterApplied("generation", false); err != nil {
+		t.Fatal(err)
+	}
+	if !firewallRestoreMissingPanel(f, standalone.Reply{LastChange: "generation"}, nil) {
+		t.Fatal("stopped router should not restart")
+	}
+}
 
 func TestPanelBootRestoreRejectsUnreadableState(t *testing.T) {
 	oldWait, oldPoll := bootInspectWait, bootInspectPoll
