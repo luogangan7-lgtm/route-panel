@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/routernet"
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/standalone"
 	"github.com/luogangan7-lgtm/route-panel/internal/subscriptions/adapters/provider"
+	"github.com/luogangan7-lgtm/route-panel/internal/subscriptions/application"
 )
 
 // Ports match the version-1 loopback profile. Nothing in the document can move
@@ -30,6 +32,8 @@ const (
 	routerMixed      = 28741
 	routerController = 28742
 )
+
+var routerShareScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 
 // networkLifecycle is the seam for a later routernet adapter. A nil value
 // fails closed with network_unavailable and does not change routes or boot
@@ -430,7 +434,7 @@ func (p *panel) attachRouter(change string) string {
 func routerRevision(action string, routerDraft bool) bool {
 	switch action {
 	case "router_preview", "router_apply", "router_cancel", "router_rollback", "router_start", "router_stop",
-		"router_source_add", "router_source_remove", "router_source_rename", "router_pool_set", "router_rule_add", "router_rule_chain", "router_auto_enable", "router_use_source", "router_use_group", "router_memory_fix", "router_conflict_fix":
+		"router_source_add", "router_share_add", "router_source_remove", "router_source_rename", "router_pool_set", "router_rule_add", "router_rule_chain", "router_auto_enable", "router_use_source", "router_use_group", "router_memory_fix", "router_conflict_fix":
 		return true
 	case "apply", "rollback", "cancel", "start", "stop":
 		return routerDraft
@@ -626,6 +630,8 @@ func (p *panel) routerCommand(c panelCommand, prev standalone.Reply) string {
 		return p.routerPreview(c, prev)
 	case "router_source_add":
 		return p.routerSourceAdd(c, prev)
+	case "router_share_add":
+		return p.routerShareAdd(c, prev)
 	case "router_source_remove":
 		return p.routerSourceRemove(c, prev)
 	case "router_source_rename":
@@ -649,6 +655,74 @@ func (p *panel) routerCommand(c panelCommand, prev standalone.Reply) string {
 	default:
 		return "conflict"
 	}
+}
+
+// routerShareAdd turns exactly one pasted share URI into a one-node inline source.
+// It never treats the share URI as an HTTP feed and preserves the confirmed profile.
+func (p *panel) routerShareAdd(c panelCommand, prev standalone.Reply) string {
+	link := strings.TrimSpace(c.ShareLink)
+	if link == "" || len(link) > 8192 || strings.ContainsAny(link, "\r\n") || !routerShareScheme.MatchString(link) {
+		return "share_invalid"
+	}
+	if strings.HasPrefix(strings.ToLower(link), "http://") || strings.HasPrefix(strings.ToLower(link), "https://") {
+		return "share_invalid"
+	}
+	feed, err := provider.ImportFeed(application.SourceRevision{Source: "share", Revision: prev.Revision + 1}, []byte(link))
+	if err != nil || feed == nil || feed.Excluded() != 0 || len(feed.Protocol(0)) == 0 {
+		return "share_invalid"
+	}
+	node, err := feed.PrivateNode(p.ctx, 0)
+	if err != nil || !json.Valid(node) {
+		return "share_invalid"
+	}
+	var fields map[string]any
+	if json.Unmarshal(node, &fields) != nil || len(fields) == 0 {
+		return "share_invalid"
+	}
+	// Provider display names are untrusted; the compiler receives a fixed name.
+	fields["name"] = "share-node"
+	node, err = json.Marshal(fields)
+	if err != nil {
+		return "share_invalid"
+	}
+	rec, err := p.files.Router(prev.LastChange)
+	if err != nil || rec.Change == "" {
+		return "conflict"
+	}
+	var prof routerProfile
+	if json.Unmarshal(rec.Profile, &prof) != nil {
+		return "unknown"
+	}
+	var sources []json.RawMessage
+	if json.Unmarshal(prof.Sources, &sources) != nil || len(sources) >= 64 {
+		return "router_source"
+	}
+	used := make(map[string]bool, len(sources))
+	for _, raw := range sources {
+		var source struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(raw, &source) == nil {
+			used[source.ID] = true
+		}
+	}
+	id := "share"
+	for i := 2; used[id]; i++ {
+		id = "share-" + strconv.Itoa(i)
+	}
+	source, err := json.Marshal(map[string]any{"id": id, "type": "inline", "nodes": []json.RawMessage{node}})
+	if err != nil {
+		return "unknown"
+	}
+	sources = append(sources, source)
+	prof.Sources, err = json.Marshal(sources)
+	if err != nil {
+		return "unknown"
+	}
+	if next, enabled := p.routerDefaultAutoCached(prof, id, prev.Revision, prev.PID); enabled {
+		prof = next
+	}
+	return p.routerSourcePreview(prof, rec.Boot, false, prev)
 }
 
 func (p *panel) routerCancel(confirm string) string {

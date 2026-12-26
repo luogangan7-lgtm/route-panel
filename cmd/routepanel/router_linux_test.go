@@ -22,6 +22,8 @@ import (
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/center"
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/coreconfig"
 	"github.com/luogangan7-lgtm/route-panel/internal/control/adapters/standalone"
+	"github.com/luogangan7-lgtm/route-panel/internal/subscriptions/adapters/provider"
+	"github.com/luogangan7-lgtm/route-panel/internal/subscriptions/application"
 )
 
 func assertClean(t *testing.T, label, text string) {
@@ -1618,5 +1620,104 @@ func TestRouterDefaultAutoAddsURLTestOnlyWhenMissing(t *testing.T) {
 	}
 	if _, again := routerDefaultAuto(next, "home"); again {
 		t.Fatal("an existing url-test pool must not be replaced")
+	}
+}
+
+func TestRouterShareParserProtocols(t *testing.T) {
+	accepted := []string{
+		"ss://YWVzLTI1Ni1nY206cGFzcw==@8.8.8.8:8388#synthetic",
+		"trojan://pass@8.8.8.8:443?sni=edge.example",
+		"hysteria2://pass@8.8.8.8:443?sni=edge.example",
+		"hy2://pass@8.8.8.8:443?sni=edge.example",
+		"tuic://11111111-2222-3333-4444-555555555555:pass@8.8.8.8:443?sni=edge.example",
+		"vless://11111111-2222-3333-4444-555555555555@8.8.8.8:443?security=tls&type=tcp&sni=edge.example&encryption=none",
+		"vmess://eyJ2IjoiMiIsInBzIjoic3ludGhldGljIiwiYWRkIjoiOC44LjguOCIsInBvcnQiOiI0NDMiLCJpZCI6IjExMTExMTExLTIyMjItMzMzMy00NDQ0LTU1NTU1NTU1NTU1NSIsImFpZCI6IjAiLCJzY3kiOiJhdXRvIiwibmV0Ijoid3MiLCJ0eXBlIjoibm9uZSIsImhvc3QiOiJlZGdlLmV4YW1wbGUiLCJwYXRoIjoiL3dzIiwidGxzIjoidGxzIiwic25pIjoiZWRnZS5leGFtcGxlIn0=",
+		"vmess://11111111-2222-3333-4444-555555555555@8.8.8.8:443?security=tls&type=ws&path=%2Fws",
+		"anytls://pass@8.8.8.8:443?sni=edge.example",
+		"vless://11111111-2222-3333-4444-555555555555@8.8.8.8:443?security=tls&type=ws&path=%2Fws&sni=edge.example&encryption=none",
+	}
+	for i, link := range accepted {
+		feed, err := provider.ImportFeed(application.SourceRevision{Source: "home", Revision: 1}, []byte(link))
+		if err != nil || feed == nil || feed.Excluded() != 0 || len(feed.Protocol(0)) == 0 {
+			t.Fatalf("accepted fixture %d rejected", i)
+		}
+		node, err := feed.PrivateNode(context.Background(), 0)
+		if err != nil || !json.Valid(node) || bytes.Contains(node, []byte("rules")) || bytes.Contains(node, []byte("dns")) {
+			t.Fatalf("fixture %d did not produce node-only JSON", i)
+		}
+		if _, err := makeProfile(node); err != nil {
+			t.Fatalf("fixture %d failed compiler preflight", i)
+		}
+	}
+	for i, link := range []string{
+		"https://feed.example/sub?token=synthetic",
+		"trojan://pass@8.8.8.8:443?insecure=1",
+		"mieru://pass@8.8.8.8:443",
+		"hysteria://pass@8.8.8.8:443",
+		"ssr://synthetic",
+		"http://user:pass@127.0.0.1:8080",
+		"socks5://user:pass@127.0.0.1:1080",
+		"vless://11111111-2222-3333-4444-555555555555@8.8.8.8:443?type=grpc&security=tls",
+		"vless://11111111-2222-3333-4444-555555555555@8.8.8.8:443?type=h2&security=tls",
+		"vless://11111111-2222-3333-4444-555555555555@8.8.8.8:443?type=httpupgrade&security=tls",
+		"vless://11111111-2222-3333-4444-555555555555@8.8.8.8:443?type=xhttp&security=tls",
+		"hysteria2://pass@8.8.8.8:443?ports=20000-30000",
+		"hysteria2://pass@8.8.8.8:443?realm=synthetic",
+		"ss://aes-256-gcm:pass@8.8.8.8:8388?plugin=obfs",
+		"trojan://pass@8.8.8.8:443?unknown=synthetic",
+	} {
+		feed, err := provider.ImportFeed(application.SourceRevision{Source: "home", Revision: 1}, []byte(link))
+		if err == nil && feed != nil {
+			t.Fatalf("unsupported share fixture %d accepted", i)
+		}
+	}
+}
+
+func TestRouterShareAddPreservesOnlyOneNodeAndPreviews(t *testing.T) {
+	eng := &memEngine{}
+	p := testPanel(t, eng, &memNet{})
+	confirm := previewRouter(t, p, richRouter("https://127.0.0.1/sub?token=SYNTHETIC-URL", false, false), false, 0)
+	if code := p.execute(panelCommand{Action: "router_apply", Confirm: confirm, Revision: 0}); code != "applied" {
+		t.Fatal(code)
+	}
+	link := "vless://11111111-2222-3333-4444-555555555555@8.8.8.8:443?security=tls&type=ws&path=%2Fws&sni=edge.example&encryption=none"
+	if code := p.execute(panelCommand{Action: "router_share_add", ShareLink: link, Revision: 1}); code != "preview" || p.router == nil {
+		t.Fatalf("share preview: %s", code)
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(p.router.profile, &doc) != nil {
+		t.Fatal("preview profile is not JSON")
+	}
+	var sources []struct {
+		ID    string           `json:"id"`
+		Type  string           `json:"type"`
+		URL   string           `json:"url"`
+		Nodes []map[string]any `json:"nodes"`
+	}
+	if json.Unmarshal(doc["sources"], &sources) != nil {
+		t.Fatal("sources missing")
+	}
+	var found bool
+	for _, src := range sources {
+		if src.ID == "share" {
+			found = true
+			if src.Type != "inline" || src.URL != "" || len(src.Nodes) != 1 || src.Nodes[0]["name"] != "share-node" || src.Nodes[0]["type"] != "vless" {
+				t.Fatalf("share source leaked non-node content: %#v", src)
+			}
+		}
+	}
+	if !found || !bytes.Contains(p.router.profile, []byte(`"rules"`)) || !bytes.Contains(p.router.profile, []byte(`"dns"`)) {
+		t.Fatal("share was not added while preserving router profile")
+	}
+	for _, rejected := range []string{
+		"https://feed.example/sub?token=synthetic",
+		"ss://a@8.8.8.8:8388\ntrojan://b@8.8.8.8:443",
+		"proxies:\n  - name: synthetic\n    type: trojan\nrules: []\ndns: {}",
+		"trojan://pass@8.8.8.8:443?insecure=1",
+		"mieru://pass@8.8.8.8:443",
+	} {
+		if got := p.execute(panelCommand{Action: "router_share_add", ShareLink: rejected, Revision: 1}); got != "share_invalid" {
+			t.Fatalf("reject result %s", got)
+		}
 	}
 }
