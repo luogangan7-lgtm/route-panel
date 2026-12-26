@@ -19,6 +19,7 @@ const sampleHy = "hy2://test%3Aword@sample.example.org/?sni=test.example.org&ins
 const sampleSS = "ss://YWVzLTI1Ni1nY206c2FtcGxl@sample.example.org:8080#Test"
 const sampleTrojan = "trojan://sample%3Apass@sample.example.org:443?security=tls&type=tcp&sni=test.example.org"
 const sampleV = "vless://" + shareID + "@sample.example.org:8443?encryption=none&security=tls&type=tcp&sni=test.example.org"
+const sampleAnyTLS = "anytls://fixture-pass@sample.example.org/?sni=test.example.org"
 const vmessSample = `{"v":"2","ps":"HiddenSample","add":"sample.example.org","port":"443","id":"` + shareID + `","aid":"0","scy":"auto","net":"tcp","type":"none","host":"","path":"","tls":"tls","sni":"test.example.org","alpn":"h2,http/1.1"}`
 
 func TestShareFeed(t *testing.T) {
@@ -50,6 +51,57 @@ func TestShareFeed(t *testing.T) {
 				t.Fatal("original TLS name missing")
 			}
 		}
+	}
+}
+
+func TestShareTransports(t *testing.T) {
+	legacySS := "ss://" + base64.RawStdEncoding.EncodeToString([]byte("aes-128-gcm:fixture-pass@sample.example.org:443"))
+	vmessTCP := "vmess://" + shareID + "@sample.example.org:443?security=tls&encryption=auto"
+	cases := []struct {
+		name, link, kind, network string
+		port                      int
+		tls                       any
+	}{
+		{"ss SIP002", sampleSS, "ss", "", 8080, nil},
+		{"ss legacy", legacySS, "ss", "", 443, nil},
+		{"trojan", sampleTrojan, "trojan", "", 443, nil},
+		{"hysteria2", "hysteria2://fixture-pass@sample.example.org:443?sni=test.example.org", "hysteria2", "", 443, nil},
+		{"hy2", sampleHy, "hysteria2", "", 443, nil},
+		{"tuic v5", "tuic://" + shareID + ":fixture-pass@sample.example.org:443?alpn=h3", "tuic", "", 443, nil},
+		{"vless tcp tls", sampleV, "vless", "tcp", 8443, true},
+		{"vless ws tls", "vless://" + shareID + "@sample.example.org:443?security=tls&type=ws&path=%2Fsocket&host=edge.example.org", "vless", "ws", 443, true},
+		{"vmess tcp tls", vmessTCP, "vmess", "", 443, true},
+		{"vmess ws tls", "vmess://" + shareID + "@sample.example.org:443?security=tls&type=ws&path=%2Fsocket&host=edge.example.org", "vmess", "ws", 443, true},
+		{"vmess ws explicit tls false", "vmess://" + shareID + "@sample.example.org:443?security=none&type=ws&path=%2Fsocket", "vmess", "ws", 443, false},
+		{"anytls default port", sampleAnyTLS, "anytls", "", 443, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := parseFeed("home", []byte(tc.link))
+			if f == nil || len(f.nodes) != 1 || f.Protocol(0) != tc.kind {
+				t.Fatal("share was not accepted")
+			}
+			node, err := f.node(0, netip.MustParseAddr("8.8.4.4"))
+			var m map[string]any
+			if err != nil || json.Unmarshal(node, &m) != nil || m["type"] != tc.kind || m["port"] != float64(tc.port) {
+				t.Fatalf("share was not normalized: %v", err)
+			}
+			if tc.network != "" && m["network"] != tc.network {
+				t.Fatal("network was not normalized")
+			}
+			if tc.tls != nil && m["tls"] != tc.tls {
+				t.Fatal("TLS setting was not preserved")
+			}
+			if tc.name == "vmess ws explicit tls false" && !f.risk[0] {
+				t.Fatal("insecure transport risk was not retained")
+			}
+			if tc.kind == "anytls" && (m["password"] != "fixture-pass" || m["sni"] != "test.example.org") {
+				t.Fatal("AnyTLS fields were not normalized")
+			}
+			if tc.network == "ws" && m["ws-opts"] == nil {
+				t.Fatal("WebSocket options were not normalized")
+			}
+		})
 	}
 }
 
@@ -114,6 +166,9 @@ func TestRejectBadShares(t *testing.T) {
 		"tuic://" + shareID + "@sample.org:443", "http://upstream.example.org/path", vm(base64.StdEncoding.EncodeToString([]byte(sampleSS))),
 		"vmess://" + shareID + "@sample.org:443?security=tls&encryption=none", vm(strings.Replace(vmessSample, "auto", "none", 1)),
 		"hy2://%FF@sample.org:443", "trojan://test@sample.org:443?type=ws",
+		"ssr://fixture", "hysteria://fixture@sample.example.org:443", "socks5://fixture@sample.example.org:1080", "http://fixture@sample.example.org:8080",
+		"vless://" + shareID + "@sample.example.org:443?security=tls&type=grpc&serviceName=x",
+		"anytls://fixture-pass@sample.example.org:443?insecure=1",
 		base64.StdEncoding.EncodeToString([]byte(base64.StdEncoding.EncodeToString([]byte(sampleSS)))), strings.Repeat(sampleSS+"\n", 257),
 	} {
 		if parseFeed("travel", []byte(v)) != nil {

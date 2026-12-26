@@ -117,7 +117,7 @@ func parseShare(link string) map[string]any {
 		kind = "hysteria2"
 	}
 	m := map[string]any{"type": kind, "server": host, "port": port}
-	if hasPass && kind != "tuic" && kind != "hysteria2" {
+	if hasPass && kind != "tuic" && kind != "hysteria2" && kind != "anytls" {
 		return nil
 	}
 	switch kind {
@@ -127,6 +127,11 @@ func parseShare(link string) map[string]any {
 		}
 		if hasPass {
 			user += ":" + pass
+		}
+		m["password"] = user
+	case "anytls":
+		if u.Port() == "" {
+			m["port"] = 443
 		}
 		m["password"] = user
 	case "tuic":
@@ -151,7 +156,7 @@ func parseShare(link string) map[string]any {
 			for _, k := range []string{"flow", "pbk", "sid", "fp", "security"} {
 				delete(q, k)
 			}
-		} else if q["security"] != "tls" {
+		} else if q["security"] != "tls" && !(kind == "vmess" && q["security"] == "none" && q["type"] == "ws") {
 			return nil
 		}
 	default:
@@ -173,14 +178,20 @@ func parseShare(link string) map[string]any {
 				return nil
 			}
 		case "security":
-			if v != "tls" {
+			if v == "none" && kind == "vmess" && q["type"] == "ws" {
+				m["tls"] = false
+			} else if v != "tls" {
 				return nil
 			}
 		case "type":
-			if v != "tcp" || kind == "tuic" || kind == "hysteria2" {
+			if (v != "tcp" && v != "ws") || (v == "ws" && kind != "vless" && kind != "vmess") || kind == "tuic" || kind == "hysteria2" {
 				return nil
 			}
 			m["network"] = v
+		case "path", "host":
+			if (kind != "vless" && kind != "vmess") || q["type"] != "ws" {
+				return nil
+			}
 		case "encryption":
 			if kind == "vmess" {
 				m["cipher"] = v
@@ -192,6 +203,24 @@ func parseShare(link string) map[string]any {
 				return nil
 			}
 		default:
+			return nil
+		}
+	}
+	if kind == "vless" || kind == "vmess" {
+		if q["type"] == "ws" {
+			path, ok := q["path"]
+			if !ok || !wsPath.MatchString(path) {
+				return nil
+			}
+			options := map[string]any{"path": path}
+			if host, ok := q["host"]; ok {
+				if !publicName(host) {
+					return nil
+				}
+				options["headers"] = map[string]any{"Host": host}
+			}
+			m["ws-opts"] = options
+		} else if q["path"] != "" || q["host"] != "" {
 			return nil
 		}
 	}
