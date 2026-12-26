@@ -268,7 +268,7 @@ test("failed refresh keeps the saved source, form and HTTP confirmation", async 
   assert.equal(paths.filter(p => p==="/_api/").length,2);
   assert.equal(refresh.AllowHTTP,true);
   assert.equal(refresh.Action,"refresh");
-  assert.equal(el("edit").hidden,false);
+  assert.equal(el("loopbackPage").hidden,false);
   assert.equal(el("plain").hidden,true);
   assert.equal(el("source").textContent,"家庭订阅");
   assert.equal(el("details").textContent,"2 个候选 · 节点 02 · TROJAN");
@@ -439,9 +439,12 @@ test("router status shows a safe summary and keeps loopback and rollback", async
   assert.equal(visible(el).includes("secret.example"),false);
   assert.equal(visible(el).includes("change-secret"),false);
   el("loopback").onclick();
-  assert.equal(el("edit").hidden,false);
+  assert.equal(el("loopbackPage").hidden,false);
+  assert.doesNotMatch(pageHtml,/id="edit"/);
   assert.equal(el("overview").hidden,true);
   assert.equal(el("router").hidden,true);
+  assert.equal(el("subs").getAttribute("aria-current"),null);
+  assert.doesNotMatch(pageHtml,/手工导入节点|Clash\/Mihomo/);
   assert.equal(el("heading").textContent,"本机回环订阅");
 });
 
@@ -459,17 +462,19 @@ test("a loopback view keeps the original overview", async () => {
   assert.equal(el("routeEdit").hidden,true);
 });
 
-test("RP-INT-D: empty overview toggle and loopback action never open the retired editor", async () => {
+test("RP-INT-D: empty toggle stays on overview and loopback opens its dedicated page", async () => {
   const empty = await session([routerState({Revision: 0, Ready: false, Running: false})]);
   await empty.el("toggle").onclick();
   assert.equal(empty.el("overview").hidden, false);
-  assert.equal(empty.el("edit").hidden, true);
+  assert.doesNotMatch(pageHtml,/id="edit"/);
   assert.notEqual(empty.el("heading").textContent, "订阅管理");
 
   const router = await session([routerState()]);
   await router.el("loopback").onclick();
   assert.equal(router.el("overview").hidden, true);
-  assert.equal(router.el("edit").hidden, false);
+  assert.equal(router.el("loopbackPage").hidden, false);
+  assert.doesNotMatch(pageHtml,/id="edit"/);
+  assert.equal(router.el("subs").getAttribute("aria-current"),null);
   assert.equal(router.el("heading").textContent, "本机回环订阅");
 });
 
@@ -1240,31 +1245,14 @@ test("network_conflict explains conflicting router settings without claiming tak
   assert.match(el("routerSources").textContent,/kept · http · 订阅/);
 });
 
-test("router mode subscription links list/add/remove from subscription management", async () => {
+test("router mode loopback action does not expose a second subscription manager", async () => {
   const {el,calls} = await session([routerState({})]);
   await el("loopback").onclick();
-  assert.equal(el("routerSourceManager").hidden,false);
-  const list = flat(el("rsList"));
-  assert.match(list,/home · inline · 1 个节点/);
-  assert.match(list,/feed · http · 订阅/);
-  assert.equal(visible(el).includes("token-value"),false);
-  el("rsId").value="extra";
-  el("rsUrl").value="https://extra.example/sub?token=SECRET-X";
-  el("rsInterval").value="3600";
-  el("rsPools").value="manual, auto";
-  await el("rsAdd").onclick();
-  const call=calls.at(-1);
-  assert.equal(call.Action,"router_source_add");
-  assert.equal(call.SourceID,"extra");
-  assert.equal(call.SourceURL,"https://extra.example/sub?token=SECRET-X");
-  assert.equal(call.SourceInterval,3600);
-  assert.deepEqual(call.SourcePools,["manual","auto"]);
-  assert.equal(call.AllowHTTP,false);
-  assert.equal(visible(el).includes("SECRET-X"),false);
-  await el("loopback").onclick();
-  await el("rs-del-feed").onclick();
-  assert.equal(calls.at(-1).Action,"router_source_remove");
-  assert.equal(calls.at(-1).SourceID,"feed");
+  assert.equal(el("loopbackPage").hidden,false);
+  assert.equal(el("subs").getAttribute("aria-current"),null);
+  assert.equal(el("morePage").hidden,true);
+  assert.doesNotMatch(visible(el),/手工导入节点|Clash\/Mihomo|追加订阅链接/);
+  assert.equal(calls.some(c => c.Action === "router_source_add"),false);
 });
 
 test("engine_memory explains the strict overcommit precondition", async () => {
@@ -1392,10 +1380,10 @@ test("Figma EMPTY parity: no-router pages show designed steps, CTAs and scope no
   await el("navPrivacy").onclick();
   await el("emptySubs").onclick();
   assert.equal(el("morePage").hidden,false);
-  assert.equal(el("edit").hidden,true);
+  assert.doesNotMatch(pageHtml,/id="edit"/);
   assert.equal(el("heading").textContent,"订阅链接");
   assert.equal(el("subs").getAttribute("aria-current"),"page");
-  assert.equal(el("routerSourceManager").hidden,true,"无路由器配置时不暴露订阅链接管理");
+  assert.doesNotMatch(pageHtml,/id="routerSourceManager"/,"旧订阅来源管理页已移除");
 });
 
 test("six-section nav: returning to 网络总览 clears the extra nav page highlight", async () => {
@@ -1620,12 +1608,13 @@ test("rechecking status keeps the current section open", async () => {
   assert.equal(el("bandwidth").getAttribute("aria-current"),"page");
 });
 
-test("rechecking status keeps subscription form input on the edit page", async () => {
+test("rechecking status keeps loopback node input on its dedicated page", async () => {
   const {el} = await session([paired, paired]);
   await el("loopback").onclick();
   el("link").value = "https://draft.example/sub";
   await el("read").onclick();
-  assert.equal(el("edit").hidden,false);
+  assert.equal(el("loopbackPage").hidden,false);
+  assert.doesNotMatch(pageHtml,/id="edit"/);
   assert.equal(el("heading").textContent,"本机回环订阅");
   assert.equal(el("link").value,"https://draft.example/sub");
 });
@@ -1741,7 +1730,7 @@ test("Figma parity: 订阅管理 presents a source overview before the editor", 
   assert.equal(text.includes("secret.example"),false);
   await el("subsAdd").onclick();
   assert.equal(el("morePage").hidden,false);
-  assert.equal(el("edit").hidden,true);
+  assert.doesNotMatch(pageHtml,/id="edit"/);
   assert.equal(el("heading").textContent,"订阅链接");
   assert.equal(el("subs").getAttribute("aria-current"),"page");
 });
@@ -3262,7 +3251,7 @@ test("RP-INT-A: daily invalid add does not send router_source and shows mapped l
     assert.equal(calls.length, before, "invalid add must send nothing for " + url + " / " + iv);
     assert.equal(calls.some(c => c.Action === "router_source"), false);
     assert.equal(el("morePage").hidden, false);
-    assert.equal(el("edit").hidden, true);
+    assert.doesNotMatch(pageHtml,/id="edit"/);
     assert.equal(el("note").hidden, false);
     assert.equal(el("note").className, "warn");
     assert.match(el("note").textContent, /订阅名称或链接无效/);
@@ -3278,27 +3267,27 @@ test("RP-INT-A: 管理订阅, empty-state 管理订阅, and 高级：手工导�
   const router = await session([routerState()]);
   await router.el("manage").onclick();
   assert.equal(router.el("morePage").hidden, false);
-  assert.equal(router.el("edit").hidden, true);
+  assert.doesNotMatch(pageHtml,/id="edit"/);
   assert.equal(router.el("heading").textContent, "订阅链接");
   assert.equal(router.el("subs").getAttribute("aria-current"), "page");
 
   await router.el("subsAdd").onclick();
   assert.equal(router.el("morePage").hidden, false);
-  assert.equal(router.el("edit").hidden, true);
+  assert.doesNotMatch(pageHtml,/id="edit"/);
   assert.equal(router.el("heading").textContent, "订阅链接");
   assert.equal(router.el("subs").getAttribute("aria-current"), "page");
 
   const empty = await session([paired]);
   await empty.el("manage").onclick();
   assert.equal(empty.el("morePage").hidden, false);
-  assert.equal(empty.el("edit").hidden, true);
+  assert.doesNotMatch(pageHtml,/id="edit"/);
   assert.equal(empty.el("heading").textContent, "订阅链接");
   assert.equal(empty.el("subs").getAttribute("aria-current"), "page");
 
   await empty.el("navPrivacy").onclick();
   await empty.el("emptySubs").onclick();
   assert.equal(empty.el("morePage").hidden, false);
-  assert.equal(empty.el("edit").hidden, true);
+  assert.doesNotMatch(pageHtml,/id="edit"/);
   assert.equal(empty.el("heading").textContent, "订阅链接");
   assert.equal(empty.el("subs").getAttribute("aria-current"), "page");
 });
@@ -3335,7 +3324,7 @@ test("RP-INT-A: daily add and update failures stay on 订阅链接 with mapped n
     await new Promise(r => setTimeout(r, 10));
     assert.equal(addSess.calls.at(-1).Action, "router_source_add", code + "@" + rev);
     assert.equal(addSess.el("morePage").hidden, false, code + "@" + rev);
-    assert.equal(addSess.el("edit").hidden, true, code + "@" + rev);
+    assert.doesNotMatch(pageHtml,/id="edit"/,code + "@" + rev);
     assert.equal(addSess.el("routeReview").hidden, true, code + "@" + rev);
     assert.equal(addSess.el("subs").getAttribute("aria-current"), "page", code + "@" + rev);
     assert.equal(addSess.el("note").hidden, false, code + "@" + rev);
@@ -3351,7 +3340,7 @@ test("RP-INT-A: daily add and update failures stay on 订阅链接 with mapped n
     await new Promise(r => setTimeout(r, 10));
     assert.equal(updSess.calls.at(-1).Action, "observe_refresh", "refresh " + code + "@" + rev);
     assert.equal(updSess.el("morePage").hidden, false, "refresh " + code + "@" + rev);
-    assert.equal(updSess.el("edit").hidden, true, "refresh " + code + "@" + rev);
+    assert.doesNotMatch(pageHtml,/id="edit"/,"refresh " + code + "@" + rev);
     assert.equal(updSess.el("routeReview").hidden, true, "refresh " + code + "@" + rev);
     assert.equal(updSess.el("subs").getAttribute("aria-current"), "page", "refresh " + code + "@" + rev);
     assert.equal(updSess.el("note").hidden, false, "refresh " + code + "@" + rev);
@@ -3376,7 +3365,7 @@ test("RP-INT-A: successful daily add with router preview stays on 订阅链接 w
   assert.equal(calls.at(-1).Action, "router_source_add");
   assert.equal(el("morePage").hidden, false);
   assert.equal(el("routeReview").hidden, true);
-  assert.equal(el("edit").hidden, true);
+  assert.doesNotMatch(pageHtml,/id="edit"/);
   assert.equal(el("heading").textContent, "订阅链接");
   assert.equal(el("subs").getAttribute("aria-current"), "page");
   assert.equal(el("subs-confirm").textContent, "确认并应用");
