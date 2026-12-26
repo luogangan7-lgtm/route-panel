@@ -50,6 +50,7 @@ function element(tag, attributes, parentNode) {
     outerHTML: "",
     content: "",
     focus() { focusedNode = this; },
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
     click() {},
     replaceChildren() {},
     classList: {toggle() {}},
@@ -166,8 +167,8 @@ function page(_saved, fetch, where) {
     if (node.tagName) arm(node);
     for (const child of [...node.children]) walk(child);
   })(root);
-  const pageListeners = [];
-  const document = {hidden:true, querySelector: selector => findAll(root, selector)[0] ?? null, getElementById:el, get activeElement() { return focusedNode; }, addEventListener(type, fn) { if (type === "visibilitychange") pageListeners.push(fn); },
+  const visListeners = [], hideListeners = [], delays = [];
+  const document = {hidden:true, querySelector: selector => findAll(root, selector)[0] ?? null, getElementById:el, get activeElement() { return focusedNode; }, addEventListener(type, fn) { if (type === "visibilitychange") visListeners.push(fn); },
     createElement(tag) { const node = element(tag, new Map(), null); node.namespaceURI = "http://www.w3.org/1999/xhtml"; arm(node); return node; },
     createElementNS(ns, tag) { const node = element(tag, new Map(), null); node.namespaceURI = ns; arm(node); return node; }};
   const window = {};
@@ -176,9 +177,9 @@ function page(_saved, fetch, where) {
   const replaced = [];
   const sandbox = {window, top:window, document, crypto:where?.subtle===false?{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)}:webcrypto, isSecureContext:where?.secure??true,
     location:{origin:"https://router.test",protocol:"https:",pathname:path,hostname:"router.test",replace(url){replaced.push(String(url));},...where?.location}, TextEncoder, TextDecoder,
-    addEventListener(type, fn) { if (type === "pagehide") pageListeners.push(fn); }, fetch:(url,opts)=>{ urls.push(String(url)); return fetch(url,opts); }, AbortController, AbortSignal, atob, btoa, Blob,
+    addEventListener(type, fn) { if (type === "pagehide") hideListeners.push(fn); }, fetch:(url,opts)=>{ urls.push(String(url)); return fetch(url,opts); }, AbortController, AbortSignal, atob, btoa, Blob,
     Option: class { constructor(text,value) { this.textContent = text; this.value = value; } },
-    setTimeout:(fn,ms)=>setTimeout(fn,ms>=120000 ? 150 : ms>=60000 ? 75 : ms>=18000 ? 150 : ms), clearTimeout};
+    setTimeout:(fn,ms)=>{ delays.push(ms); return setTimeout(fn,ms>=120000 ? 150 : ms>=60000 ? 75 : ms>=18000 ? 150 : ms>=8000 ? 120 : ms); }, clearTimeout};
   const context = createContext(sandbox);
   runInContext(paritySource, context);
   runInContext(source, context);
@@ -187,7 +188,11 @@ function page(_saved, fetch, where) {
   el.urls = urls;
   el.scrolled = scrolled;
   el.replaced = replaced;
-  el.pause = () => { document.hidden = true; for (const fn of pageListeners) fn(); };
+  el.delays = delays;
+  el.hide = () => { document.hidden = true; for (const fn of visListeners) fn(); };
+  el.show = () => { document.hidden = false; for (const fn of visListeners) fn(); };
+  el.pagehide = () => { for (const fn of hideListeners) fn(); };
+  el.pause = () => { document.hidden = true; for (const fn of [...visListeners, ...hideListeners]) fn(); };
   el.nav = document.querySelector("nav");
   el.focused = () => focusedNode;
   opened.push(el);
@@ -224,7 +229,7 @@ test("loopback import rejects HTTP URLs and keeps them on subscription links", a
   el("loopback").onclick();
   el("link").value = "http://feed.example.org/path";
   await el("preview").onclick();
-  assert.equal(el("plain").hidden,true);
+  assert.doesNotMatch(pageHtml,/id="plain"/);
   assert.match(el("note").textContent,/只接受单个受支持的节点链接/);
 });
 
@@ -245,34 +250,13 @@ const valid = () => new Response("<!doctype html>marker policy");
 const encodeReply = view => Response.json({result:"rp2."+Buffer.from(JSON.stringify(view)).toString("base64url")});
 const decodeRequest = packet => JSON.parse(Buffer.from(packet,"base64url").toString("utf8"));
 
-test("failed refresh keeps the saved source, form and HTTP confirmation", async () => {
-  let calls = 0;
-  let refresh;
-  const base = {Code:"idle",Revision:2,Running:true,Known:true,Count:2,Selected:1,Protocol:"trojan",Local:false,HTTP:true};
-  const paths = [];
-  const el = page(null, async (url,options) => {
-    paths.push(url);
-    if (url===path) return valid();
-    const [verb,packet] = JSON.parse(options.body).params;
-    assert.equal(verb,"direct");
-    const request = decodeRequest(packet);
-    if (request.Action==="refresh") refresh = request;
-    return encodeReply(calls++ ? {...base,Code:"feed_expired",Operation:request.Operation} : base);
-  });
+test("retired loopback HTTP confirmation (#plain/#refresh) and file-picker text are absent", async () => {
+  const {el} = await session([paired, {...paired, Code:"incomplete"}]);
+  assert.doesNotMatch(pageHtml, /id="plain"|id="refresh"|id="decline"|id="allow"/);
+  assert.equal(source.includes("或选择文件"), false);
   await el("read").onclick();
-  el("loopback").onclick();
-  el("refresh").onclick();
-  assert.equal(el("plain").hidden,false);
-  assert.equal(paths.filter(p => p==="/_api/").length,1);
-  await el("allow").onclick();
-  assert.equal(paths.filter(p => p==="/_api/").length,2);
-  assert.equal(refresh.AllowHTTP,true);
-  assert.equal(refresh.Action,"refresh");
-  assert.equal(el("loopbackPage").hidden,false);
-  assert.equal(el("plain").hidden,true);
-  assert.equal(el("source").textContent,"家庭订阅");
-  assert.equal(el("details").textContent,"2 个候选 · 节点 02 · TROJAN");
-  assert.match(el("note").textContent,/订阅已过期/);
+  assert.equal(el("note").textContent, "上次传输未完成，尚未应用。请重新粘贴。");
+  assert.equal(el("note").textContent.includes("选择文件"), false);
 });
 
 test("a stalled POST reads its own result once and never resubmits", async () => {
@@ -462,12 +446,15 @@ test("a loopback view keeps the original overview", async () => {
   assert.equal(el("routeEdit").hidden,true);
 });
 
-test("RP-INT-D: empty toggle stays on overview and loopback opens its dedicated page", async () => {
+test("RP-INT-D / UI-06: empty toggle opens 订阅管理 and loopback opens its dedicated page", async () => {
   const empty = await session([routerState({Revision: 0, Ready: false, Running: false})]);
+  assert.equal(empty.el("toggle").textContent, "添加订阅");
   await empty.el("toggle").onclick();
-  assert.equal(empty.el("overview").hidden, false);
+  assert.equal(empty.el("morePage").hidden, false);
+  assert.equal(empty.el("overview").hidden, true);
   assert.doesNotMatch(pageHtml,/id="edit"/);
-  assert.notEqual(empty.el("heading").textContent, "订阅管理");
+  assert.equal(empty.el("heading").textContent, "订阅管理");
+  assert.equal(empty.el("subs").getAttribute("aria-current"), "page");
 
   const router = await session([routerState()]);
   await router.el("loopback").onclick();
@@ -478,14 +465,31 @@ test("RP-INT-D: empty toggle stays on overview and loopback opens its dedicated 
   assert.equal(router.el("heading").textContent, "本机回环订阅");
 });
 
-test("RP-INT-D: event ring shows fixed specific labels without event payloads", async () => {
+test("RP-INT-D / ARCH-09: event ring shows all 16/16 fixed specific labels without event payloads", async () => {
+  const all16 = [
+    ["share_invalid", "分享链接无效"],
+    ["router_source", "来源无效"],
+    ["feed_address", "订阅地址无效"],
+    ["feed_connect", "连接失败"],
+    ["feed_certificate", "证书校验失败"],
+    ["feed_redirect", "订阅跳转被拒绝"],
+    ["feed_denied", "订阅访问被拒绝"],
+    ["feed_status", "订阅状态异常"],
+    ["feed_size", "订阅内容过大"],
+    ["feed_incomplete", "订阅响应不完整"],
+    ["feed_encoding", "订阅编码不支持"],
+    ["feed_usage", "订阅用量信息无效"],
+    ["feed_expired", "订阅已过期"],
+    ["feed_format", "订阅格式无效"],
+    ["feed_nodes", "没有可用节点"],
+    ["source_failed", "订阅读取失败"],
+  ];
   const s = await session([routerState({Observe:{State:"observed"}, Events:[
-    {Code:"share_invalid", At:1700000000000}, {Code:"router_source", At:1700000000001},
-    {Code:"feed_address", At:1700000000002}, {Code:"source_failed", At:1700000000003},
-    {Code:"https://fixture.invalid/?token=hidden", At:1700000000004}
+    ...all16.map(([Code], idx) => ({Code, At: 1700000000000 + idx})),
+    {Code:"https://fixture.invalid/?token=hidden", At:1700000000999}
   ]})]);
   const events = flat(s.el("observeEvents"));
-  for (const label of ["分享链接无效", "来源无效", "订阅地址无效", "订阅读取失败"]) assert.match(events, new RegExp(label));
+  for (const [code, label] of all16) assert.match(events, new RegExp(label), "missing label for " + code);
   assert.equal(events.includes("fixture.invalid"), false);
   assert.equal(events.includes("token=hidden"), false);
 });
@@ -1320,7 +1324,7 @@ test("six-section nav: 分流规则 page shows rule count, providers and fallbac
   assert.equal(el("morePage").hidden,false);
   assert.equal(el("rules").getAttribute("aria-current"),"page");
   const text = flat(el("moreBody"));
-  for (const label of ["分流规则集","规则组","源标识","格式","匹配后","操作","2 条规则","兜底 DIRECT","查看顺序"]) {
+  for (const label of ["分流规则集","规则组","源标识","格式","匹配后","状态","2 条规则","兜底 DIRECT","查看顺序"]) {
     assert.match(text,new RegExp(label));
   }
   assert.equal(/规则集 · ads/.test(text),false,"内部字段措辞不应出现在用户页面");
@@ -1372,7 +1376,7 @@ test("Figma EMPTY parity: no-router pages show designed steps, CTAs and scope no
     for (const label of labels) assert.match(text,new RegExp(label.replace(/[.?，、]/g,"\\$&")));
     const actions = flat(el("moreActions"));
     assert.match(actions,/编辑路由配置/);
-    assert.match(actions,/管理订阅/);
+    assert.match(actions,/订阅管理/);
     assert.equal(el("emptyRoute").className,"primary");
   }
   await el("emptyRoute").onclick();
@@ -1381,7 +1385,7 @@ test("Figma EMPTY parity: no-router pages show designed steps, CTAs and scope no
   await el("emptySubs").onclick();
   assert.equal(el("morePage").hidden,false);
   assert.doesNotMatch(pageHtml,/id="edit"/);
-  assert.equal(el("heading").textContent,"订阅链接");
+  assert.equal(el("heading").textContent,"订阅管理");
   assert.equal(el("subs").getAttribute("aria-current"),"page");
   assert.doesNotMatch(pageHtml,/id="routerSourceManager"/,"旧订阅来源管理页已移除");
 });
@@ -1501,7 +1505,7 @@ test("pending router preview stays on overview and can be opened without losing 
   assert.equal(typeof el("routeCancel").onclick,"function");
 });
 
-test("pending router preview status stays on subscriptions", async () => {
+test("pending router preview status stays on subscriptions without clobbering inline preview", async () => {
   const pending = routerState({
     Code:"preview",
     Preview:{Confirm:"a".repeat(32),Expires:Date.now()+120000,Checked:true},
@@ -1509,11 +1513,12 @@ test("pending router preview status stays on subscriptions", async () => {
   });
   const {el} = await session([routerState(), pending]);
   await el("subs").onclick();
-  await new Promise(resolve => setTimeout(resolve, 2200));
+  await new Promise(resolve => setTimeout(resolve, 250));
   assert.equal(el("morePage").hidden,false);
   assert.equal(el.nav.hidden,false);
-  assert.match(el("heading").textContent,/订阅/);
-  assert.match(el("note").textContent,/路由预览待处理/);
+  assert.equal(el("heading").textContent,"订阅管理");
+  assert.equal(el("note").textContent.includes("路由预览待处理"),false);
+  assert.equal(el("subs-confirm").textContent,"确认并应用");
   assert.equal(el("routeReview").hidden,true);
 });
 
@@ -1731,15 +1736,16 @@ test("Figma parity: 订阅管理 presents a source overview before the editor", 
   await el("subsAdd").onclick();
   assert.equal(el("morePage").hidden,false);
   assert.doesNotMatch(pageHtml,/id="edit"/);
-  assert.equal(el("heading").textContent,"订阅链接");
+  assert.equal(el("heading").textContent,"订阅管理");
   assert.equal(el("subs").getAttribute("aria-current"),"page");
+  assert.equal(el.focused(),el("subShareLink"));
 });
 
 test("Figma parity: 分流规则 presents a rule-set table with update and edit actions", async () => {
   const {el,calls} = await session([routerState()]);
   await el("rules").onclick();
   const text = flat(el("moreBody"));
-  for (const label of ["规则组","源标识","格式","匹配后","操作","条规则","查看顺序"]) {
+  for (const label of ["规则组","源标识","格式","匹配后","状态","条规则","查看顺序"]) {
     assert.match(text,new RegExp(label));
   }
   assert.equal(calls.some(call => call.Action==="observe_refresh"),false);
@@ -1772,14 +1778,16 @@ test("Figma parity: 带宽实测 shows a zero reading returned as a decimal stri
   assert.doesNotMatch(rows,/本次读数未知/);
 });
 
-test("Figma parity: 带宽实测 explains path, budget and traffic cost", async () => {
+test("Figma parity / UI-09: 带宽实测 explains honest read-only 2s traffic window", async () => {
   const {el,calls} = await session([observeState()]);
   await el("bandwidth").onclick();
   const text = flat(el("moreBody"));
-  for (const label of ["测量路径与预算","执行端","默认池出口","本次最多消耗","预检","会占用订阅流量","测试范围","并发方式","总超时"]) {
+  for (const label of ["采样说明","执行端","当前出口","采样结果","尚未采样","只读 2 秒控制器流量窗口"]) {
     assert.match(text,new RegExp(label));
   }
-  assert.match(el("intro").textContent,/测试数据从家中执行端发出/);
+  assert.equal(text.includes("会占用订阅流量"),false);
+  assert.equal(text.includes("模拟预检"),false);
+  assert.match(el("intro").textContent,/2 秒流量窗口/);
   await el("bandMeasure").onclick();
   assert.equal(calls.at(-1).Action,"observe_measure");
 });
@@ -1907,9 +1915,10 @@ test("proxy page offers test-all, group fastest delay and unpin", async () => {
   assert.match(text, /日本竞速/);
   assert.match(text, /最快 224 ms/);
   assert.match(text, /取消固定/);
+  assert.throws(() => el("poolUnpin"), /has no/, "should not render duplicate #poolUnpin alongside #poolAuto");
   await el("poolTestAll").onclick();
   assert.ok(calls.some(call => call.Action==="observe_delay"), "全部测速应对当前订阅节点发起延迟探测");
-  await el("poolUnpin").onclick();
+  await el("poolAuto").onclick();
   assert.ok(calls.some(call => call.Action==="observe_auto"), "取消固定应恢复自动选最快");
 });
 
@@ -2179,8 +2188,12 @@ test("node page treats a zero delay as unmeasured", async () => {
   assert.match(text,/35 ms/);
   assert.match(text,/未测/);
   assert.doesNotMatch(text,/0 ms/);
-  assert.match(text,/节点 01feed · 延迟未测未测未测/);
-  assert.doesNotMatch(text,/节点 01feed · 延迟未测未测未测[\s\S]{0,8}可用/);
+  const rows = nodePageRows(el);
+  const unmeasured = rows.find(r => r.startsWith("节点 01"));
+  assert.ok(unmeasured);
+  assert.match(unmeasured,/延迟未测/);
+  assert.match(unmeasured,/未测/);
+  assert.equal(unmeasured.includes("可用"),false);
 });
 
 test("overview usable nodes follow the active group and skip a zero delay", async () => {
@@ -2250,7 +2263,7 @@ test("overview bars follow string traffic rates and the exit delay", async () =>
   assert.equal(cards[1].bar, "50");
   assert.equal(cards[2].bar, "");
   assert.equal(cards[3].value, "35 ms");
-  assert.equal(cards[3].bar, "2");
+  assert.equal(cards[3].bar, "91");
 });
 
 test("overview styles stay in the stylesheet so device CSP can apply them", async () => {
@@ -2473,12 +2486,13 @@ test("quota renders only observed per-source usage and expiry, never fabricated 
   ];
   const {el} = await session([quotaState(providers)]);
   const subs = flat(el("moreBody"));
+  const expDate = (() => { const d = new Date(1893456000000); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); })();
   assert.match(el("usageFacts").textContent,/本期用量3\.0 GiB \/ 10\.0 GiB/);
-  assert.match(el("usageFacts").textContent,/订阅到期2030-01-01/);
+  assert.match(el("usageFacts").textContent,new RegExp("订阅到期"+expDate));
   await el("subs").onclick();
   const text = flat(el("moreBody"));
   assert.match(text,/3\.0 GiB \/ 10\.0 GiB/,"已观测来源应显示用量");
-  assert.match(text,/2030-01-01/,"已观测来源应显示到期");
+  assert.match(text,new RegExp(expDate),"已观测来源应显示到期");
   assert.equal(text.includes("用量未采集"),true,"未观测来源仍保持未采集");
   assert.equal(text.includes("token-value"),false);
 });
@@ -2968,7 +2982,7 @@ test("RP-USE-C: overview current exit uses the sanitized health label", async ()
   assert.equal(el("live").textContent, "东京 01");
   assert.equal(el("active").textContent, "东京 01");
   assert.match(el("exitName").textContent, /极速机场/);
-  assert.match(el("exitName").textContent, /东京 01/);
+  assert.equal(el("exitName").textContent.includes("东京 01"), false, "exitName must not repeat exitLabel already in #live");
   assert.match(flat(el("flowStrip")), /东京 01/);
   assert.match(flat(el("flowStrip")), /极速机场/);
 });
@@ -3263,32 +3277,33 @@ test("RP-INT-A: daily invalid add does not send router_source and shows mapped l
   }
 });
 
-test("RP-INT-A: 管理订阅, empty-state 管理订阅, and 高级：手工导入节点 open 订阅链接", async () => {
+test("RP-INT-A / UI-19: 订阅管理, empty-state 订阅管理, and 添加单个节点链接 open 订阅管理", async () => {
   const router = await session([routerState()]);
   await router.el("manage").onclick();
   assert.equal(router.el("morePage").hidden, false);
   assert.doesNotMatch(pageHtml,/id="edit"/);
-  assert.equal(router.el("heading").textContent, "订阅链接");
+  assert.equal(router.el("heading").textContent, "订阅管理");
   assert.equal(router.el("subs").getAttribute("aria-current"), "page");
 
   await router.el("subsAdd").onclick();
   assert.equal(router.el("morePage").hidden, false);
   assert.doesNotMatch(pageHtml,/id="edit"/);
-  assert.equal(router.el("heading").textContent, "订阅链接");
+  assert.equal(router.el("heading").textContent, "订阅管理");
   assert.equal(router.el("subs").getAttribute("aria-current"), "page");
+  assert.equal(router.el.focused(), router.el("subShareLink"));
 
   const empty = await session([paired]);
   await empty.el("manage").onclick();
   assert.equal(empty.el("morePage").hidden, false);
   assert.doesNotMatch(pageHtml,/id="edit"/);
-  assert.equal(empty.el("heading").textContent, "订阅链接");
+  assert.equal(empty.el("heading").textContent, "订阅管理");
   assert.equal(empty.el("subs").getAttribute("aria-current"), "page");
 
   await empty.el("navPrivacy").onclick();
   await empty.el("emptySubs").onclick();
   assert.equal(empty.el("morePage").hidden, false);
   assert.doesNotMatch(pageHtml,/id="edit"/);
-  assert.equal(empty.el("heading").textContent, "订阅链接");
+  assert.equal(empty.el("heading").textContent, "订阅管理");
   assert.equal(empty.el("subs").getAttribute("aria-current"), "page");
 });
 
@@ -3366,7 +3381,7 @@ test("RP-INT-A: successful daily add with router preview stays on 订阅链接 w
   assert.equal(el("morePage").hidden, false);
   assert.equal(el("routeReview").hidden, true);
   assert.doesNotMatch(pageHtml,/id="edit"/);
-  assert.equal(el("heading").textContent, "订阅链接");
+  assert.equal(el("heading").textContent, "订阅管理");
   assert.equal(el("subs").getAttribute("aria-current"), "page");
   assert.equal(el("subs-confirm").textContent, "确认并应用");
   assert.equal(el("subs-discard").textContent, "放弃预览");
@@ -3419,7 +3434,7 @@ test("RP-INT-C: daily subscription field rejects share URIs; dedicated single-li
   assert.equal(calls.at(-1).Action,"router_share_add");
   assert.equal(calls.at(-1).ShareLink,share);
   await new Promise(r=>setTimeout(r,10));
-  assert.equal(el("heading").textContent,"订阅链接");
+  assert.equal(el("heading").textContent,"订阅管理");
   assert.equal(el("subs").getAttribute("aria-current"),"page");
   assert.equal(el("routeReview").hidden,true);
   assert.equal(el("subs-confirm").textContent,"确认并应用");
@@ -3454,4 +3469,538 @@ test("RP-INT-C follow-up: pasted share draft survives background status polling 
   assert.equal(statuses(), before + 1, "manual status recheck should have run");
   assert.equal(el("subShareLink").value, share, "manual recheck must preserve the pasted share draft");
   assert.equal(el("note").textContent.includes(share), false, "share draft must not appear in the status note");
+});
+
+
+// --- RP-OPT26-2 Comprehensive Unit Tests (UI-01 .. UI-26 & ARCH gates) ---
+
+test("UI-01: observe_delay does not set inert on #morePage or nav, and leaving pool cancels Test All", async () => {
+  let releaseFirst;
+  const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+  let delayCalls = 0;
+  const view = nodeHealthFixture([
+    {ID:"feed:0", Label:"东京 01", Protocol:"trojan", DelayMS:38, CheckedMS:Date.now()-5000},
+    {ID:"feed:1", Label:"洛杉矶 02", Protocol:"vless", DelayMS:140, CheckedMS:Date.now()-5000}
+  ]);
+  const {el, calls} = await session([
+    view,
+    async req => {
+      if (req.Action === "observe_delay") {
+        delayCalls++;
+        if (delayCalls === 1) await firstGate;
+      }
+      return view;
+    }
+  ]);
+  await el("pool").onclick();
+  const run = el("poolTestAll").onclick();
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(el("morePage").inert, false, "#morePage must not be inert during observe_delay so cancel stays clickable");
+  assert.equal(el.nav.inert, false, "nav must not be inert during observe_delay");
+  // Navigate away while Test All is running -> should cancel remaining probes
+  el("home").onclick();
+  releaseFirst();
+  await run;
+  assert.equal(calls.filter(c => c.Action === "observe_delay").length, 1, "navigating away from pool must stop Test All");
+});
+
+test("UI-02: visibilitychange pauses and auto-resumes polling without wiping #router drafts; pagehide clears secrets", async () => {
+  const {el, calls} = await session([routerState(), routerState(), routerState()]);
+  // Open #router and add a draft source
+  el("route").onclick();
+  el("srcId").value = "draftsrc";
+  el("srcType").value = "inline";
+  el("srcNodes").value = JSON.stringify([{name:"alpha",type:"socks5",server:"127.0.0.1",port:1}]);
+  el("srcAdd").onclick();
+  assert.match(flat(el("sourceList")), /draftsrc · inline/);
+  // Simulate tab switch (hidden -> visible)
+  el.hide();
+  assert.equal(el("note").textContent.includes("已暂停读取"), false, "visibilitychange hidden must not show sticky pause banner");
+  assert.match(flat(el("sourceList")), /draftsrc · inline/, "visibilitychange hidden must not wipe #router drafts");
+  el.show();
+  assert.match(flat(el("sourceList")), /draftsrc · inline/);
+  // Navigate to overview and verify tab switch auto-resumes polling on visible
+  await el("home").onclick();
+  const before = calls.filter(c => c.Action === "status").length;
+  el.hide();
+  el.show();
+  for (let i = 0; i < 40 && calls.filter(c => c.Action === "status").length <= before; i++) {
+    await new Promise(r => setTimeout(r, 10));
+  }
+  assert.ok(calls.filter(c => c.Action === "status").length > before, "returning visible must auto-resume status polling");
+  assert.equal(el("note").textContent.includes("已暂停读取"), false);
+  // pagehide must still wipe secret inputs and drafts
+  el("route").onclick();
+  el("srcUrl").value = "https://secret.invalid/sub";
+  el("provUrl").value = "https://secret.invalid/rule";
+  el("link").value = "vless://secret@host:443";
+  el.pagehide();
+  assert.equal(el("srcUrl").value, "");
+  assert.equal(el("provUrl").value, "");
+  assert.equal(el("link").value, "");
+  assert.match(el("note").textContent, /已暂停读取/);
+});
+
+test("UI-03: subs, pool, and rules resolve Exit.Now through group chains via resolveExit()", async () => {
+  const observed = observeState();
+  observed.Observe.Exit = {State:"observed", Group:"entry", Now:"auto", Kind:"selector"};
+  observed.Observe.Groups.Items = [
+    {ID:"entry", Kind:"Selector", Members:2, Now:"auto", NowState:"observed"},
+    {ID:"auto", Kind:"URLTest", Members:2, Now:"feed:01", NowState:"observed"},
+    {ID:"manual", Kind:"Selector", Members:2, Now:"feed:00", NowState:"observed"}
+  ];
+  observed.Observe.Providers.Items = [
+    {ID:"home", Vehicle:"inline", Status:"ready", Nodes:1, Health:[{ID:"home:00", Label:"家里", Protocol:"vless", DelayMS:20, CheckedMS:Date.now()-1000}]},
+    {ID:"feed", Vehicle:"http", Status:"ready", Nodes:2, Health:[
+      {ID:"feed:00", Label:"大阪 01", Protocol:"trojan", DelayMS:55, CheckedMS:Date.now()-1000},
+      {ID:"feed:01", Label:"东京 02", Protocol:"vless", DelayMS:30, CheckedMS:Date.now()-1000}
+    ]}
+  ];
+  const st = {...routerState({
+    Router:{
+      Sources:[{ID:"home", Label:"本地", Type:"inline", Nodes:1}, {ID:"feed", Label:"极速线", Type:"http", Nodes:2}],
+      Pools:[{ID:"manual", Type:"select", Sources:["home"]}, {ID:"auto", Type:"url-test", Sources:["feed"], Interval:300, Tolerance:0, Timeout:5000}],
+      Groups:["entry"], Fallback:"entry"
+    }
+  }), Observe:observed.Observe};
+  const {el, calls} = await session([st]);
+  await el("pool").onclick();
+  const rows = nodePageRows(el);
+  assert.equal(rows.length, 2);
+  assert.match(rows[0], /^东京 02/, "resolved active exit feed:01 must sort first even when Exit.Now is group ID auto");
+  assert.match(rows[0], /当前出口/);
+  assert.equal(flat(el("moreBody")).includes("当前出口 auto"), false);
+  await el("subs").onclick();
+  assert.match(flat(el("moreBody")), /当前使用极速线/);
+  await el("rules").onclick();
+  await el("rulesRefresh").onclick();
+  assert.equal(calls.at(-1).ObserveProvider, "feed", "rules must resolve feed as current source via resolveExit");
+});
+
+test("UI-04: real AUTO vs Pinned indicator on Overview & Proxies with single stateful control", async () => {
+  const makeState = (entryNow) => {
+    const observed = observeState();
+    observed.Observe.Exit = {State:"observed", Group:"entry", Now:entryNow === "auto" ? "auto" : "feed:0", Kind:"selector"};
+    observed.Observe.Groups.Items = [
+      {ID:"entry", Kind:"Selector", Members:2, Now:entryNow, NowState:"observed"},
+      {ID:"auto", Kind:"URLTest", Members:2, Now:"feed:0", NowState:"observed"},
+      {ID:"pool", Kind:"Selector", Members:2, Now:"feed:0", NowState:"observed"}
+    ];
+    observed.Observe.Providers.Items = [
+      {ID:"feed", Vehicle:"http", Status:"ready", Nodes:2, Health:[
+        {ID:"feed:0", Label:"东京 01", Protocol:"vless", DelayMS:40, CheckedMS:Date.now()-1000},
+        {ID:"feed:1", Label:"大阪 02", Protocol:"vless", DelayMS:60, CheckedMS:Date.now()-1000}
+      ]}
+    ];
+    return {...routerState({
+      Router:{
+        Sources:[{ID:"feed", Label:"极速线", Type:"http", Nodes:2}],
+        Pools:[{ID:"pool", Type:"select", Sources:["feed"]}, {ID:"auto", Type:"url-test", Sources:["feed"], Interval:300, Tolerance:0, Timeout:5000}],
+        Groups:["entry"], Fallback:"entry"
+      }
+    }), Observe:observed.Observe};
+  };
+
+  // AUTO mode: entry.Now === "auto" (in urltest set)
+  const autoSess = await session([makeState("auto")]);
+  assert.equal(autoSess.el("exitMode").hidden, false);
+  assert.equal(autoSess.el("exitMode").textContent, "自动优选");
+  assert.match(autoSess.el("exitMode").getAttribute("class"), /mint/);
+  await autoSess.el("pool").onclick();
+  assert.match(flat(autoSess.el("moreBody")), /自动优选/);
+  assert.equal(autoSess.el("poolAuto").disabled, true);
+  assert.equal(autoSess.el("poolAuto").textContent, "自动优选中");
+  assert.throws(() => autoSess.el("poolUnpin"), /has no/);
+
+  // Pinned mode: entry.Now === "pool" (not in urltest set)
+  const pinSess = await session([makeState("pool")]);
+  assert.equal(pinSess.el("exitMode").hidden, false);
+  assert.equal(pinSess.el("exitMode").textContent, "手动固定");
+  assert.match(pinSess.el("exitMode").getAttribute("class"), /blue/);
+  await pinSess.el("pool").onclick();
+  assert.match(flat(pinSess.el("moreBody")), /手动固定/);
+  assert.equal(pinSess.el("poolAuto").disabled, false);
+  assert.match(pinSess.el("poolAuto").textContent, /取消固定/);
+  assert.throws(() => pinSess.el("poolUnpin"), /has no/);
+  await pinSess.el("poolAuto").onclick();
+  assert.equal(pinSess.calls.at(-1).Action, "observe_auto");
+  assert.equal(pinSess.calls.at(-1).ObserveGroup, "entry");
+});
+
+test("UI-05: daily mutations stay inline with previewCard and status poll does not clobber #note", async () => {
+  const confirm = "c".repeat(32);
+  const preview = routerState({
+    Code:"preview",
+    Preview:{Confirm:confirm, Expires:Date.now()+120000, Checked:true},
+    Router:{Confirm:confirm, Expires:Date.now()+120000, Checked:true,
+      Sources:[{ID:"home",Type:"inline",Nodes:1},{ID:"feed",Type:"http",Nodes:2}],
+      Pools:[{ID:"manual",Type:"select",Sources:["home"]}]
+    }
+  });
+  // Switch on subs stays on subs with inline confirm card, even after a subsequent status poll
+  const sw = await session([routerState({Router:{Pools:[{ID:"manual",Type:"select",Sources:["home"]}]}}), preview, preview]);
+  await sw.el("subs").onclick();
+  await sw.el("subs-use-1").onclick();
+  await sw.el("subs-switch-ok").onclick();
+  assert.equal(sw.el("morePage").hidden, false);
+  assert.equal(sw.el("routeReview").hidden, true);
+  assert.equal(sw.el("subs-confirm").textContent, "确认并应用");
+  assert.equal(sw.el("note").textContent.includes("路由预览待处理"), false);
+  await sw.el("read").onclick();
+  assert.equal(sw.el("note").textContent.includes("路由预览待处理"), false);
+
+  // Rule chain on rules stays on rules with inline preview card
+  const rl = await session([routerState(), preview]);
+  await rl.el("rules").onclick();
+  await rl.el("rulesChain").onclick();
+  assert.equal(rl.el("morePage").hidden, false);
+  assert.equal(rl.el("routeReview").hidden, true);
+  assert.equal(rl.el("rules-confirm").textContent, "确认并应用");
+  assert.equal(rl.el("note").textContent.includes("路由预览待处理"), false);
+
+  // Auto enable on pool stays on pool with inline preview card
+  const pl = await session([nodeHealthFixture([{ID:"feed:0",Label:"东京",Protocol:"vless",DelayMS:40,CheckedMS:1}]), preview]);
+  await pl.el("pool").onclick();
+  await pl.el("poolAuto").onclick();
+  assert.equal(pl.el("morePage").hidden, false);
+  assert.equal(pl.el("routeReview").hidden, true);
+  assert.equal(pl.el("pool-confirm").textContent, "确认并应用");
+  assert.equal(pl.el("note").textContent.includes("路由预览待处理"), false);
+});
+
+test("UI-07: IME-safe #nodeSearch preserves input DOM node, focused #morePage input skips silent rebuild, and subs polls at 10s", async () => {
+  const health = [
+    {ID:"feed:0", Label:"东京 01", Protocol:"trojan", DelayMS:38, CheckedMS:Date.now()-5000},
+    {ID:"feed:1", Label:"洛杉矶 02", Protocol:"vless", DelayMS:140, CheckedMS:Date.now()-5000}
+  ];
+  const {el} = await session([nodeHealthFixture(health)]);
+  await el("pool").onclick();
+  const inputBefore = el("nodeSearch");
+  inputBefore.focus();
+  inputBefore.value = "东京";
+  inputBefore.setSelectionRange(1, 1);
+  inputBefore.oninput();
+  assert.equal(el("nodeSearch"), inputBefore, "#nodeSearch must not be recreated on oninput (IME-safe)");
+  assert.equal(el("nodeSearch").selectionStart, 1, "mid-string caret position must survive oninput");
+  assert.equal(nodePageRows(el).length, 1);
+
+  // subs polls at 10s interval and skips silent DOM rebuild while #subName is focused
+  const s = await session([routerState(), routerState()]);
+  s.el.delays.length = 0;
+  await s.el("subs").onclick();
+  assert.ok(s.el.delays.some(ms => ms >= 9000 && ms <= 10000), "subs silent poll interval must be 10s");
+  await s.el("subsAddLink").onclick();
+  const nameInput = s.el("subName");
+  nameInput.focus();
+  nameInput.value = "正在输入";
+  await new Promise(r => setTimeout(r, 200));
+  assert.equal(s.el("subName"), nameInput, "focused input on subs must not be destroyed by silent background poll");
+  assert.equal(s.el("subName").value, "正在输入");
+});
+
+test("UI-08 & UI-24: per-node test, latency sort, usable filter, match counter, empty-search state, group heading & non-pinnable note", async () => {
+  const now = Date.now();
+  const health = [
+    {ID:"feed:0", Label:"节点慢", Protocol:"trojan", DelayMS:220, CheckedMS:now-60000},
+    {ID:"feed:1", Label:"节点未测", Protocol:"vless", DelayMS:0, CheckedMS:now-60000},
+    {ID:"feed:2", Label:"节点快", Protocol:"hy2", DelayMS:35, CheckedMS:now-60000}
+  ];
+  const st = nodeHealthFixture(health);
+  st.Router.ActiveNodeGroup = {Source:"feed", Index:0, Label:"日本竞速", Members:[0,1,2]};
+  const {el, calls} = await session([st, st]);
+  await el("pool").onclick();
+  // Active group label & count in heading (UI-24)
+  assert.match(el("nodeListTitle").textContent, /日本竞速 · 显示 3 \/ 3/);
+  // Per-node latency test button (UI-08)
+  await el("node-test-0").onclick();
+  assert.equal(calls.at(-1).Action, "observe_delay");
+  assert.equal(calls.at(-1).ObserveNode, "feed:0");
+  // Latency sort puts fastest first and unmeasured last
+  el("poolSort").onclick();
+  assert.equal(el("poolSort").textContent, "按延迟排序");
+  let rows = nodePageRows(el);
+  assert.match(rows[0], /^节点快/);
+  assert.match(rows[1], /^节点慢/);
+  assert.match(rows[2], /^节点未测/);
+  // Filter chip "仅看可用" filters out unmeasured
+  el("poolOnlyUsable").onclick();
+  rows = nodePageRows(el);
+  assert.equal(rows.length, 2);
+  assert.match(el("nodeListTitle").textContent, /显示 2 \/ 3/);
+  // Unmatched search shows "没有匹配的节点" + "清除搜索" (NOT "节点未采集")
+  el("nodeSearch").value = "不存在的关键词";
+  el("nodeSearch").oninput();
+  assert.equal(nodePageRows(el).length, 0);
+  assert.match(flat(el("nodeListSub")), /没有匹配的节点/);
+  assert.equal(flat(el("nodeListSub")).includes("节点未采集"), false);
+  el("poolClearFilter").onclick();
+  assert.equal(nodePageRows(el).length, 3);
+  assert.equal(el("nodeSearch").value, "");
+
+  // Non-pinnable note when only url-test pool exists (UI-24)
+  const autoOnly = nodeHealthFixture(health);
+  autoOnly.Router.Pools = [{ID:"auto", Type:"url-test", Sources:["feed"], Interval:300, Tolerance:0, Timeout:5000}];
+  const noPin = await session([autoOnly]);
+  await noPin.el("pool").onclick();
+  assert.match(flat(noPin.el("moreBody")), /当前为纯自动优选池，不支持固定单节点/);
+});
+
+test("UI-09: bandwidth page disables measure button and explains stopped state when not running", async () => {
+  const stopped = routerState({Running:false, Ready:false, Observe:undefined});
+  const {el, calls} = await session([stopped]);
+  await el("bandwidth").onclick();
+  assert.equal(el("bandMeasure").disabled, true);
+  assert.match(flat(el("moreBody")), /暂不可采样|内核未运行/);
+  const before = calls.length;
+  await el("bandMeasure").onclick();
+  assert.equal(calls.length, before);
+});
+
+function hasIdInTree(node, id) {
+  if (node.id === id) return true;
+  return (node.children || []).some(c => hasIdInTree(c, id));
+}
+
+test("UI-10: #subsAdd focuses #subShareLink, #subAddCancel collapses form, #subShareAddBtn lives in .buttons, apply/cancel resets adding", async () => {
+  const confirm = "c".repeat(32);
+  const preview = routerState({Code:"preview", Preview:{Confirm:confirm, Expires:Date.now()+120000, Checked:true}, Router:{Confirm:confirm, Expires:Date.now()+120000, Checked:true}});
+  const {el} = await session([routerState(), preview, routerState({Code:"canceled"})]);
+  await el("subs").onclick();
+  assert.equal(el("subsAdd").textContent, "添加单个节点链接");
+  el("subsAdd").onclick();
+  assert.equal(el.focused(), el("subShareLink"));
+  assert.equal(el("subShareAddBtn").parentNode.getAttribute("class"), "buttons");
+  el("subAddCancel").onclick();
+  assert.equal(hasIdInTree(el("moreBody"), "subShareLink"), false, "#subAddCancel must collapse the add form");
+  // Re-open, submit share add -> preview -> discard resets adding
+  el("subsAdd").onclick();
+  assert.equal(hasIdInTree(el("moreBody"), "subShareLink"), true);
+  el("subShareLink").value = "trojan://pass@edge.example:443#n1";
+  await el("subShareAddBtn").onclick();
+  await el("subs-discard").onclick();
+  assert.equal(hasIdInTree(el("moreBody"), "subShareLink"), false, "router_cancel must reset adding = false");
+});
+
+test("UI-11: rules page validates inline add, supports behavior/format select (blocks mrs+classical), cancels cleanly, uses honest row pills", async () => {
+  const {el, calls} = await session([routerState()]);
+  await el("rules").onclick();
+  assert.throws(() => el("rules-open-0"), /has no/, "misleading per-row jump buttons should be replaced by status pills");
+  assert.match(flat(el("moreBody")), /跟随配置|内置保护/);
+  el("rulesAdd").onclick();
+  // Empty submit shows warning instead of silent no-op
+  const before = calls.length;
+  el("ruleName").value = "";
+  el("ruleUrl").value = "not-a-url";
+  await el("ruleImport").onclick();
+  assert.equal(calls.length, before);
+  assert.equal(el("note").hidden, false);
+  assert.equal(el("note").className, "warn");
+  // classical + mrs blocked
+  el("ruleName").value = "custom";
+  el("ruleBehavior").value = "classical";
+  el("ruleFormat").value = "mrs";
+  el("ruleUrl").value = "https://rules.example/list.mrs";
+  el("ruleTarget").value = "REJECT";
+  await el("ruleImport").onclick();
+  assert.equal(calls.length, before, "classical + mrs must be rejected locally");
+  // ipcidr + mrs allowed and sent
+  el("ruleBehavior").value = "ipcidr";
+  el("ruleFormat").value = "mrs";
+  await el("ruleImport").onclick();
+  assert.equal(calls.at(-1).Action, "router_rule_add");
+  assert.deepEqual(calls.at(-1).SourcePools, ["ipcidr", "mrs", "REJECT"]);
+  // Cancel collapses form
+  el("ruleAddCancel").onclick();
+  assert.equal(hasIdInTree(el("moreBody"), "ruleName"), false, "#ruleAddCancel must collapse rule form");
+});
+
+test("UI-12: quotaOf accepts UsedBytes === '0' without fabricating missing usage", async () => {
+  const providers = [
+    {ID:"home", Vehicle:"HTTP", Status:"ready", Nodes:2, UpdatedMS:Date.now()-60000,
+      Usage:{UsedBytes:"0", TotalBytes:"10737418240", ObservedMS:Date.now()-60000}},
+    {ID:"feed", Vehicle:"HTTP", Status:"ready", Nodes:3, UpdatedMS:Date.now()-60000}
+  ];
+  const {el} = await session([quotaState(providers)]);
+  assert.match(el("usageFacts").textContent, /本期用量0 B \/ 10\.0 GiB/);
+  const bars = [];
+  const walk = n => {
+    if (n.tagName === "PROGRESS" && (n.getAttribute("class") || "").includes("quotaBar")) bars.push(n.getAttribute("value"));
+    for (const c of n.children || []) walk(c);
+  };
+  walk(el("usageCard"));
+  assert.deepEqual(bars, ["0"]);
+  await el("subs").onclick();
+  assert.match(flat(el("moreBody")), /0 B \/ 10\.0 GiB/);
+  assert.match(flat(el("moreBody")), /用量未采集/);
+});
+
+test("UI-13: 60s traffic SVG widens left gutter to 76 so Y-axis labels never clip", async () => {
+  const {el} = await session([trafficView(1048000, 524000), trafficView(1048000, 262000)]);
+  await el("read").onclick();
+  const chart = el("trafficChart");
+  const lines = [], texts = [], polys = [];
+  const walk = n => {
+    if (n.tagName === "LINE") lines.push(n);
+    if (n.tagName === "TEXT") texts.push(n);
+    if (n.tagName === "POLYLINE") polys.push(n.getAttribute("points") || "");
+    for (const c of n.children || []) walk(c);
+  };
+  walk(chart);
+  assert.ok(lines.every(l => Number(l.getAttribute("x1")) >= 76), "grid x1 must be >= 76");
+  const yLabels = texts.filter(t => t.getAttribute("text-anchor") === "end" && Number(t.getAttribute("y")) < 130);
+  assert.ok(yLabels.length === 3 && yLabels.every(t => Number(t.getAttribute("x")) === 70));
+  for (const pts of polys) {
+    for (const pt of pts.split(" ").filter(Boolean)) {
+      const px = Number(pt.split(",")[0]);
+      assert.ok(px >= 75.9, "plot x coordinate " + px + " must stay >= left gutter");
+    }
+  }
+});
+
+test("UI-14: mobile ergonomics use max-width queries, .tableWrap scroll, visible #badge, and 44px nav targets", async () => {
+  const css = readFileSync(join(__dirname, "center.css"), "utf8");
+  assert.equal(/width\s*<=/.test(css), false, "center.css must use max-width: instead of Level 4 width<=");
+  assert.match(css, /@media \(max-width:710px\)/);
+  assert.match(css, /\.tableWrap\{[^}]*overflow-x:auto/);
+  const mobileBlock = css.slice(css.indexOf("@media (max-width:710px)"));
+  assert.equal(/\.device,/.test(mobileBlock), false, "mobile media query must not display:none .device (which hides #badge)");
+  assert.match(mobileBlock, /\.device small,\.device strong/);
+  assert.match(mobileBlock, /nav button\{[^}]*min-height:44px/);
+  // Verify rules table is wrapped in .tableWrap
+  const {el} = await session([routerState()]);
+  await el("rules").onclick();
+  let wrapped = false;
+  const walk = n => {
+    if (n.getAttribute && n.getAttribute("class") === "tableWrap" && n.children.some(c => c.tagName === "TABLE")) wrapped = true;
+    for (const c of n.children || []) walk(c);
+  };
+  walk(el("moreBody"));
+  assert.equal(wrapped, true, "parityTable must be wrapped in .tableWrap");
+});
+
+test("UI-17 & UI-18 & ARCH-08: #review clears #subs highlight; multi-share space/tab pastes rejected while #fragment space allowed", async () => {
+  const protocols = {...paired, Code:"preview", Preview:{Protocols:["vless"], Index:0, Excluded:0, Expires:Date.now()+120000, Confirm:"a".repeat(32), Checked:true}};
+  const rev = await session([protocols]);
+  assert.equal(rev.el("review").hidden, false);
+  assert.equal(rev.el("subs").getAttribute("aria-current"), null, "#review must not highlight #subs");
+
+  // Loopback multi-share space/tab rejection vs valid #fragment space
+  const lp = await session([paired, protocols]);
+  lp.el("loopback").onclick();
+  for (const bad of ["vless://a@host:443 ss://b@host:443", "vless://a@host:443\ttrojan://b@host:443", "vless://a@host:443#HK 01 ss://b@host:443"]) {
+    lp.el("link").value = bad;
+    await lp.el("preview").onclick();
+    assert.equal(lp.calls.some(c => c.Action === "import"), false, "loopback must reject multi-share: " + bad);
+  }
+  lp.el("link").value = "vless://a@host:443#HK 01";
+  await lp.el("preview").onclick();
+  assert.equal(lp.calls.some(c => c.Action === "import"), true, "loopback must allow space in #fragment remark");
+
+  // Daily #subShareLink multi-share space/tab rejection vs valid #fragment space
+  const ds = await session([routerState(), routerState()]);
+  await ds.el("subs").onclick();
+  ds.el("subsAdd").onclick();
+  for (const bad of ["vless://a@host:443 ss://b@host:443", "vless://a@host:443\ttrojan://b@host:443", "vless://a@host:443#HK 01 trojan://b@host:443"]) {
+    ds.el("subShareLink").value = bad;
+    await ds.el("subShareAddBtn").onclick();
+    assert.equal(ds.calls.some(c => c.Action === "router_share_add"), false, "daily share must reject multi-share: " + bad);
+  }
+  ds.el("subShareLink").value = "vless://a@host:443#HK 01";
+  await ds.el("subShareAddBtn").onclick();
+  assert.equal(ds.calls.some(c => c.Action === "router_share_add"), true, "daily share must allow space in #fragment remark");
+});
+
+test("UI-20: tab switch resets transient subpage flags & stale #note; #home refreshes silently", async () => {
+  const {el} = await session([routerState(), routerState()]);
+  await el("subs").onclick();
+  el("subs-del-0").onclick();
+  assert.match(flat(el("moreBody")), /确认删除/);
+  await el("home").onclick();
+  assert.equal(el("note").textContent.includes("正在核对"), false, "#home click must not flash busy banner when Known");
+  await el("subs").onclick();
+  assert.equal(flat(el("moreBody")).includes("确认删除"), false, "returning to subs after tab switch must reset pendingDelete");
+});
+
+test("UI-21: overview #switchNode opens pool, #trafficFacts hidden in router mode, unwired shows prominent warnCard", async () => {
+  const unwired = routerState({Router:{Applied:true, Wired:false}, Observe:observeState().Observe});
+  const {el} = await session([unwired]);
+  assert.equal(el("switchNode").hidden, false);
+  assert.equal(el("trafficFacts").hidden, true, "#trafficFacts must hide in router mode when statStrip is shown");
+  assert.match(flat(el("flowStrip")), /接管规则未生效/);
+  await el("switchNode").onclick();
+  assert.equal(el("morePage").hidden, false);
+  assert.equal(el("heading").textContent, "使用节点");
+  // In loopback mode, #trafficFacts stays visible and #switchNode stays hidden
+  const lb = await session([paired]);
+  assert.equal(lb.el("switchNode").hidden, true);
+  assert.equal(lb.el("trafficFacts").hidden, false);
+});
+
+test("UI-22: latency bar polarity (lower ms = higher value), node CheckedMS age, and switchList event time & warn dot", async () => {
+  const now = Date.now();
+  const makeObs = (ms) => {
+    const o = observeState();
+    o.Observe.Exit = {State:"observed", Group:"ENTRY", Now:"feed:0", Kind:"selector"};
+    o.Observe.Providers.Items = [{ID:"feed", Vehicle:"http", Status:"ready", Nodes:1, Health:[{ID:"feed:0", Label:"东京", Protocol:"vless", DelayMS:ms, CheckedMS:now-180000}]}];
+    o.Events = [{At:now-120000, Code:"apply"}, {At:now-60000, Code:"feed_expired"}];
+    return routerState({Observe:o.Observe, Events:o.Events});
+  };
+  const fast = await session([makeObs(40)]);
+  const slow = await session([makeObs(350)]);
+  const getLatBar = (el) => {
+    const bars = [];
+    const walk = n => { if (n.tagName === "PROGRESS" && (n.getAttribute("class") || "").includes("parityBar")) bars.push(Number(n.getAttribute("value"))); for (const c of n.children || []) walk(c); };
+    walk(el("statStrip"));
+    return bars.at(-1);
+  };
+  assert.ok(getLatBar(fast.el) > getLatBar(slow.el), "lower latency must produce a fuller bar on overview");
+  // switchList shows relative time and warn class on failure event
+  const swHtml = fast.el("switchList").children;
+  assert.ok(swHtml.some(r => (r.getAttribute("class") || "").includes("warn") && /订阅已过期/.test(r.textContent) && /1 分钟前/.test(r.textContent)));
+  // node row shows CheckedMS relative age
+  await fast.el("pool").onclick();
+  assert.match(nodePageRows(fast.el)[0], /3 分钟前/);
+});
+
+test("UI-23: last-source delete warning, aligned multi-source delete copy, expired previewCard disabled, invalid rename warning", async () => {
+  // Single source delete warning
+  const single = await session([routerState({Router:{Sources:[{ID:"only", Type:"http", Nodes:2}], Pools:[{ID:"p", Type:"select", Sources:["only"]}]}})]);
+  await single.el("subs").onclick();
+  single.el("subs-del-0").onclick();
+  assert.match(flat(single.el("moreBody")), /这是最后一条订阅，确认删除后将立即停止服务并清空配置/);
+
+  // Multi-source delete copy aligns with 确认并应用 + expired previewCard disables confirm + invalid rename shows warning
+  const multi = await session([routerState({Router:{Confirm:"exp-tok", Expires:Date.now()-5000}})]);
+  await multi.el("subs").onclick();
+  assert.equal(multi.el("subs-confirm").disabled, true, "expired previewCard confirm button must be disabled");
+  assert.match(flat(multi.el("moreBody")), /预览已过期/);
+  multi.el("subs-rename-0").onclick();
+  multi.el("subs-rename-input").value = "   ";
+  await multi.el("subs-rename-save").onclick();
+  assert.equal(multi.el("note").hidden, false);
+  assert.equal(multi.el("note").className, "warn");
+  multi.el("subs-del-0").onclick();
+  assert.match(flat(multi.el("moreBody")), /确认并应用/);
+});
+
+test("UI-26: WCAG AA >= 4.5:1 contrast on all light-surface token pairs, #route has SVG icon, quota warning tiers", async () => {
+  const tokens = JSON.parse(readFileSync(join(__dirname, "../../docs/design/tokens.json"), "utf8")).colors;
+  const lum = hex => {
+    const rgb = [1,3,5].map(i => parseInt(hex.slice(i, i+2), 16) / 255).map(c => c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+  };
+  const ratio = (a, b) => { const l1 = lum(a), l2 = lum(b); return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); };
+  for (const [fg, bg] of [["warn","warnBg"],["muted","mutedBg"],["muted","paper"],["sub","paper"],["mintInk","mintSoft"],["blue","blueBg"],["warm","warmBg"],["ink","paper"]]) {
+    assert.ok(ratio(tokens[fg], tokens[bg]) >= 4.5, `${fg} on ${bg} contrast ${ratio(tokens[fg], tokens[bg]).toFixed(2)} < 4.5`);
+  }
+  const {el} = await session([routerState()]);
+  assert.ok(el("route").children.some(c => c.tagName === "SVG"), "#route nav button must include an SVG icon");
+  // Quota warning tiers at 88% (warm) and 98% (warn) + expired badge
+  const q88 = await session([quotaState([{ID:"home", Vehicle:"HTTP", Status:"ready", Nodes:2, Usage:{UsedBytes:"880", TotalBytes:"1000"}, Expires:Date.now()-864e5}])]);
+  const barClasses = (root) => { const cs = []; const w = n => { if (n.tagName === "PROGRESS") cs.push(n.getAttribute("class") || ""); for (const c of n.children || []) w(c); }; w(root); return cs; };
+  assert.ok(barClasses(q88.el("usageCard")).some(c => c.includes("quotaBar") && c.includes("warm")));
+  assert.match(q88.el("usageFacts").textContent, /已过期/);
+  const q98 = await session([quotaState([{ID:"home", Vehicle:"HTTP", Status:"ready", Nodes:2, Usage:{UsedBytes:"980", TotalBytes:"1000"}, Expires:Date.now()+5*864e5}])]);
+  assert.ok(barClasses(q98.el("usageCard")).some(c => c.includes("quotaBar") && c.includes("warn")));
+  assert.match(q98.el("usageFacts").textContent, /剩 \d+ 天/);
 });
