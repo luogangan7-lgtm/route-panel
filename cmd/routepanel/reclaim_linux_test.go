@@ -250,6 +250,20 @@ func TestWaitManagerExitReturnsWhenSignaledProcessExits(t *testing.T) {
 	}
 }
 
+func TestWaitManagerExitIgnoresUnownedManager(t *testing.T) {
+	foreignUID := uint32(os.Geteuid()) + 1
+	_, restore := fakeProc(t, map[int][2]string{424244: {"/tmp/routepanel-center/manager", strconv.FormatUint(uint64(foreignUID), 10)}})
+	defer restore()
+	oldGrace, oldPoll := orphanManagerGrace, orphanManagerPoll
+	orphanManagerGrace, orphanManagerPoll = 500*time.Millisecond, 10*time.Millisecond
+	defer func() { orphanManagerGrace, orphanManagerPoll = oldGrace, oldPoll }()
+	started := time.Now()
+	waitManagerExit("/tmp/routepanel-center")
+	if elapsed := time.Since(started); elapsed >= 250*time.Millisecond {
+		t.Fatalf("unowned manager delayed reclaim retry: %s", elapsed)
+	}
+}
+
 func TestRemoveCenterWithReclaimBlockedWhileForwarding(t *testing.T) {
 	f := privateCenter(t)
 	net := &memNet{}

@@ -97,8 +97,8 @@ func waitManagerExit(runDir string) {
 	deadline := time.Now().Add(orphanManagerGrace)
 	for {
 		found := false
-		_ = walkProcesses(func(pid int, argv0 string, _ uint32, _ bool, _ string) {
-			if pid != os.Getpid() && argv0 == manager {
+		_ = walkProcesses(func(pid int, argv0 string, uid uint32, known bool, _ string) {
+			if pid != os.Getpid() && argv0 == manager && known && uid == uint32(os.Geteuid()) {
 				found = true
 			}
 		})

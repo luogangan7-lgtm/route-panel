@@ -667,53 +667,6 @@ func viewBytes(v panelView) []byte {
 	if raw = marshal(); len(raw) <= 16384 {
 		return raw
 	}
-
-	active := ""
-	if copyView.Observe != nil && copyView.Observe.Exit != nil {
-		active = copyView.Observe.Exit.Now
-	}
-	if copyView.Observe != nil && copyView.Observe.Providers != nil {
-		items := copyView.Observe.Providers.Items
-		if active != "" {
-			sort.SliceStable(items, func(i, j int) bool {
-				return strings.HasPrefix(active, items[i].ID+":") && !strings.HasPrefix(active, items[j].ID+":")
-			})
-		}
-		for i := range copyView.Observe.Providers.Items {
-			p := &copyView.Observe.Providers.Items[i]
-			if active == "" || !strings.HasPrefix(active, p.ID+":") {
-				p.Health = nil
-			}
-		}
-	}
-	if raw = marshal(); len(raw) <= 16384 {
-		return raw
-	}
-
-	// Keep measured entries ahead of unmeasured entries and preserve the active
-	// exit within its measurement class before proportionally shrinking health.
-	if copyView.Observe != nil && copyView.Observe.Providers != nil {
-		for i := range copyView.Observe.Providers.Items {
-			p := &copyView.Observe.Providers.Items[i]
-			if p.Health == nil {
-				continue
-			}
-			health := p.Health
-			sort.SliceStable(health, func(a, b int) bool {
-				aMeasured, bMeasured := health[a].DelayMS != nil, health[b].DelayMS != nil
-				if aMeasured != bMeasured {
-					return aMeasured
-				}
-				return health[a].ID == active && health[b].ID != active
-			})
-		}
-		for keep := totalHealth(copyView.Observe.Providers.Items); keep > 0; keep = keep / 2 {
-			trimHealth(copyView.Observe.Providers.Items, keep)
-			if raw = marshal(); len(raw) <= 16384 {
-				return raw
-			}
-		}
-	}
 	if len(copyView.Events) > 8 {
 		copyView.Events = append([]domain.CenterEvent(nil), copyView.Events[len(copyView.Events)-8:]...)
 	}
@@ -727,6 +680,73 @@ func viewBytes(v panelView) []byte {
 	}
 	if raw = marshal(); len(raw) <= 16384 {
 		return raw
+	}
+
+	active := ""
+	if copyView.Observe != nil && copyView.Observe.Exit != nil {
+		active = copyView.Observe.Exit.Now
+	}
+	if copyView.Observe != nil && copyView.Observe.Providers != nil {
+		items := copyView.Observe.Providers.Items
+		activeProvider := false
+		for i := range items {
+			if active != "" && strings.HasPrefix(active, items[i].ID+":") {
+				activeProvider = true
+				break
+			}
+		}
+		if activeProvider {
+			sort.SliceStable(items, func(i, j int) bool {
+				return strings.HasPrefix(active, items[i].ID+":") && !strings.HasPrefix(active, items[j].ID+":")
+			})
+			for i := range items {
+				p := &items[i]
+				if !strings.HasPrefix(active, p.ID+":") {
+					p.Health = nil
+				}
+			}
+		}
+
+		for i := range items {
+			p := &items[i]
+			if p.Health == nil {
+				continue
+			}
+			health := p.Health
+			sort.SliceStable(health, func(a, b int) bool {
+				aActive, bActive := active != "" && health[a].ID == active, active != "" && health[b].ID == active
+				if aActive != bActive {
+					return aActive
+				}
+				aMeasured, bMeasured := health[a].DelayMS != nil, health[b].DelayMS != nil
+				if aMeasured != bMeasured {
+					return aMeasured
+				}
+				return false
+			})
+		}
+		snapshots := make([][]domain.CenterHealth, len(items))
+		for i := range items {
+			snapshots[i] = append([]domain.CenterHealth(nil), items[i].Health...)
+		}
+		total := totalHealth(items)
+		if total > 0 {
+			setHealth(items, snapshots, 0)
+			if raw = marshal(); len(raw) <= 16384 {
+				best, low, high := 0, 1, total
+				for low <= high {
+					keep := low + (high-low)/2
+					setHealth(items, snapshots, keep)
+					if candidate := marshal(); len(candidate) <= 16384 {
+						best, low = keep, keep+1
+					} else {
+						high = keep - 1
+					}
+				}
+				setHealth(items, snapshots, best)
+				return marshal()
+			}
+		}
 	}
 	return marshalPanelFallback(v)
 }
@@ -750,7 +770,13 @@ func trimHealth(items []domain.CenterProvider, keep int) {
 		keep -= len(items[i].Health)
 	}
 }
+func setHealth(items []domain.CenterProvider, snapshots [][]domain.CenterHealth, keep int) {
+	for i := range items {
+		items[i].Health = append([]domain.CenterHealth(nil), snapshots[i]...)
+	}
+	trimHealth(items, keep)
+}
 func marshalPanelFallback(v panelView) []byte {
-	b, _ := json.Marshal(panelView{Known: v.Known, Code: "view_too_large", Running: v.Running, Ready: v.Ready, Revision: v.Revision, Operation: v.Operation})
+	b, _ := json.Marshal(panelView{Code: "view_too_large", Running: v.Running, Ready: v.Ready, Revision: v.Revision, Operation: v.Operation})
 	return b
 }
