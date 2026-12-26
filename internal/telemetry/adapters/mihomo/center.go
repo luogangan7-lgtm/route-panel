@@ -482,13 +482,15 @@ func subscriptionQuota(raw json.RawMessage, vehicle string, updated int64) (*dom
 		return nil, 0
 	}
 	usage := &domain.CenterUsage{ObservedMS: updated}
-	if used > 0 {
-		usage.UsedBytes = used
+	if used > 0 || total > 0 {
+		usedCopy := used
+		usage.UsedBytes = &usedCopy
 	}
 	if total > 0 {
-		usage.TotalBytes = uint64(total)
+		totalCopy := uint64(total)
+		usage.TotalBytes = &totalCopy
 	}
-	if usage.UsedBytes == 0 && usage.TotalBytes == 0 {
+	if usage.UsedBytes == nil && usage.TotalBytes == nil {
 		return nil, 0
 	}
 	return usage, expire * 1000

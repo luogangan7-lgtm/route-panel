@@ -645,6 +645,12 @@ func TestCenterSubscriptionQuota(t *testing.T) {
 			wantExpires: 1893456000000,
 		},
 		{name: "all zero stays unknown", vehicle: "HTTP", info: `{"Upload":0,"Download":0,"Total":0,"Expire":0}`},
+		{
+			name: "fresh quota with zero used", vehicle: "HTTP",
+			info:      `{"Upload":0,"Download":0,"Total":10737418240,"Expire":0}`,
+			wantUsed:  "0",
+			wantTotal: "10737418240",
+		},
 		{name: "negative rejected", vehicle: "HTTP", info: `{"Upload":-1,"Download":5,"Total":100,"Expire":1893456000}`},
 		{name: "upload addition overflow rejected", vehicle: "HTTP", info: `{"Upload":18446744073709551615,"Download":1,"Total":100,"Expire":1893456000}`},
 		{name: "expire millisecond overflow rejected", vehicle: "HTTP", info: `{"Upload":1,"Download":2,"Total":100,"Expire":9223372036854776}`},
@@ -678,7 +684,7 @@ func TestCenterSubscriptionQuota(t *testing.T) {
 				}
 				return
 			}
-			if home.Usage == nil || strconv.FormatUint(home.Usage.UsedBytes, 10) != tc.wantUsed || strconv.FormatUint(home.Usage.TotalBytes, 10) != tc.wantTotal || home.Usage.ObservedMS != time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC).UnixMilli() {
+			if home.Usage == nil || home.Usage.UsedBytes == nil || home.Usage.TotalBytes == nil || strconv.FormatUint(*home.Usage.UsedBytes, 10) != tc.wantUsed || strconv.FormatUint(*home.Usage.TotalBytes, 10) != tc.wantTotal || home.Usage.ObservedMS != time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC).UnixMilli() {
 				t.Fatalf("usage %#v", home.Usage)
 			}
 			if wire, err := json.Marshal(home.Usage); err != nil || !strings.Contains(string(wire), `"UsedBytes":"`+tc.wantUsed+`"`) {
@@ -687,6 +693,32 @@ func TestCenterSubscriptionQuota(t *testing.T) {
 			if home.Expires != tc.wantExpires {
 				t.Fatalf("expires %d want %d", home.Expires, tc.wantExpires)
 			}
+			if tc.wantUsed == "0" {
+				if wire, err := json.Marshal(home.Usage); err != nil || !strings.Contains(string(wire), `"UsedBytes":"0"`) || !strings.Contains(string(wire), `"TotalBytes":"10737418240"`) {
+					t.Fatalf("zero used quota must serialize UsedBytes 0: %s %v", wire, err)
+				}
+			}
 		})
+	}
+}
+
+func TestCenterSubscriptionQuotaOmitsAbsentInfo(t *testing.T) {
+	client := local(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/providers/proxies" && r.Header.Get("Authorization") != "" {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"providers":{"src:home":{"name":"src:home","type":"Proxy","vehicleType":"HTTP","updatedAt":%q,"testUrl":%q,"proxies":[{"name":%q,"type":"ss","password":%q}]}}}`,
+				"2026-12-16T00:00:00Z", centerSentinel, centerNode, centerPassword)
+			return
+		}
+		centerFixture(w, r)
+	})
+	got := client.Center(t.Context())
+	assertPrivate(t, "absent-quota", got)
+	if got.Providers == nil || len(got.Providers.Items) != 1 || got.Providers.Items[0].Usage != nil {
+		t.Fatalf("absent subscriptionInfo fabricated usage: %#v", got.Providers)
+	}
+	wire, err := json.Marshal(got.Providers.Items[0])
+	if err != nil || strings.Contains(string(wire), `"Usage"`) || strings.Contains(string(wire), `"UsedBytes"`) {
+		t.Fatalf("absent usage serialized: %s %v", wire, err)
 	}
 }
