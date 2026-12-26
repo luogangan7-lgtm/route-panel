@@ -68,9 +68,9 @@ type centerBind struct {
 }
 
 type rawNode struct {
-	name    string
-	delay   *int
-	checked int64
+	name, kind, provider string
+	delay                *int
+	checked              int64
 }
 type rawProvider struct {
 	name, vehicle string
@@ -443,8 +443,10 @@ func centerTraffic(r domain.Reading[domain.Traffic]) *domain.CenterTraffic {
 }
 
 type centerNodeWire struct {
-	Name    string
-	History []struct {
+	Name     string
+	Type     string
+	Provider *string `json:"provider-name"`
+	History  []struct {
 		Time  time.Time
 		Delay int
 	}
@@ -544,7 +546,10 @@ func readProviders(x *exchange) ([]rawProvider, string) {
 				return nil, "too_large"
 			}
 			for _, n := range p.Proxies {
-				node := rawNode{name: n.Name}
+				node := rawNode{name: n.Name, kind: n.Type}
+				if n.Provider != nil {
+					node.provider = *n.Provider
+				}
 				if len(n.History) > 0 {
 					last := n.History[len(n.History)-1]
 					if last.Delay > 0 && last.Delay <= 60000 {
@@ -713,6 +718,10 @@ func projectCenter(providers []rawProvider, groups []rawGroup, prefer map[string
 		n++
 	}
 	items := make([]domain.CenterProvider, 0, len(providers))
+	groupKinds := make(map[string]string, len(groups))
+	for _, g := range groups {
+		groupKinds[g.name] = g.kind
+	}
 	nodeNames := map[string]struct{ label string }{}
 	nodeDup := map[string]bool{}
 	nodeHits := map[string][]nodeHit{}
@@ -741,6 +750,9 @@ func projectCenter(providers []rawProvider, groups []rawGroup, prefer map[string
 		}
 		var health []domain.CenterHealth
 		for i, node := range p.nodes {
+			if p.vehicle == "Compatible" && compatibleNonNode(node, groupKinds) {
+				continue
+			}
 			if !storeName(node.name) {
 				continue
 			}
@@ -823,7 +835,7 @@ func projectCenter(providers []rawProvider, groups []rawGroup, prefer map[string
 			}
 		}
 		auto := ""
-		if len(autos) == 1 {
+		if len(autos) >= 1 {
 			auto = autos[0]
 		}
 		if storeName(g.name) {
@@ -836,6 +848,20 @@ func projectCenter(providers []rawProvider, groups []rawGroup, prefer map[string
 	grp := &domain.CenterGroups{State: domain.Observed, Items: gitems}
 	exit := chooseExit(gitems)
 	return prov, grp, exit, bind
+}
+
+func compatibleNonNode(node rawNode, groupKinds map[string]string) bool {
+	switch node.kind {
+	case "Direct", "Reject", "RejectDrop", "Pass", "Compatible":
+		return true
+	case "Selector", "URLTest", "Fallback", "LoadBalance":
+		if node.provider != "" {
+			return false
+		}
+		return len(groupKinds) == 0 || groupKinds[node.name] == node.kind
+	default:
+		return false
+	}
 }
 
 type nodeHit struct {
@@ -1082,7 +1108,25 @@ func putName(x *exchange, group, member string) domain.CenterResult {
 	if why != "" {
 		return domain.CenterResult{Code: actCode(why), Reason: why}
 	}
+	flushConnections(x)
 	return domain.CenterResult{Code: "ok"}
+}
+
+func flushConnections(x *exchange) {
+	if !x.clipped {
+		if why := x.round(http.MethodDelete, "/connections", true, 1024, nil, nil, roundOpts{emptyOK: true}); why != "disconnected" {
+			return
+		}
+	}
+	if x.client == nil {
+		return
+	}
+	fresh, why := x.client.connect(x.ctx)
+	if why != "" {
+		return
+	}
+	defer fresh.close()
+	_ = fresh.round(http.MethodDelete, "/connections", true, 1024, nil, nil, roundOpts{emptyOK: true})
 }
 
 func actCode(why string) string {
@@ -1103,7 +1147,7 @@ func (x *exchange) round(method, path string, auth bool, limit int, body []byte,
 	if x.clipped {
 		return "disconnected"
 	}
-	if method != http.MethodGet && method != http.MethodPut || !strings.HasPrefix(path, "/") || strings.ContainsAny(path, " \r\n") {
+	if !(method == http.MethodGet || method == http.MethodPut || (method == http.MethodDelete && path == "/connections")) || !strings.HasPrefix(path, "/") || strings.ContainsAny(path, " \r\n") {
 		return "invalid"
 	}
 	var payload io.Reader
@@ -1140,7 +1184,7 @@ func (x *exchange) round(method, path string, auth bool, limit int, body []byte,
 		}
 		err := resp.Body.Close()
 		unusable := resp.Close || err != nil || x.reader.Buffered() != 0
-		x.clipped = x.wire.N == 0 || (reason == "too_large" && unusable)
+		x.clipped = x.clipped || x.wire.N == 0 || unusable
 		if unusable || x.clipped {
 			x.conn.Close()
 		}

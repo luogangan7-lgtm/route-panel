@@ -287,3 +287,33 @@ func TestCenterWidePruneHonorsMemoClock(t *testing.T) {
 		t.Fatal("idle memo retained despite frozen clock past the idle TTL")
 	}
 }
+
+func TestCenterWideSwitchFlushesConnections(t *testing.T) {
+	var deletes atomic.Int32
+	client := local(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" && r.Method == http.MethodPut {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Header.Get("Authorization") != "" && r.Method == http.MethodDelete && r.URL.Path == "/connections" {
+			deletes.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		centerFixture(w, r)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	if got := client.CenterWide(ctx); got.State != domain.Observed {
+		t.Fatalf("initial wide read = %#v", got)
+	}
+	if got := client.CenterAct(ctx, domain.CenterOp{Kind: "select", Group: "manual", Node: "home:0"}); got.Code != "ok" {
+		t.Fatalf("select failed: %#v", got)
+	}
+	if got := client.CenterAct(ctx, domain.CenterOp{Kind: "auto", Group: "ENTRY"}); got.Code != "ok" {
+		t.Fatalf("auto failed: %#v", got)
+	}
+	if deletes.Load() != 2 {
+		t.Fatalf("expected 2 DELETE /connections flushes, got %d", deletes.Load())
+	}
+}

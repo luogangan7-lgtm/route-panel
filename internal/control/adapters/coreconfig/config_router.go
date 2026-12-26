@@ -28,10 +28,46 @@ const (
 var (
 	geoCode    = regexp.MustCompile(`^[A-Z]{2}$`)
 	headerName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]{0,31}$`)
+
+	defaultFakeIPFilter = []string{
+		"*.lan",
+		"*.local",
+		"localhost.ptlogin2.qq.com",
+		"+.msftconnecttest.com",
+		"+.msftncsi.com",
+		"time.*.com",
+		"time.*.gov",
+		"time.*.edu.cn",
+		"time.*.apple.com",
+		"ntp.*.com",
+		"+.ntp.org.cn",
+	}
+
+	privacyGuardRules = []string{
+		"AND,((IN-TYPE,TPROXY),(DST-PORT,3478)),REJECT",
+		"AND,((IN-TYPE,TPROXY),(DST-PORT,3479)),REJECT",
+		"AND,((IN-TYPE,TPROXY),(DST-PORT,5349)),REJECT",
+		"AND,((IN-TYPE,TPROXY),(DST-PORT,19302-19309)),REJECT",
+		"AND,((IN-TYPE,REDIR),(DST-PORT,853)),REJECT",
+		"AND,((IN-TYPE,TPROXY),(DST-PORT,853)),REJECT",
+		"AND,((IN-TYPE,TPROXY),(DST-PORT,443)),REJECT",
+	}
+
+	privateDirectPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("192.168.0.0/16"),
+		netip.MustParsePrefix("127.0.0.0/8"),
+		netip.MustParsePrefix("169.254.0.0/16"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("fc00::/7"),
+		netip.MustParsePrefix("fe80::/10"),
+		netip.MustParsePrefix("::1/128"),
+	}
 )
 
 func compileV2(root object, token string) (Bundle, error) {
-	if !root.only("version", "mode", "mixedPort", "controllerPort", "allowInsecureHTTP", "sources", "pools", "groups", "rules", "ruleProviders", "fallback", "listen", "dns") || integer(root["version"]) != 2 {
+	if !root.only("version", "mode", "mixedPort", "controllerPort", "allowInsecureHTTP", "sources", "pools", "groups", "rules", "ruleProviders", "fallback", "listen", "dns", "privacyGuard") || integer(root["version"]) != 2 {
 		return Bundle{}, errors.New("invalid profile header")
 	}
 	mode := root.text("mode")
@@ -41,8 +77,17 @@ func compileV2(root object, token string) (Bundle, error) {
 	router := mode == "router"
 	_, listenGiven := root["listen"]
 	_, dnsGiven := root["dns"]
-	if !router && (listenGiven || dnsGiven) {
+	_, privacyGiven := root["privacyGuard"]
+	if !router && (listenGiven || dnsGiven || privacyGiven) {
 		return Bundle{}, errors.New("router settings require router mode")
+	}
+	privacyGuard := false
+	if v, given := root["privacyGuard"]; given {
+		flag, ok := v.(bool)
+		if !ok {
+			return Bundle{}, errors.New("invalid profile header")
+		}
+		privacyGuard = flag
 	}
 	allowHTTP := false
 	if v, given := root["allowInsecureHTTP"]; given {
@@ -60,7 +105,7 @@ func compileV2(root object, token string) (Bundle, error) {
 	if err != nil {
 		return Bundle{}, err
 	}
-	providers, err := compileSourcesV2(root["sources"], mixed, controller, redir, tproxy, router, allowHTTP)
+	providers, err := compileSourcesV2(root["sources"], mixed, controller, redir, tproxy, router, allowHTTP, privacyGuard)
 	if err != nil {
 		return Bundle{}, err
 	}
@@ -78,7 +123,7 @@ func compileV2(root object, token string) (Bundle, error) {
 	if err != nil {
 		return Bundle{}, err
 	}
-	rules, err := compileRulesV2(root, pools, groups, behaviors)
+	rules, err := compileRulesV2(root, pools, groups, behaviors, privacyGuard)
 	if err != nil {
 		return Bundle{}, err
 	}
@@ -150,7 +195,7 @@ func compileListen(value any, given bool, mixed, controller int) (bool, string, 
 	return allow, bind, redir, tproxy, tunOn, nil
 }
 
-func compileSourcesV2(value any, mixed, controller, redir, tproxy int, router, allowHTTP bool) (object, error) {
+func compileSourcesV2(value any, mixed, controller, redir, tproxy int, router, allowHTTP, privacyGuard bool) (object, error) {
 	sources, _ := value.([]any)
 	if len(sources) == 0 || len(sources) > 64 {
 		return nil, errors.New("invalid source count")
@@ -208,6 +253,9 @@ func compileSourcesV2(value any, mixed, controller, redir, tproxy int, router, a
 			}
 			if len(headers) > 0 {
 				provider["header"] = headers
+			}
+			if router && privacyGuard {
+				provider["override"] = object{"udp": true}
 			}
 			providers[key] = provider
 		default:
@@ -527,55 +575,82 @@ func compileRuleProviders(value any, given, allowHTTP bool, pools, groups map[st
 	return behaviors, out, nil
 }
 
-func compileRulesV2(root object, pools, groups map[string]bool, behaviors map[string]string) ([]string, error) {
+func compileRulesV2(root object, pools, groups map[string]bool, behaviors map[string]string, privacyGuard bool) ([]string, error) {
 	valid := func(s string) bool { return s == "DIRECT" || s == "REJECT" || pools[s] || groups[s] }
 	input, ok := root["rules"].([]any)
 	if _, given := root["rules"]; given && !ok {
 		return nil, errors.New("invalid rules list")
 	}
 	rules := make([]string, 0, len(input)+1)
+	leadingPrivate := true
+	insertAt := 0
 	for i, v := range input {
 		rule, _ := v.(object)
-		kind, value, target := rule.text("type"), rule.text("value"), rule.text("target")
-		if !rule.only("type", "value", "target") || !valid(target) || strings.Contains(value, ",") {
+		line, privateDirect, ok := compileRuleV2(rule, valid, behaviors)
+		if !ok {
 			return nil, fmt.Errorf("invalid rule at index %d", i)
 		}
-		switch kind {
-		case "DOMAIN", "DOMAIN-SUFFIX":
-			if domainName(value) {
-				rules = append(rules, kind+","+value+","+target)
-				continue
-			}
-		case "IP-CIDR", "IP-CIDR6":
-			prefix, err := netip.ParsePrefix(value)
-			addr := prefix.Addr()
-			if err == nil && prefix.Masked() == prefix && (kind == "IP-CIDR" && addr.Is4() || kind == "IP-CIDR6" && addr.Is6() && !addr.Is4In6()) {
-				rules = append(rules, kind+","+prefix.String()+","+target+",no-resolve")
-				continue
-			}
-		case "GEOIP":
-			if geoCode.MatchString(value) {
-				rules = append(rules, "GEOIP,"+value+","+target)
-				continue
-			}
-		case "RULE-SET":
-			behavior, ok := behaviors[value]
-			if ok {
-				line := "RULE-SET," + value + "," + target
-				if behavior == "ipcidr" || behavior == "classical" {
-					line += ",no-resolve"
-				}
-				rules = append(rules, line)
-				continue
-			}
+		rules = append(rules, line)
+		if leadingPrivate && privateDirect {
+			insertAt = len(rules)
+		} else {
+			leadingPrivate = false
 		}
-		return nil, fmt.Errorf("invalid rule at index %d", i)
 	}
 	target := root.text("fallback")
 	if !valid(target) {
 		return nil, errors.New("invalid fallback target")
 	}
+	if privacyGuard {
+		out := make([]string, 0, len(rules)+len(privacyGuardRules)+1)
+		out = append(out, rules[:insertAt]...)
+		out = append(out, privacyGuardRules...)
+		out = append(out, rules[insertAt:]...)
+		rules = out
+	}
 	return append(rules, "MATCH,"+target), nil
+}
+
+func compileRuleV2(rule object, valid func(string) bool, behaviors map[string]string) (string, bool, bool) {
+	kind, value, target := rule.text("type"), rule.text("value"), rule.text("target")
+	if !rule.only("type", "value", "target") || !valid(target) || strings.Contains(value, ",") {
+		return "", false, false
+	}
+	switch kind {
+	case "DOMAIN", "DOMAIN-SUFFIX":
+		if domainName(value) {
+			return kind + "," + value + "," + target, false, true
+		}
+	case "IP-CIDR", "IP-CIDR6":
+		prefix, err := netip.ParsePrefix(value)
+		addr := prefix.Addr()
+		if err == nil && prefix.Masked() == prefix && (kind == "IP-CIDR" && addr.Is4() || kind == "IP-CIDR6" && addr.Is6() && !addr.Is4In6()) {
+			return kind + "," + prefix.String() + "," + target + ",no-resolve", target == "DIRECT" && isPrivatePrefix(prefix), true
+		}
+	case "GEOIP":
+		if geoCode.MatchString(value) {
+			return "GEOIP," + value + "," + target, false, true
+		}
+	case "RULE-SET":
+		behavior, ok := behaviors[value]
+		if ok {
+			line := "RULE-SET," + value + "," + target
+			if behavior == "ipcidr" || behavior == "classical" {
+				line += ",no-resolve"
+			}
+			return line, value == "rk-private" && target == "DIRECT", true
+		}
+	}
+	return "", false, false
+}
+
+func isPrivatePrefix(prefix netip.Prefix) bool {
+	for _, base := range privateDirectPrefixes {
+		if base.Contains(prefix.Addr()) && prefix.Bits() >= base.Bits() {
+			return true
+		}
+	}
+	return false
 }
 
 func compileDNS(value any, given bool, behaviors map[string]string) (object, int, error) {
@@ -669,6 +744,8 @@ func compileDNS(value any, given bool, behaviors map[string]string) (object, int
 	}
 	if mode == "fake-ip" {
 		out["fake-ip-range"] = "198.18.0.1/16"
+		out["fake-ip-filter-mode"] = "blacklist"
+		out["fake-ip-filter"] = append([]string(nil), defaultFakeIPFilter...)
 	}
 	if proxyNS != nil {
 		out["proxy-server-nameserver"] = proxyNS
