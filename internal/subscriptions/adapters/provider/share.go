@@ -117,7 +117,7 @@ func parseShare(link string) map[string]any {
 		kind = "hysteria2"
 	}
 	m := map[string]any{"type": kind, "server": host, "port": port}
-	if hasPass && kind != "tuic" && kind != "hysteria2" {
+	if hasPass && kind != "tuic" && kind != "hysteria2" && kind != "anytls" {
 		return nil
 	}
 	switch kind {
@@ -129,6 +129,15 @@ func parseShare(link string) map[string]any {
 			user += ":" + pass
 		}
 		m["password"] = user
+	case "anytls":
+		if u.Port() == "" {
+			m["port"] = 443
+		}
+		password := user
+		if hasPass {
+			password = pass
+		}
+		m["password"] = password
 	case "tuic":
 		m["uuid"], m["password"] = user, pass
 	case "trojan":
@@ -151,7 +160,7 @@ func parseShare(link string) map[string]any {
 			for _, k := range []string{"flow", "pbk", "sid", "fp", "security"} {
 				delete(q, k)
 			}
-		} else if q["security"] != "tls" {
+		} else if q["security"] != "tls" && !(kind == "vmess" && q["security"] == "none" && q["type"] == "ws") {
 			return nil
 		}
 	default:
@@ -173,14 +182,20 @@ func parseShare(link string) map[string]any {
 				return nil
 			}
 		case "security":
-			if v != "tls" {
+			if v == "none" && kind == "vmess" && q["type"] == "ws" {
+				m["tls"] = false
+			} else if v != "tls" {
 				return nil
 			}
 		case "type":
-			if v != "tcp" || kind == "tuic" || kind == "hysteria2" {
+			if (v != "tcp" && v != "ws") || (v == "ws" && kind != "vless" && kind != "vmess") || kind == "tuic" || kind == "hysteria2" {
 				return nil
 			}
 			m["network"] = v
+		case "path", "host":
+			if (kind != "vless" && kind != "vmess") || q["type"] != "ws" {
+				return nil
+			}
 		case "encryption":
 			if kind == "vmess" {
 				m["cipher"] = v
@@ -192,6 +207,24 @@ func parseShare(link string) map[string]any {
 				return nil
 			}
 		default:
+			return nil
+		}
+	}
+	if kind == "vless" || kind == "vmess" {
+		if q["type"] == "ws" {
+			path, ok := q["path"]
+			if !ok || !wsPath.MatchString(path) {
+				return nil
+			}
+			options := map[string]any{"path": path}
+			if host, ok := q["host"]; ok {
+				if !publicName(host) {
+					return nil
+				}
+				options["headers"] = map[string]any{"Host": host}
+			}
+			m["ws-opts"] = options
+		} else if q["path"] != "" || q["host"] != "" {
 			return nil
 		}
 	}
@@ -235,6 +268,11 @@ func vmessRecord(data []byte) map[string]any {
 				return nil
 			}
 			fields[key] = v.String()
+		case bool:
+			if key != "tls" || v {
+				return nil
+			}
+			fields[key] = "false"
 		default:
 			return nil
 		}
@@ -242,10 +280,26 @@ func vmessRecord(data []byte) map[string]any {
 	if end, err := d.Token(); err != nil || end != json.Delim('}') {
 		return nil
 	}
-	if _, err := d.Token(); err != io.EOF || fields["tls"] != "tls" || fields["net"] != "tcp" {
+	network, tls := fields["net"], fields["tls"]
+	if _, err := d.Token(); err != io.EOF || network != "tcp" && network != "ws" ||
+		network == "tcp" && tls != "tls" || network == "ws" && tls != "tls" && tls != "" && tls != "false" {
 		return nil
 	}
-	m := map[string]any{"type": "vmess", "server": fields["add"], "port": sharePort(fields["port"]), "uuid": fields["id"], "network": "tcp", "tls": true}
+	m := map[string]any{"type": "vmess", "server": fields["add"], "port": sharePort(fields["port"]), "uuid": fields["id"], "network": network, "tls": tls == "tls"}
+	if network == "ws" {
+		path := fields["path"]
+		if !wsPath.MatchString(path) {
+			return nil
+		}
+		options := map[string]any{"path": path}
+		if host := fields["host"]; host != "" {
+			if !publicName(host) {
+				return nil
+			}
+			options["headers"] = map[string]any{"Host": host}
+		}
+		m["ws-opts"] = options
+	}
 	for key, v := range fields {
 		switch key {
 		case "ps", "add", "port", "id", "net", "tls":
@@ -261,7 +315,11 @@ func vmessRecord(data []byte) map[string]any {
 			if v != "" && v != "none" {
 				return nil
 			}
-		case "host", "path", "fp":
+		case "host", "path":
+			if network != "ws" && v != "" {
+				return nil
+			}
+		case "fp":
 			if v != "" {
 				return nil
 			}
