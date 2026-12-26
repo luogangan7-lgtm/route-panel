@@ -194,6 +194,10 @@ type routerPublic struct {
 	Boot, Applied, DNS, Wired bool
 	DNSHost                   string `json:",omitempty"`
 	DNSPort                   int    `json:",omitempty"`
+	DNSEnhancedMode           string `json:",omitempty"`
+	DNSEncrypted              bool   `json:",omitempty"`
+	DNSRespectRules           bool   `json:",omitempty"`
+	PrivacyGuard              bool   `json:",omitempty"`
 	SuggestedName             string `json:",omitempty"`
 	Rules                     int
 	Sources                   []routerSourceView
@@ -216,6 +220,7 @@ type routerInput struct {
 	Fallback          string          `json:"fallback"`
 	Listen            json.RawMessage `json:"listen,omitempty"`
 	DNS               json.RawMessage `json:"dns,omitempty"`
+	PrivacyGuard      bool            `json:"privacyGuard,omitempty"`
 }
 
 type routerProfile struct {
@@ -232,6 +237,7 @@ type routerProfile struct {
 	Fallback          string          `json:"fallback"`
 	Listen            json.RawMessage `json:"listen,omitempty"`
 	DNS               json.RawMessage `json:"dns,omitempty"`
+	PrivacyGuard      bool            `json:"privacyGuard,omitempty"`
 }
 
 func newPanel(ctx context.Context, files center.Files, net networkLifecycle) *panel {
@@ -440,7 +446,7 @@ func (p *panel) attachRouter(change string) string {
 func routerRevision(action string, routerDraft bool) bool {
 	switch action {
 	case "router_preview", "router_apply", "router_cancel", "router_rollback", "router_start", "router_stop",
-		"router_source_add", "router_share_add", "router_source_remove", "router_source_rename", "router_source_update_url", "router_pool_set", "router_rule_add", "router_rule_chain", "router_auto_enable", "router_use_source", "router_use_group", "router_memory_fix", "router_conflict_fix":
+		"router_source_add", "router_share_add", "router_source_remove", "router_source_rename", "router_source_update_url", "router_pool_set", "router_rule_add", "router_rule_chain", "router_auto_enable", "router_use_source", "router_use_group", "router_privacy_harden", "router_memory_fix", "router_conflict_fix":
 		return true
 	case "apply", "rollback", "cancel", "start", "stop":
 		return routerDraft
@@ -656,6 +662,8 @@ func (p *panel) routerCommand(c panelCommand, prev standalone.Reply) string {
 		return p.routerUseSource(c, prev)
 	case "router_use_group":
 		return p.routerUseGroup(c, prev)
+	case "router_privacy_harden":
+		return p.routerPrivacyHarden(c, prev)
 	case "router_rollback", "rollback":
 		return p.routerRollback(prev)
 	case "router_apply", "apply":
@@ -747,7 +755,7 @@ func (p *panel) routerPreview(c panelCommand, prev standalone.Reply) string {
 	if prev.Revision > 0 && !prev.Running {
 		return "start_first"
 	}
-	profile, summary, boot, code := prepareRouter(c.Data, c.AllowHTTP)
+	profile, summary, boot, code := prepareRouter(p.withSavedPrivacyGuard(c.Data, prev), c.AllowHTTP)
 	if code != "" {
 		return code
 	}
@@ -1434,6 +1442,102 @@ func (p *panel) routerUseSource(c panelCommand, prev standalone.Reply) string {
 	return p.routerSourcePreview(prof, boot, false, prev)
 }
 
+func routerPrivacyHardenFields(c panelCommand) bool {
+	return c.SourceID != "" || c.SourceURL != "" || c.SourceName != "" || c.ShareLink != "" || c.Link != "" || c.AllowHTTP || c.SourceInterval != 0 || len(c.SourcePools) != 0 || c.Confirm != "" || c.Index != 0 || c.ObserveGroup != "" || c.ObserveNode != "" || c.ObserveProvider != "" || len(c.Data) != 0
+}
+
+func (p *panel) withSavedPrivacyGuard(raw []byte, prev standalone.Reply) []byte {
+	var probe struct {
+		PrivacyGuard *bool `json:"privacyGuard"`
+	}
+	if json.Unmarshal(raw, &probe) != nil || probe.PrivacyGuard != nil {
+		return raw
+	}
+	saved, _, code := p.loadRouterProfile(prev)
+	if code != "" || !saved.PrivacyGuard {
+		return raw
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(raw, &doc) != nil {
+		return raw
+	}
+	doc["privacyGuard"] = json.RawMessage("true")
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+func routerPrivacyListen(prof routerProfile) string {
+	if len(prof.DNS) > 0 {
+		var dns struct {
+			Listen string `json:"listen"`
+		}
+		if json.Unmarshal(prof.DNS, &dns) == nil && strings.TrimSpace(dns.Listen) != "" {
+			return dns.Listen
+		}
+	}
+	if len(prof.Listen) > 0 {
+		var listen struct {
+			BindAddress string `json:"bindAddress"`
+		}
+		if json.Unmarshal(prof.Listen, &listen) == nil {
+			bind := strings.TrimSpace(listen.BindAddress)
+			if bind != "" && bind != "*" && bind != "0.0.0.0" && bind != "127.0.0.1" {
+				return bind + ":23453"
+			}
+		}
+	}
+	return "192.168.50.1:23453"
+}
+
+// routerPrivacyHarden upgrades DNS to fake-ip with encrypted nameservers and
+// turns on privacyGuard, then enters the usual preview/confirm flow.
+func (p *panel) routerPrivacyHarden(c panelCommand, prev standalone.Reply) string {
+	if routerPrivacyHardenFields(c) {
+		return "router_rejected"
+	}
+	prof, boot, code := p.loadRouterProfile(prev)
+	if code != "" {
+		return code
+	}
+	dns := map[string]any{
+		"enable":                true,
+		"listen":                routerPrivacyListen(prof),
+		"ipv6":                  false,
+		"enhancedMode":          "fake-ip",
+		"respectRules":          true,
+		"defaultNameserver":     []string{"udp://1.1.1.1:53", "udp://8.8.8.8:53"},
+		"proxyServerNameserver": []string{"udp://1.1.1.1:53", "udp://8.8.8.8:53"},
+		"nameserver":            []string{"tls://1.1.1.1:853", "tls://8.8.8.8:853"},
+	}
+	if len(prof.DNS) > 0 {
+		var existing map[string]json.RawMessage
+		if json.Unmarshal(prof.DNS, &existing) == nil {
+			if raw, ok := existing["directNameserver"]; ok && len(bytes.TrimSpace(raw)) > 0 && string(raw) != "null" {
+				var direct any
+				if json.Unmarshal(raw, &direct) == nil {
+					dns["directNameserver"] = direct
+				}
+			}
+			if raw, ok := existing["nameserverPolicy"]; ok && len(bytes.TrimSpace(raw)) > 0 && string(raw) != "null" {
+				var policy any
+				if json.Unmarshal(raw, &policy) == nil {
+					dns["nameserverPolicy"] = policy
+				}
+			}
+		}
+	}
+	raw, err := json.Marshal(dns)
+	if err != nil {
+		return "router_dns"
+	}
+	prof.DNS = raw
+	prof.PrivacyGuard = true
+	return p.routerSourcePreview(prof, boot, false, prev)
+}
+
 // routerSourcePools appends source to the named pools (and only them).
 func routerSourcePools(raw json.RawMessage, source string, want []string) (json.RawMessage, string) {
 	var pools []map[string]json.RawMessage
@@ -1538,6 +1642,7 @@ func (p *panel) routerSourcePreview(prof routerProfile, boot, allowHTTP bool, pr
 		Fallback:          prof.Fallback,
 		Listen:            prof.Listen,
 		DNS:               prof.DNS,
+		PrivacyGuard:      prof.PrivacyGuard,
 	}
 	data, err := json.Marshal(in)
 	if err != nil {
@@ -1696,7 +1801,7 @@ func prepareRouter(raw []byte, allowHTTP bool) (json.RawMessage, routerPublic, b
 		Version: 2, Mode: "router", MixedPort: routerMixed, ControllerPort: routerController,
 		AllowInsecureHTTP: in.AllowInsecureHTTP, Sources: in.Sources, Pools: in.Pools,
 		Groups: in.Groups, RuleProviders: in.RuleProviders, Rules: in.Rules,
-		Fallback: in.Fallback, Listen: in.Listen, DNS: in.DNS,
+		Fallback: in.Fallback, Listen: in.Listen, DNS: in.DNS, PrivacyGuard: in.PrivacyGuard,
 	}) != nil {
 		return nil, routerPublic{}, false, "router_rejected"
 	}
@@ -1799,9 +1904,13 @@ func summarize(profile []byte) (routerPublic, string) {
 			Tun         bool   `json:"tun"`
 		} `json:"listen"`
 		DNS *struct {
-			Enable bool            `json:"enable"`
-			Listen json.RawMessage `json:"listen"`
+			Enable       bool            `json:"enable"`
+			Listen       json.RawMessage `json:"listen"`
+			EnhancedMode string          `json:"enhancedMode"`
+			Nameserver   []string        `json:"nameserver"`
+			RespectRules *bool           `json:"respectRules"`
 		} `json:"dns"`
+		PrivacyGuard bool `json:"privacyGuard"`
 	}
 	if json.Unmarshal(profile, &doc) != nil || doc.Fallback == "" || len(doc.Sources) == 0 {
 		return routerPublic{}, "router_rejected"
@@ -1865,10 +1974,25 @@ func summarize(profile []byte) (routerPublic, string) {
 				return routerPublic{}, "router_rejected"
 			}
 			pub.DNS, pub.DNSHost, pub.DNSPort = true, host, port
+			mode := doc.DNS.EnhancedMode
+			if mode != "fake-ip" && mode != "redir-host" {
+				mode = "redir-host"
+			}
+			pub.DNSEnhancedMode = mode
+			encrypted := len(doc.DNS.Nameserver) > 0
+			for _, server := range doc.DNS.Nameserver {
+				if !strings.HasPrefix(server, "tls://") {
+					encrypted = false
+					break
+				}
+			}
+			pub.DNSEncrypted = encrypted
+			pub.DNSRespectRules = doc.DNS.RespectRules == nil || *doc.DNS.RespectRules
 		} else if len(bytes.TrimSpace(doc.DNS.Listen)) != 0 && string(doc.DNS.Listen) != "null" {
 			return routerPublic{}, "router_rejected"
 		}
 	}
+	pub.PrivacyGuard = doc.PrivacyGuard
 	return pub, ""
 }
 
