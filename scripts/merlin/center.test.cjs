@@ -3444,3 +3444,57 @@ test("RP-INT-A: route form and route review highlight 路由配置", async () =>
   assert.equal(el("route").getAttribute("aria-current"), null);
   assert.equal(el("home").getAttribute("aria-current"), "page");
 });
+
+test("RP-INT-C: daily subscription field rejects share URIs; dedicated single-link path previews one node", async () => {
+  const confirm = "f".repeat(32);
+  const preview = routerState({Code:"preview",Preview:{Confirm:confirm,Expires:Date.now()+120000,Checked:true},Router:{Confirm:confirm,Expires:Date.now()+120000,Checked:true}});
+  const share = "trojan://secret@edge.example:443?sni=edge.example#node";
+  const {el,calls} = await session([routerState(),preview]);
+  await el("subs").onclick(); await el("subsAddLink").onclick();
+  el("subUrl").value = share;
+  await el("subAddBtn").onclick();
+  assert.equal(calls.some(c=>c.Action==="router_source_add"),false);
+  assert.equal(el("note").textContent.includes(share),false);
+  assert.ok(el("subShareLink"),"dedicated share field should be present");
+  el("subShareLink").value = share;
+  await el("subShareAddBtn").onclick();
+  for(let i=0;i<40&&!calls.some(c=>c.Action==="router_share_add");i++) await new Promise(r=>setTimeout(r,3));
+  assert.equal(calls.at(-1).Action,"router_share_add");
+  assert.equal(calls.at(-1).ShareLink,share);
+  await new Promise(r=>setTimeout(r,10));
+  assert.equal(el("heading").textContent,"订阅链接");
+  assert.equal(el("subs").getAttribute("aria-current"),"page");
+  assert.equal(el("routeReview").hidden,true);
+  assert.equal(el("subs-confirm").textContent,"确认并应用");
+});
+
+test("RP-INT-C: daily share path rejects multiline, YAML, and HTTP without echo", async () => {
+  for (const value of ["ss://synthetic@edge.example:443\ntrojan://synthetic@edge.example:443", "proxies:\n  - name: secret\nrules: []\ndns: {}", "https://feed.example/sub?token=synthetic-secret"]) {
+    const {el,calls} = await session([routerState()]);
+    await el("subs").onclick(); await el("subsAddLink").onclick();
+    assert.ok(el("subShareLink")); el("subShareLink").value=value;
+    await el("subShareAddBtn").onclick(); await new Promise(r=>setTimeout(r,10));
+    assert.equal(calls.some(c=>c.Action==="router_share_add"),false);
+    assert.equal(calls.some(c=>c.Action==="router_source_add"),false);
+    assert.equal(el("note").textContent.includes(value),false);
+  }
+});
+
+test("RP-INT-C follow-up: pasted share draft survives background status polling and manual recheck", async () => {
+  const share = "trojan://synthetic-pass@synthetic.invalid:443?sni=synthetic.invalid";
+  const {el, calls} = await session([routerState(), routerState(), routerState()]);
+  await el("subs").onclick();
+  await el("subsAddLink").onclick();
+  el("subShareLink").value = share;
+  const statuses = () => calls.filter(call => call.Action === "status").length;
+  for (let i = 0; i < 160 && statuses() < 2; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(statuses() >= 2, true, "background status sample should have run");
+  assert.equal(el("subShareLink").value, share, "background sample must preserve the pasted share draft");
+  assert.equal(el("note").textContent.includes(share), false, "share draft must not appear in the status note");
+  const before = statuses();
+  await el("read").onclick();
+  assert.equal(statuses(), before + 1, "manual status recheck should have run");
+  assert.equal(el("subShareLink").value, share, "manual recheck must preserve the pasted share draft");
+  assert.equal(el("note").textContent.includes(share), false, "share draft must not appear in the status note");
+});

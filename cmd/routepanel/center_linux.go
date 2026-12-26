@@ -263,11 +263,14 @@ func (s *service) request(raw []byte) ([]byte, bool) {
 	if cmd.Gzip && cmd.Action != "import" && cmd.Action != "router_preview" || cmd.AllowHTTP && cmd.Action != "preview" && cmd.Action != "refresh" && cmd.Action != "router_preview" && cmd.Action != "router_source_add" && cmd.Action != "router_rule_add" {
 		return nil, false
 	}
+	if cmd.Action != "router_share_add" && cmd.ShareLink != "" || cmd.Action == "router_share_add" && (cmd.ShareLink == "" || cmd.Link != "" || cmd.AllowHTTP || cmd.SourceID != "" || cmd.SourceName != "" || cmd.SourceURL != "" || cmd.SourceInterval != 0 || len(cmd.SourcePools) != 0 || cmd.Confirm != "" || cmd.Index != 0 || cmd.ObserveGroup != "" || cmd.ObserveNode != "" || cmd.ObserveProvider != "") {
+		return nil, false
+	}
 	if part && cmd.Link != "" || !part && (cmd.Data != nil || cmd.Offset != 0 || cmd.Size != 0 || cmd.Digest != "") {
 		return nil, false
 	}
 	switch cmd.Action {
-	case "router_source_add", "router_source_remove", "router_source_rename", "router_pool_set", "router_rule_add", "router_rule_chain", "router_auto_enable", "router_use_source", "router_use_group":
+	case "router_source_add", "router_share_add", "router_source_remove", "router_source_rename", "router_pool_set", "router_rule_add", "router_rule_chain", "router_auto_enable", "router_use_source", "router_use_group":
 		if (cmd.Action == "router_pool_set" || cmd.Action == "router_auto_enable" || cmd.Action == "router_use_source" || cmd.Action == "router_use_group" || cmd.Action == "router_rule_chain") && (cmd.SourceURL != "" || cmd.SourceInterval != 0) {
 			return nil, false
 		}
@@ -293,7 +296,7 @@ func (s *service) request(raw []byte) ([]byte, bool) {
 		}
 	case "import", "preview", "select", "refresh", "apply", "start", "stop", "cancel", "rollback", "recover",
 		"router_preview", "router_apply", "router_cancel", "router_rollback", "router_start", "router_stop",
-		"router_source_add", "router_source_remove", "router_source_rename", "router_pool_set", "router_rule_add", "router_rule_chain", "router_auto_enable", "router_use_source", "router_use_group", "router_memory_fix", "router_conflict_fix":
+		"router_source_add", "router_share_add", "router_source_remove", "router_source_rename", "router_pool_set", "router_rule_add", "router_rule_chain", "router_auto_enable", "router_use_source", "router_use_group", "router_memory_fix", "router_conflict_fix":
 		if !operationID.MatchString(cmd.Operation) || cmd.Action != "preview" && cmd.Link != "" {
 			return nil, false
 		}
