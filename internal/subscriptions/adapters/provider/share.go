@@ -264,6 +264,11 @@ func vmessRecord(data []byte) map[string]any {
 				return nil
 			}
 			fields[key] = v.String()
+		case bool:
+			if key != "tls" || v {
+				return nil
+			}
+			fields[key] = "false"
 		default:
 			return nil
 		}
@@ -271,10 +276,26 @@ func vmessRecord(data []byte) map[string]any {
 	if end, err := d.Token(); err != nil || end != json.Delim('}') {
 		return nil
 	}
-	if _, err := d.Token(); err != io.EOF || fields["tls"] != "tls" || fields["net"] != "tcp" {
+	network, tls := fields["net"], fields["tls"]
+	if _, err := d.Token(); err != io.EOF || network != "tcp" && network != "ws" ||
+		network == "tcp" && tls != "tls" || network == "ws" && tls != "tls" && tls != "" && tls != "false" {
 		return nil
 	}
-	m := map[string]any{"type": "vmess", "server": fields["add"], "port": sharePort(fields["port"]), "uuid": fields["id"], "network": "tcp", "tls": true}
+	m := map[string]any{"type": "vmess", "server": fields["add"], "port": sharePort(fields["port"]), "uuid": fields["id"], "network": network, "tls": tls == "tls"}
+	if network == "ws" {
+		path := fields["path"]
+		if !wsPath.MatchString(path) {
+			return nil
+		}
+		options := map[string]any{"path": path}
+		if host := fields["host"]; host != "" {
+			if !publicName(host) {
+				return nil
+			}
+			options["headers"] = map[string]any{"Host": host}
+		}
+		m["ws-opts"] = options
+	}
 	for key, v := range fields {
 		switch key {
 		case "ps", "add", "port", "id", "net", "tls":
@@ -290,7 +311,11 @@ func vmessRecord(data []byte) map[string]any {
 			if v != "" && v != "none" {
 				return nil
 			}
-		case "host", "path", "fp":
+		case "host", "path":
+			if network != "ws" && v != "" {
+				return nil
+			}
+		case "fp":
 			if v != "" {
 				return nil
 			}

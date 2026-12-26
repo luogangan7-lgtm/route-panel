@@ -57,6 +57,9 @@ func TestShareFeed(t *testing.T) {
 func TestShareTransports(t *testing.T) {
 	legacySS := "ss://" + base64.RawStdEncoding.EncodeToString([]byte("aes-128-gcm:fixture-pass@sample.example.org:443"))
 	vmessTCP := "vmess://" + shareID + "@sample.example.org:443?security=tls&encryption=auto"
+	vmessWSJSON := strings.Replace(strings.Replace(strings.Replace(vmessSample, `"tcp"`, `"ws"`, 1), `"path":""`, `"path":"/socket"`, 1), `"host":""`, `"host":"edge.example.org"`, 1)
+	vmessWSJSONFalseTLS := strings.Replace(vmessWSJSON, `"tls":"tls"`, `"tls":false`, 1)
+	vmessWSJSONEmptyTLS := strings.Replace(vmessWSJSON, `"tls":"tls"`, `"tls":""`, 1)
 	cases := []struct {
 		name, link, kind, network string
 		port                      int
@@ -71,6 +74,9 @@ func TestShareTransports(t *testing.T) {
 		{"vless tcp tls", sampleV, "vless", "tcp", 8443, true},
 		{"vless ws tls", "vless://" + shareID + "@sample.example.org:443?security=tls&type=ws&path=%2Fsocket&host=edge.example.org", "vless", "ws", 443, true},
 		{"vmess tcp tls", vmessTCP, "vmess", "", 443, true},
+		{"vmess ws JSON tls", "vmess://" + base64.StdEncoding.EncodeToString([]byte(vmessWSJSON)), "vmess", "ws", 443, true},
+		{"vmess ws JSON explicit tls false", "vmess://" + base64.StdEncoding.EncodeToString([]byte(vmessWSJSONFalseTLS)), "vmess", "ws", 443, false},
+		{"vmess ws JSON empty tls", "vmess://" + base64.StdEncoding.EncodeToString([]byte(vmessWSJSONEmptyTLS)), "vmess", "ws", 443, false},
 		{"vmess ws tls", "vmess://" + shareID + "@sample.example.org:443?security=tls&type=ws&path=%2Fsocket&host=edge.example.org", "vmess", "ws", 443, true},
 		{"vmess ws explicit tls false", "vmess://" + shareID + "@sample.example.org:443?security=none&type=ws&path=%2Fsocket", "vmess", "ws", 443, false},
 		{"anytls default port", sampleAnyTLS, "anytls", "", 443, nil},
@@ -92,14 +98,23 @@ func TestShareTransports(t *testing.T) {
 			if tc.tls != nil && m["tls"] != tc.tls {
 				t.Fatal("TLS setting was not preserved")
 			}
-			if tc.name == "vmess ws explicit tls false" && !f.risk[0] {
+			if strings.Contains(tc.name, "explicit tls false") && !f.risk[0] {
 				t.Fatal("insecure transport risk was not retained")
 			}
 			if tc.kind == "anytls" && (m["password"] != "fixture-pass" || m["sni"] != "test.example.org") {
 				t.Fatal("AnyTLS fields were not normalized")
 			}
-			if tc.network == "ws" && m["ws-opts"] == nil {
-				t.Fatal("WebSocket options were not normalized")
+			if tc.network == "ws" {
+				options, ok := m["ws-opts"].(map[string]any)
+				if !ok || options["path"] != "/socket" {
+					t.Fatal("WebSocket options were not normalized")
+				}
+				if tc.name == "vmess ws JSON tls" {
+					headers, ok := options["headers"].(map[string]any)
+					if !ok || headers["Host"] != "edge.example.org" {
+						t.Fatal("WebSocket Host was not normalized")
+					}
+				}
 			}
 		})
 	}
@@ -162,7 +177,7 @@ func TestRejectBadShares(t *testing.T) {
 		sampleSS + "\n" + sampleSS, strings.Replace(sampleSS, "#Test", "?plugin=unknown", 1), "ss://none:pw@sample.org:80",
 		sampleTrojan + "&allowInsecure=1", sampleTrojan + "&sni=other.org", sampleTrojan + "&type=ws", sampleTrojan + "&random=parameter",
 		strings.Replace(sampleV, "security=tls", "security=none", 1), sampleV + "&flow=xtls-rprx-vision", sampleV + "&pbk=test", sampleV + "&alpn=h2%00",
-		vm(strings.Replace(vmessSample, `"tls":"tls"`, `"tls":"none","tls":"tls"`, 1)), vm(strings.Replace(vmessSample, "tcp", "ws", 1)), vm(vmessSample + "{}"),
+		vm(strings.Replace(vmessSample, `"tls":"tls"`, `"tls":"none","tls":"tls"`, 1)), vm(strings.Replace(vmessSample, `"tcp"`, `"grpc"`, 1)), vm(vmessSample + "{}"),
 		"tuic://" + shareID + "@sample.org:443", "http://upstream.example.org/path", vm(base64.StdEncoding.EncodeToString([]byte(sampleSS))),
 		"vmess://" + shareID + "@sample.org:443?security=tls&encryption=none", vm(strings.Replace(vmessSample, "auto", "none", 1)),
 		"hy2://%FF@sample.org:443", "trojan://test@sample.org:443?type=ws",
